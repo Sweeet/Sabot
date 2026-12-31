@@ -1,0 +1,521 @@
+//! The window: the title bar, the tabs and the session of the current tab.
+
+use std::io;
+
+use engine::IdleText;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, WindowDecorations, WindowOptions, actions, div, prelude::FluentBuilder as _, px,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    tooltip::Tooltip,
+};
+
+use crate::connection::Connection;
+use crate::quick_connect::{QuickConnect, QuickConnectEvent};
+use crate::session_view::{SessionView, TabStatus};
+use crate::terminal_view::grid_size;
+use crate::theme::{self, TEXT_SIZE};
+
+/// For key bindings.
+pub const CONTEXT: &str = "Workspace";
+
+pub const TITLE_BAR_HEIGHT: Pixels = px(30.);
+const TAB_BAR_HEIGHT: Pixels = px(26.);
+const MAX_TAB_WIDTH: Pixels = px(220.);
+
+actions!(
+    workspace,
+    [OpenQuickConnect, CloseTab, NextTab, PreviousTab]
+);
+
+/// Shift is there because devices use Ctrl+K and Ctrl+W themselves. Nothing uses Ctrl+Tab.
+const QUICK_CONNECT_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-shift-k"
+};
+const CLOSE_TAB_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-w"
+} else {
+    "ctrl-shift-w"
+};
+/// As people read them.
+const QUICK_CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
+    "⌘K"
+} else {
+    "Ctrl+Shift+K"
+};
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(QUICK_CONNECT_KEYS, OpenQuickConnect, Some(CONTEXT)),
+        KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextTab, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(CONTEXT)),
+    ]);
+}
+
+pub fn window_options() -> WindowOptions {
+    WindowOptions {
+        // Linux can leave the frame to us or draw its own. With its own there would be two title
+        // bars.
+        window_decorations: Some(WindowDecorations::Client),
+        ..TitleBar::window_options()
+    }
+}
+
+struct Tab {
+    view: Entity<SessionView>,
+    _changes: Subscription,
+}
+
+pub struct Workspace {
+    tabs: Vec<Tab>,
+    /// Always one of the tabs, if there are any.
+    active: usize,
+    quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
+    tab_scroll: ScrollHandle,
+    /// Has the keyboard when nothing else does, so that shortcuts work.
+    focus: FocusHandle,
+    window_title: String,
+}
+
+/// A tab on its way to another place in the bar.
+#[derive(Clone)]
+struct DraggedTab {
+    index: usize,
+    name: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .text_size(TEXT_SIZE)
+            .text_color(cx.theme().foreground)
+            .bg(theme::terminal_background())
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(self.name.clone())
+    }
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            tabs: vec![],
+            active: 0,
+            quick_connect: None,
+            tab_scroll: ScrollHandle::new(),
+            focus,
+            window_title: String::new(),
+        }
+    }
+
+    fn active_view(&self) -> Option<&Entity<SessionView>> {
+        self.tabs.get(self.active).map(|tab| &tab.view)
+    }
+
+    /// Opens a connection in a new tab at the end, and shows it.
+    pub fn open(
+        &mut self,
+        connection: Connection,
+        idle_text: Option<IdleText>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let grid = match self.active_view() {
+            Some(view) => view.read(cx).grid(cx),
+            None => {
+                let mut area = window.viewport_size();
+                area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
+                grid_size(area, window)
+            }
+        };
+        self.hide_active(window, cx);
+        let view = SessionView::open(connection, idle_text, grid, window, cx)?;
+        let changes = cx.observe(&view, |_, _, cx| cx.notify());
+        self.tabs.push(Tab {
+            view,
+            _changes: changes,
+        });
+        self.active = self.tabs.len() - 1;
+        self.tab_scroll.scroll_to_item(self.active);
+        cx.notify();
+        Ok(())
+    }
+
+    fn hide_active(&self, window: &Window, cx: &mut App) {
+        if let Some(view) = self.active_view() {
+            view.update(cx, |view, cx| view.hide(window, cx));
+        }
+    }
+
+    /// Shows the active tab and gives it the keyboard.
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_view() {
+            Some(view) => view.clone().update(cx, |view, cx| view.show(window, cx)),
+            None => self.focus.focus(window, cx),
+        }
+        self.tab_scroll.scroll_to_item(self.active);
+        cx.notify();
+    }
+
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index != self.active && index < self.tabs.len() {
+            self.quick_connect = None;
+            self.hide_active(window, cx);
+            self.active = index;
+            self.show_active(window, cx);
+        }
+    }
+
+    fn select_next(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_empty() {
+            self.select((self.active + step) % self.tabs.len(), window, cx);
+        }
+    }
+
+    /// The session ends with its tab.
+    fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if index == self.active {
+            self.active = index.min(self.tabs.len().saturating_sub(1));
+            self.show_active(window, cx);
+        } else if index < self.active {
+            self.active -= 1;
+        }
+        cx.notify();
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = match self.active {
+            active if active == from => to,
+            active if from < active && active <= to => active - 1,
+            active if to <= active && active < from => active + 1,
+            active => active,
+        };
+        cx.notify();
+    }
+
+    pub fn toggle_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_connect.is_some() {
+            self.close_quick_connect(window, cx);
+            return;
+        }
+        self.hide_active(window, cx);
+        let form = cx.new(|cx| QuickConnect::new(window, cx));
+        let events = cx.subscribe_in(&form, window, |this, form, event, window, cx| match event {
+            QuickConnectEvent::Dismiss => this.close_quick_connect(window, cx),
+            QuickConnectEvent::Connect(connection, idle_text) => {
+                match this.open(connection.clone(), idle_text.clone(), window, cx) {
+                    Ok(()) => this.quick_connect = None,
+                    Err(error) => form.update(cx, |form, cx| form.fail(error.to_string(), cx)),
+                }
+            }
+        });
+        self.quick_connect = Some((form, events));
+        cx.notify();
+    }
+
+    fn close_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_connect = None;
+        self.show_active(window, cx);
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let quiet = theme.muted_foreground;
+        let search = div()
+            .id("quick-connect-box")
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .w(px(320.))
+            .h(px(20.))
+            .px_2()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(if self.quick_connect.is_some() {
+                theme.ring
+            } else {
+                theme.border
+            })
+            .bg(theme.button)
+            .text_color(quiet)
+            .hover(|style| style.bg(cx.theme().button_hover))
+            .cursor(CursorStyle::PointingHand)
+            .child(Icon::new(IconName::Search).xsmall())
+            .child(div().flex_1().child("Connect to an address or shell"))
+            .child(div().text_size(px(10.5)).child(QUICK_CONNECT_LABEL))
+            // The title bar must not take the press for moving the window.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
+        let bar = TitleBar::new()
+            .h(TITLE_BAR_HEIGHT)
+            .bg(cx.theme().background)
+            .text_size(TEXT_SIZE)
+            .child(div().flex_1().text_color(quiet).child("Sabot"))
+            .child(search)
+            .child(div().flex_1());
+        keeps_the_keyboard(div().flex_none().child(bar))
+    }
+
+    fn tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.tabs[index].view.read(cx);
+        let status = view.tab_status();
+        let active = index == self.active;
+        let name = SharedString::from(view.connection().name());
+        let place = view.connection().address().unwrap_or(name.to_string());
+        let tooltip = format!("{place}: {}", describe(status));
+        let theme = cx.theme();
+        let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
+        let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
+        let dragged = DraggedTab {
+            index,
+            name: name.clone(),
+        };
+        let close = Button::new(("close-tab", index))
+            .icon(Icon::new(IconName::Close).size(px(12.)))
+            .ghost()
+            .size(px(18.))
+            .tab_stop(false)
+            .accessibility_label(format!("Close {name}"))
+            .when(!active, |button| {
+                button
+                    .invisible()
+                    .group_hover("tab", |style| style.visible())
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close(index, window, cx);
+            }));
+        div()
+            .id(("tab", index))
+            .group("tab")
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .h_full()
+            .max_w(MAX_TAB_WIDTH)
+            .pl_2p5()
+            .pr_1()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .text_color(if stands_out { text } else { quiet })
+            .map(|tab| {
+                if active {
+                    tab.bg(theme::terminal_background()).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(1.))
+                            .bg(accent),
+                    )
+                } else {
+                    tab.hover(|style| style.bg(gpui::white().opacity(0.05)))
+                }
+            })
+            .child(status_mark(status, cx))
+            .child(div().min_w_0().truncate().child(name))
+            .child(close)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            // On the press, like other apps, so that switching feels instant.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    // Otherwise the press would take the keyboard away again.
+                    window.prevent_default();
+                    this.select(index, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.close(index, window, cx)),
+            )
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .drag_over::<DraggedTab>(move |style, _, _, _| style.border_color(accent))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                this.move_tab(dragged.index, index, cx);
+            }))
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .map(|index| self.tab(index, cx).into_any_element())
+            .collect();
+        let add = Button::new("new-tab")
+            .icon(Icon::new(IconName::Plus).size(px(14.)))
+            .ghost()
+            .size(px(22.))
+            .tab_stop(false)
+            .tooltip(format!("Quick Connect ({QUICK_CONNECT_LABEL})"))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
+        keeps_the_keyboard(div())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(TAB_BAR_HEIGHT)
+            .w_full()
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .id("tabs")
+                    .flex()
+                    .h_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tab_scroll)
+                    .children(tabs),
+            )
+            .child(div().flex_none().px_1().child(add))
+    }
+
+    fn nothing_open(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_color(cx.theme().muted_foreground)
+            .child("Nothing is open")
+            .child(format!("{QUICK_CONNECT_LABEL} opens Quick Connect"))
+            .into_any_element()
+    }
+}
+
+/// For bars: a press on them would otherwise take the keyboard from the terminal.
+fn keeps_the_keyboard(bar: Div) -> Div {
+    bar.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+fn describe(status: TabStatus) -> &'static str {
+    match status {
+        TabStatus::Connecting => "connecting",
+        TabStatus::NeedsAnswer => "needs an answer",
+        TabStatus::Connected => "connected",
+        TabStatus::NewOutput => "new output",
+        TabStatus::Closed => "closed",
+    }
+}
+
+/// Filled while the device can be used and hollow otherwise, so that color isn't the only
+/// difference.
+fn status_mark(status: TabStatus, cx: &App) -> Div {
+    let theme = cx.theme();
+    let mark = div().flex_none().size(px(7.)).rounded_full();
+    let hollow = |color: Hsla| mark_ring(color);
+    match status {
+        TabStatus::Connecting => hollow(theme::YELLOW.into()),
+        TabStatus::NeedsAnswer => div()
+            .flex_none()
+            .w(px(7.))
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(theme::YELLOW)
+            .child("?"),
+        TabStatus::Connected => mark.bg(theme::GREEN),
+        TabStatus::NewOutput => mark.bg(theme.ring),
+        TabStatus::Closed => hollow(theme.danger),
+    }
+}
+
+fn mark_ring(color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .size(px(7.))
+        .rounded_full()
+        .border_1()
+        .border_color(color)
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match self.active_view() {
+            Some(view) => view.read(cx).title(),
+            None => "Sabot".into(),
+        };
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+
+        let content = match self.active_view() {
+            Some(view) => view.clone().into_any_element(),
+            None if self.quick_connect.is_some() => div().into_any_element(),
+            None => self.nothing_open(cx),
+        };
+        let quick_connect = self.quick_connect.as_ref().map(|(form, _)| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(form.clone())
+        });
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .text_size(TEXT_SIZE)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|this, _: &OpenQuickConnect, window, cx| {
+                this.toggle_quick_connect(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close(this.active, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.select_next(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.select_next(this.tabs.len().saturating_sub(1), window, cx);
+            }))
+            .child(self.title_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .bg(theme::terminal_background())
+                            .child(content),
+                    )
+                    .children(quick_connect),
+            )
+    }
+}

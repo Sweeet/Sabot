@@ -6,6 +6,7 @@ mod connection;
 mod keys;
 mod panel;
 mod question_form;
+mod quick_connect;
 mod scrollbar;
 mod serial;
 mod session_view;
@@ -14,16 +15,14 @@ mod smoke;
 mod speed;
 mod terminal_view;
 mod theme;
+mod workspace;
 
 use std::process::{ExitCode, exit};
 
-use gpui::{
-    App, AppContext as _, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui::{App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
 
 use connection::{Connection, USAGE};
-use session_view::SessionView;
-use terminal_view::grid_size;
+use workspace::Workspace;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,7 +34,9 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let connection = match Connection::from_args(args) {
+    // Without one, the window opens with Quick Connect.
+    let connection = (!args.is_empty()).then(|| Connection::from_args(args));
+    let connection = match connection.transpose() {
         Ok(connection) => connection,
         Err(error) => {
             eprintln!("{error}");
@@ -47,11 +48,13 @@ fn main() -> ExitCode {
     }
 
     gpui_platform::application()
+        .with_assets(gpui_kit::assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::init(cx);
             terminal_view::init(cx);
+            workspace::init(cx);
             open_main_window(connection, smoke_test, cx);
         });
 
@@ -62,26 +65,30 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn open_main_window(connection: Connection, smoke_test: bool, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1000.), px(650.)), cx);
+fn open_main_window(connection: Option<Connection>, smoke_test: bool, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Sabot".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
+        window_min_size: Some(size(px(560.), px(300.))),
+        ..workspace::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         if smoke_test {
             smoke::exit_after_first_frame(window);
         }
-        let grid = grid_size(window);
-        let session = connection.open(grid).unwrap_or_else(|error| {
-            eprintln!("could not start a session: {error}");
-            exit(1);
-        });
-        cx.new(|cx| SessionView::new(connection, session, grid, window, cx))
+        cx.new(|cx| {
+            let mut workspace = Workspace::new(window, cx);
+            match connection {
+                Some(connection) => {
+                    if let Err(error) = workspace.open(connection, None, window, cx) {
+                        eprintln!("could not start a session: {error}");
+                        exit(1);
+                    }
+                }
+                None => workspace.toggle_quick_connect(window, cx),
+            }
+            workspace
+        })
     });
     cx.spawn(async move |_| {
         if let Err(error) = opening.await {

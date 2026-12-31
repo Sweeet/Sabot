@@ -1,12 +1,14 @@
-//! One session: its terminal, and a strip that asks questions while it connects and says why it
+//! One session, shown in a tab: its terminal, and a strip that asks questions while it connects and says why it
 //! closed.
 
+use std::io;
 use std::sync::Arc;
 
-use engine::{CloseReason, HostKeyChange, Session, Size, Status};
+use engine::{CloseReason, HostKeyChange, IdleText, Session, Size, Status};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
+    prelude::FluentBuilder as _, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -27,8 +29,28 @@ pub struct SessionView {
     form: Option<Entity<QuestionForm>>,
     /// The device let us in, so a later end is not a failed login.
     opened: bool,
+    /// Its tab is the one on screen.
+    active: bool,
+    /// How much output there was when it was last on screen.
+    seen: u64,
+    /// The last thing in here that had the keyboard before another tab was shown.
+    focused: Option<FocusHandle>,
+    tab_status: TabStatus,
+    /// What a program in the terminal calls itself.
+    title: Option<Arc<str>>,
     forgetting: Forgetting,
     _follow: Task<()>,
+}
+
+/// What the dot on a tab says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabStatus {
+    Connecting,
+    NeedsAnswer,
+    Connected,
+    /// Connected, and the device has printed something since the tab was last on screen.
+    NewOutput,
+    Closed,
 }
 
 /// What became of the old key after "Forget the old key".
@@ -40,20 +62,27 @@ enum Forgetting {
 }
 
 impl SessionView {
-    pub fn new(
+    /// Starts a session that is on screen from the start and has the keyboard.
+    pub fn open(
+        connection: Connection,
+        idle_text: Option<IdleText>,
+        size: Size,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> io::Result<Entity<Self>> {
+        let session = connection.open(size)?;
+        session.set_idle_text(idle_text);
+        Ok(cx.new(|cx| Self::new(connection, session, size, window, cx)))
+    }
+
+    fn new(
         connection: Connection,
         session: Session,
         size: Size,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let terminal = cx.new(|cx| {
-            let view = TerminalView::new(session.clone(), size, window, cx);
-            match connection.address() {
-                Some(address) => view.with_title(address, window),
-                None => view,
-            }
-        });
+        let terminal = cx.new(|cx| TerminalView::new(session.clone(), size, window, cx));
         Self {
             status: session.status(),
             log: session.connection_log(),
@@ -63,7 +92,67 @@ impl SessionView {
             terminal,
             form: None,
             opened: false,
+            active: true,
+            seen: 0,
+            focused: None,
+            tab_status: TabStatus::Connecting,
+            title: None,
             forgetting: Forgetting::NotAsked,
+        }
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub fn tab_status(&self) -> TabStatus {
+        self.tab_status
+    }
+
+    /// For the window's title.
+    pub fn title(&self) -> String {
+        match &self.title {
+            Some(title) => title.to_string(),
+            None => (self.connection.address()).unwrap_or_else(|| self.connection.name()),
+        }
+    }
+
+    /// The size that another terminal in the same place should start with.
+    pub fn grid(&self, cx: &App) -> Size {
+        self.terminal.read(cx).grid()
+    }
+
+    /// Its tab was shown.
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = true;
+        match self.focused.take() {
+            Some(focused) => focused.focus(window, cx),
+            None => self.focus_terminal(window, cx),
+        }
+        self.update(window, cx);
+        cx.notify();
+    }
+
+    /// Another tab was shown.
+    pub fn hide(&mut self, window: &Window, cx: &App) {
+        // Quick Connect hides it before the next tab does, and then has the keyboard.
+        if self.active {
+            self.active = false;
+            self.focused = window.focused(cx);
+        }
+    }
+
+    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.terminal).update(cx, |terminal, cx| terminal.focus(window, cx));
+    }
+
+    fn current_tab_status(&self) -> TabStatus {
+        match *self.status {
+            Status::Closed(_) => TabStatus::Closed,
+            _ if self.session.question().is_some() => TabStatus::NeedsAnswer,
+            Status::Connecting => TabStatus::Connecting,
+            Status::Open if self.session.received() != self.seen => TabStatus::NewOutput,
+            Status::Open => TabStatus::Connected,
         }
     }
 
@@ -87,6 +176,20 @@ impl SessionView {
             (self.status, self.log) = (status, log);
             cx.notify();
         }
+        if self.active {
+            self.seen = self.session.received();
+        }
+        let tab_status = self.current_tab_status();
+        let screen = self.session.screen();
+        if (tab_status, &screen.title) != (self.tab_status, &self.title) {
+            self.tab_status = tab_status;
+            self.title = screen.title.clone();
+            cx.notify();
+        }
+        // A new form takes the keyboard, so it waits until its tab is shown.
+        if !self.active {
+            return;
+        }
 
         let asked = self.session.question();
         let shown = self.form.as_ref().map(|form| form.read(cx).id());
@@ -98,18 +201,16 @@ impl SessionView {
             cx.new(|cx| QuestionForm::new(session, asked, window, cx))
         });
         if self.form.is_none() {
-            self.terminal
-                .update(cx, |terminal, cx| terminal.focus(window, cx));
+            self.focus_terminal(window, cx);
         }
         cx.notify();
     }
 
     fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let size = self.terminal.read(cx).grid();
-        match self.connection.open(size) {
-            Ok(session) => *self = Self::new(self.connection.clone(), session, size, window, cx),
-            Err(error) => eprintln!("could not start a session: {error}"),
-        }
+        self.opened = false;
+        self.forgetting = Forgetting::NotAsked;
+        self.connection.open_again(&self.session);
+        self.focus_terminal(window, cx);
         cx.notify();
     }
 
@@ -135,7 +236,7 @@ impl SessionView {
     }
 
     fn connect_again_button(&self, cx: &mut Context<Self>) -> Button {
-        small_button("connect-again", "Connect again")
+        small_button("reconnect", "Reconnect")
             .on_click(cx.listener(|this, _, window, cx| this.connect_again(window, cx)))
     }
 
@@ -156,8 +257,7 @@ impl SessionView {
             CloseReason::Exited { code: 0 } if address.is_some() => "The session ended.".into(),
             reason => closed_message(reason),
         };
-        // A local shell has nothing to connect to again.
-        let again = address.is_some().then(|| self.connect_again_button(cx));
+        let again = self.connect_again_button(cx);
         let failed = matches!(reason, CloseReason::Failed(_));
         let row = div()
             .flex()
@@ -170,7 +270,7 @@ impl SessionView {
                     .when(failed, |text| text.text_color(cx.theme().danger))
                     .child(message),
             )
-            .children(again);
+            .child(again);
         let strip = strip(cx).child(row);
         Some(if failed && !self.opened {
             strip.children(self.log_lines(cx)).into_any_element()
@@ -252,7 +352,7 @@ impl SessionView {
             return panel
                 .child(
                     "This app doesn't change that file. If the new key is right, remove the old \
-                     one with this command, then connect again:",
+                     one with this command, then reconnect:",
                 )
                 .child(
                     div()
@@ -287,14 +387,24 @@ fn closed_message(reason: &CloseReason) -> String {
 
 impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let strip = self.strip(cx);
-        // The strip covers the terminal instead of shrinking it, so the device sees one size.
+        let strip = self
+            .strip(cx)
+            .map(|strip| div().w_full().occlude().child(strip));
+        let closed = matches!(*self.status, Status::Closed(_));
+        // While connected, the strip covers the terminal instead of shrinking it, so the device
+        // sees one size. Afterwards it must not hide the last lines.
         div()
             .size_full()
             .relative()
-            .child(self.terminal.clone())
-            .children(
-                strip.map(|strip| div().absolute().bottom_0().w_full().occlude().child(strip)),
-            )
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .children(strip.map(|strip| {
+                if closed {
+                    strip.flex_none().max_h(relative(0.6))
+                } else {
+                    strip.absolute().bottom_0()
+                }
+            }))
     }
 }

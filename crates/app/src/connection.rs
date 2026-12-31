@@ -1,10 +1,11 @@
 //! What a session connects to. A new protocol is one more variant here.
 
 use std::io;
+use std::path::Path;
 
 use engine::{
-    Enter, KnownHosts, LocalEcho, LocalShell, Serial, Session, ShellNamed, Size, Ssh, SshAddress,
-    Telnet, create_terminal,
+    Enter, IdleText, KnownHosts, LocalEcho, LocalShell, Serial, SerialSettings, Session,
+    ShellNamed, Size, Ssh, SshAddress, Telnet, TelnetAddress, Transport, create_terminal,
 };
 
 use crate::serial;
@@ -24,6 +25,75 @@ pub enum Connection {
     Serial(Serial),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    Telnet,
+    Serial,
+}
+
+/// How to connect, without the address. The starting values are the built-in Default template, and
+/// a template of the user's own (task 2.11) will be another set of the same settings.
+#[derive(Clone, Debug, Default)]
+pub struct Settings {
+    pub protocol: Protocol,
+    /// The protocol's usual port if there is none. One in the address wins.
+    pub port: Option<u16>,
+    /// Asked for while connecting if there is none. One in the address wins.
+    pub user: Option<String>,
+    pub local_echo: LocalEcho,
+    pub enter: Enter,
+    pub serial: SerialSettings,
+    pub idle_text: Option<IdleText>,
+}
+
+impl Settings {
+    /// `address` is a port such as `COM3` for a serial connection.
+    pub fn connect_to(&self, address: &str) -> Result<Connection, String> {
+        // Copied addresses often have a space or a line break around them.
+        let address = address.trim();
+        if address.is_empty() {
+            return Err(match self.protocol {
+                Protocol::Serial => "Choose a port.".into(),
+                _ => "Type an address.".into(),
+            });
+        }
+        match self.protocol {
+            Protocol::Ssh => {
+                let mut address: SshAddress = address.parse().map_err(|_| wrong(address))?;
+                if address.port == SshAddress::PORT {
+                    address.port = self.port.unwrap_or(address.port);
+                }
+                address.user = address.user.or_else(|| self.user.clone());
+                Ok(Connection::Ssh(Ssh {
+                    address,
+                    known_hosts: known_hosts()?,
+                }))
+            }
+            Protocol::Telnet => {
+                let mut address: TelnetAddress = address.parse().map_err(|_| wrong(address))?;
+                if address.port == TelnetAddress::PORT {
+                    address.port = self.port.unwrap_or(address.port);
+                }
+                let telnet = Telnet {
+                    address,
+                    enter: self.enter,
+                };
+                Ok(Connection::Telnet(telnet, self.local_echo))
+            }
+            Protocol::Serial => Ok(Connection::Serial(Serial {
+                port: address.into(),
+                settings: self.serial,
+            })),
+        }
+    }
+}
+
+fn wrong(address: &str) -> String {
+    format!("\"{address}\" is not an address.")
+}
+
 impl Connection {
     /// Reads the command line, without the options.
     pub fn from_args(args: Vec<String>) -> Result<Self, String> {
@@ -36,10 +106,9 @@ impl Connection {
             let address: SshAddress = address
                 .parse()
                 .map_err(|error| format!("{address}: {error}"))?;
-            let known_hosts = known_hosts().ok_or("could not find the settings folder")?;
             return Ok(Self::Ssh(Ssh {
                 address,
-                known_hosts,
+                known_hosts: known_hosts()?,
             }));
         }
         if program.as_deref() == Some("telnet") {
@@ -67,17 +136,43 @@ impl Connection {
     }
 
     pub fn open(&self, size: Size) -> io::Result<Session> {
-        match self.clone() {
-            Self::LocalShell(shell) => Session::open(shell, size, create_terminal),
-            Self::ShellNamed(shell) => Session::open(shell, size, create_terminal),
-            Self::Ssh(ssh) => Session::open(ssh, size, create_terminal),
-            Self::Telnet(telnet, echo) => {
-                let session = Session::open(telnet, size, create_terminal)?;
-                session.set_local_echo(echo);
-                Ok(session)
-            }
-            Self::Serial(serial) => Session::open(serial, size, create_terminal),
+        let session = Session::open(self.transport(), size, create_terminal)?;
+        if let Self::Telnet(_, echo) = self {
+            session.set_local_echo(*echo);
         }
+        Ok(session)
+    }
+
+    /// For a session that this opened and that has closed.
+    pub fn open_again(&self, session: &Session) {
+        session.connect_again(self.transport());
+    }
+
+    fn transport(&self) -> Box<dyn Transport> {
+        match self.clone() {
+            Self::LocalShell(shell) => Box::new(shell),
+            Self::ShellNamed(shell) => Box::new(shell),
+            Self::Ssh(ssh) => Box::new(ssh),
+            Self::Telnet(telnet, _) => Box::new(telnet),
+            Self::Serial(serial) => Box::new(serial),
+        }
+    }
+
+    /// What its tab is called.
+    pub fn name(&self) -> String {
+        let name = match self {
+            Self::LocalShell(shell) => {
+                let program = shell.program.as_deref().map(Path::new);
+                let name = program.and_then(|program| program.file_stem());
+                return name.map_or("Shell".into(), |name| name.to_string_lossy().into());
+            }
+            Self::ShellNamed(ShellNamed(name)) => name,
+            Self::Ssh(ssh) => &ssh.address.host,
+            Self::Telnet(telnet, _) => &telnet.address.host,
+            Self::Serial(serial) if serial.port.is_empty() => "Serial",
+            Self::Serial(serial) => &serial.port,
+        };
+        name.into()
     }
 
     /// The address or port, for a connection that has one.
@@ -114,9 +209,10 @@ fn telnet_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection
     Ok(Connection::Telnet(telnet, echo))
 }
 
-fn known_hosts() -> Option<KnownHosts> {
-    Some(KnownHosts {
-        ours: settings::folder()?.join("known_hosts"),
+fn known_hosts() -> Result<KnownHosts, &'static str> {
+    let folder = settings::folder().ok_or("Could not find the settings folder.")?;
+    Ok(KnownHosts {
+        ours: folder.join("known_hosts"),
         openssh: std::env::home_dir().map(|home| home.join(".ssh").join("known_hosts")),
     })
 }
@@ -127,6 +223,35 @@ mod tests {
 
     fn parse(line: &str) -> Result<Connection, String> {
         Connection::from_args(line.split_whitespace().map(Into::into).collect())
+    }
+
+    #[test]
+    fn the_address_wins_over_the_settings() {
+        let settings = Settings {
+            port: Some(2222),
+            user: Some("admin".into()),
+            ..Settings::default()
+        };
+        for (address, expected) in [
+            (" 192.0.2.1\n", "admin@192.0.2.1:2222"),
+            ("ops@device:830", "ops@device:830"),
+            ("2001:db8::1", "admin@[2001:db8::1]:2222"),
+        ] {
+            let connection = settings.connect_to(address).unwrap();
+            assert_eq!(connection.address().unwrap(), expected);
+        }
+        for address in ["", "  ", "a b"] {
+            assert!(settings.connect_to(address).is_err(), "{address:?}");
+        }
+
+        let telnet = Settings {
+            protocol: Protocol::Telnet,
+            port: Some(3083),
+            ..Settings::default()
+        };
+        let connection = telnet.connect_to("device").unwrap();
+        assert_eq!(connection.address().unwrap(), "device:3083");
+        assert_eq!(connection.name(), "device");
     }
 
     #[test]

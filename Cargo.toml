@@ -13,7 +13,7 @@ publish = false
 alacritty_terminal = "=0.26.0"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
-gpui-kit = { version = "=1.2.0", default-features = false, features = ["component", "gpui-pre", "x11"] }
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
 russh = { version = "=0.67.1", default-features = false, features = [
     "aws-lc-rs",
     "cipher-aes-ctr",

@@ -24,7 +24,6 @@ use crate::scrollbar::Scrollbar;
 
 /// For key bindings.
 const CONTEXT: &str = "Terminal";
-const DEFAULT_TITLE: &str = "Sabot";
 /// Fonts that come with each system. Task 1.10 makes the font a setting.
 pub const FONT: &str = if cfg!(windows) {
     "Consolas"
@@ -61,9 +60,6 @@ pub struct TerminalView {
     font: Font,
     /// The size last asked for. The screen follows a moment later.
     grid: GridSize,
-    title: Option<Arc<str>>,
-    /// The window's title until a program sets one.
-    own_title: String,
     /// Text that an input method is still composing.
     composing: Option<String>,
     /// The cell and button of the last mouse event, so that a move within a cell isn't repeated.
@@ -138,9 +134,9 @@ impl Layout {
     }
 }
 
-/// The terminal size that fits a new window, so a program starts with the right one.
-pub fn grid_size(window: &Window) -> GridSize {
-    let bounds = Bounds::new(Point::default(), window.viewport_size());
+/// The terminal size that fits an area, so a program starts with the right one.
+pub fn grid_size(area: gpui::Size<Pixels>, window: &Window) -> GridSize {
+    let bounds = Bounds::new(Point::default(), area);
     Layout::new(&terminal_font(), bounds, window).grid
 }
 
@@ -208,8 +204,6 @@ impl TerminalView {
             focus,
             font: terminal_font(),
             grid,
-            title: None,
-            own_title: DEFAULT_TITLE.into(),
             composing: None,
             mouse: None,
             wheel: 0.,
@@ -217,23 +211,17 @@ impl TerminalView {
         }
     }
 
-    pub fn with_title(mut self, title: String, window: &mut Window) -> Self {
-        window.set_window_title(&title);
-        self.own_title = title;
-        self
-    }
-
     pub fn grid(&self) -> GridSize {
         self.grid
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.focus.focus(window, cx);
+    #[cfg(test)]
+    pub fn session(&self) -> &Session {
+        &self.session
     }
 
-    #[cfg(test)]
-    pub fn session(&self) -> Session {
-        self.session.clone()
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     fn send(&self, bytes: impl Into<Vec<u8>>) {
@@ -384,11 +372,6 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = self.session.screen();
-        if self.title != screen.title {
-            self.title = screen.title.clone();
-            window.set_window_title(self.title.as_deref().unwrap_or(&self.own_title));
-        }
-
         let view = cx.entity();
         let measured = view.clone();
         let background = color(screen.colors.background);
@@ -903,6 +886,11 @@ mod tests {
             assert!(!taken(&["Root", CONTEXT]).is_empty());
             init(cx);
             assert_eq!(taken(&["Root", CONTEXT]), Vec::<String>::new());
+
+            // Ours are on top. They must be keys that devices have no use for.
+            crate::workspace::init(cx);
+            let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
+            assert_eq!(ours.len(), 4, "{ours:?}");
         });
     }
 }

@@ -1,0 +1,576 @@
+//! Quick Connect: opens a device by its address, or a shell on this computer, without saving it.
+
+use std::time::Duration;
+
+use engine::{
+    DataBits, Enter, FlowControl, IdleText, InstalledShell, LocalEcho, Parity, SerialPort,
+    ShellNamed, StopBits, installed_shells, serial_ports,
+};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    input::{Input, InputEvent, InputState},
+};
+
+use crate::connection::{Connection, Protocol, Settings};
+use crate::panel::small_button;
+use crate::theme::TEXT_SIZE;
+
+pub enum QuickConnectEvent {
+    Connect(Connection, Option<IdleText>),
+    Dismiss,
+}
+
+pub struct QuickConnect {
+    focus: FocusHandle,
+    /// What the buttons and boxes choose. The text fields are read when connecting.
+    settings: Settings,
+    send_idle_text: bool,
+    address: Entity<InputState>,
+    port: Entity<InputState>,
+    user: Entity<InputState>,
+    baud_rate: Entity<InputState>,
+    idle_text: Entity<InputState>,
+    idle_minutes: Entity<InputState>,
+    /// `None` until they are found.
+    shells: Option<Vec<InstalledShell>>,
+    ports: Option<Result<Vec<SerialPort>, String>>,
+    error: Option<SharedString>,
+    _enter: Vec<Subscription>,
+}
+
+impl EventEmitter<QuickConnectEvent> for QuickConnect {}
+
+impl QuickConnect {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::default();
+        let baud_rate = settings.serial.baud_rate.to_string();
+        let mut field = |placeholder: &'static str, value: &str| {
+            let value = value.to_owned();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            })
+        };
+        let address = field("", "");
+        let port = field("", "");
+        let user = field("Optional", "");
+        let baud_rate = field("", &baud_rate);
+        let idle_text = field("", "\\r");
+        let idle_minutes = field("", "5");
+        let enter = [
+            &address,
+            &port,
+            &user,
+            &baud_rate,
+            &idle_text,
+            &idle_minutes,
+        ]
+        .map(|input| {
+            cx.subscribe(input, |this, _, event, cx| match event {
+                InputEvent::PressEnter { .. } => this.connect(cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            })
+        })
+        .into();
+        address.update(cx, |input, cx| input.focus(window, cx));
+
+        // Both read files or ask the system, which can take a moment.
+        let shells = cx.background_spawn(async { installed_shells() });
+        cx.spawn(async move |this, cx| {
+            let shells = shells.await;
+            // This fails when the form has closed.
+            let _ = this.update(cx, |this, cx| {
+                this.shells = Some(shells);
+                cx.notify();
+            });
+        })
+        .detach();
+        let mut form = Self {
+            focus: cx.focus_handle(),
+            settings,
+            send_idle_text: false,
+            address,
+            port,
+            user,
+            baud_rate,
+            idle_text,
+            idle_minutes,
+            shells: None,
+            ports: None,
+            error: None,
+            _enter: enter,
+        };
+        form.choose_protocol(Protocol::Ssh, window, cx);
+        form
+    }
+
+    pub fn fail(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
+    }
+
+    fn choose_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.protocol = protocol;
+        self.error = None;
+        let (address, port) = match protocol {
+            Protocol::Ssh => ("192.0.2.1 or user@host:port", "22"),
+            Protocol::Telnet => ("192.0.2.1 or host:port", "23"),
+            Protocol::Serial if cfg!(windows) => ("COM3", ""),
+            Protocol::Serial => ("/dev/ttyUSB0", ""),
+        };
+        self.address.update(cx, |input, cx| {
+            input.set_placeholder(address, window, cx);
+            input.focus(window, cx);
+        });
+        self.port
+            .update(cx, |input, cx| input.set_placeholder(port, window, cx));
+        if protocol == Protocol::Serial {
+            self.find_ports(cx);
+        }
+        cx.notify();
+    }
+
+    fn find_ports(&mut self, cx: &mut Context<Self>) {
+        let ports = cx.background_spawn(async { serial_ports() });
+        cx.spawn(async move |this, cx| {
+            let ports = ports.await.map_err(|error| error.to_string());
+            // This fails when the form has closed.
+            let _ = this.update(cx, |this, cx| {
+                this.ports = Some(ports);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        match self.connection(cx) {
+            Ok((connection, idle)) => cx.emit(QuickConnectEvent::Connect(connection, idle)),
+            Err(error) => self.fail(error, cx),
+        }
+    }
+
+    fn connection(&self, cx: &App) -> Result<(Connection, Option<IdleText>), String> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let filled = |input| Some(text(input)).filter(|text| !text.is_empty());
+        let mut settings = self.settings.clone();
+        if settings.protocol == Protocol::Serial {
+            settings.serial.baud_rate = (text(&self.baud_rate).parse().ok())
+                .filter(|baud| *baud >= 50)
+                .ok_or("The speed is a number, such as 9600.")?;
+        } else if let Some(port) = filled(&self.port) {
+            let port = port.parse().ok().filter(|port| *port != 0);
+            settings.port = Some(port.ok_or("The port is a number from 1 to 65535.")?);
+        }
+        settings.user = filled(&self.user);
+        if self.send_idle_text {
+            let minutes = text(&self.idle_minutes).parse().ok();
+            let minutes: u64 = minutes
+                .filter(|minutes| (1..=1440).contains(minutes))
+                .ok_or("The idle time is a number of minutes from 1 to 1440.")?;
+            // Spaces count here.
+            let text = self.idle_text.read(cx).value();
+            settings.idle_text = Some(IdleText {
+                after: Duration::from_secs(minutes * 60),
+                text: unescape(&text)?.into_bytes(),
+            });
+        }
+        let connection = settings.connect_to(&text(&self.address))?;
+        Ok((connection, settings.idle_text))
+    }
+
+    fn open_shell(&mut self, name: &str, cx: &mut Context<Self>) {
+        let shell = Connection::ShellNamed(ShellNamed(name.into()));
+        cx.emit(QuickConnectEvent::Connect(shell, None));
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            cx.emit(QuickConnectEvent::Dismiss);
+            cx.stop_propagation();
+        }
+    }
+
+    fn mouse_down_outside(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The title bar moves the window, and its box closes this by itself.
+        if event.position.y > crate::workspace::TITLE_BAR_HEIGHT {
+            cx.emit(QuickConnectEvent::Dismiss);
+        }
+    }
+
+    /// A row of buttons of which one is chosen.
+    fn choice<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        options: &[(&'static str, T)],
+        chosen: T,
+        choose: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let buttons = options.iter().enumerate().map(|(index, &(label, value))| {
+            choice_button((id, index), label, value == chosen, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    choose(this, value, window, cx);
+                    cx.notify();
+                },
+            ))
+        });
+        div().flex().flex_wrap().gap_1().children(buttons)
+    }
+
+    fn ssh_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        vec![
+            row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
+            row("User name", cx).child(small_input(&self.user, "User name")),
+            row("", cx).child(hint(
+                "If empty, you are asked. Some devices accept any name.",
+                cx,
+            )),
+        ]
+    }
+
+    fn telnet_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let echo = [
+            ("Automatic", LocalEcho::Auto),
+            ("On", LocalEcho::On),
+            ("Off", LocalEcho::Off),
+        ];
+        let echo = self.choice(
+            "echo",
+            &echo,
+            self.settings.local_echo,
+            |this, echo, _, _| this.settings.local_echo = echo,
+            cx,
+        );
+        let enter = [
+            ("CR", Enter::CarriageReturn),
+            ("CR LF", Enter::WithLineFeed),
+        ];
+        let enter = self.choice(
+            "enter",
+            &enter,
+            self.settings.enter,
+            |this, enter, _, _| this.settings.enter = enter,
+            cx,
+        );
+        vec![
+            row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
+            row("Local echo", cx).child(echo),
+            row("", cx).child(hint("Turn it on if you can't see what you type.", cx)),
+            row("Enter sends", cx).child(enter),
+        ]
+    }
+
+    fn serial_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let serial = self.settings.serial;
+        let data_bits = [
+            ("5", DataBits::Five),
+            ("6", DataBits::Six),
+            ("7", DataBits::Seven),
+            ("8", DataBits::Eight),
+        ];
+        let data_bits = self.choice(
+            "data-bits",
+            &data_bits,
+            serial.data_bits,
+            |this, bits, _, _| this.settings.serial.data_bits = bits,
+            cx,
+        );
+        let parity = [
+            ("None", Parity::None),
+            ("Even", Parity::Even),
+            ("Odd", Parity::Odd),
+        ];
+        let parity = self.choice(
+            "parity",
+            &parity,
+            serial.parity,
+            |this, parity, _, _| this.settings.serial.parity = parity,
+            cx,
+        );
+        let stop_bits = [("1", StopBits::One), ("2", StopBits::Two)];
+        let stop_bits = self.choice(
+            "stop-bits",
+            &stop_bits,
+            serial.stop_bits,
+            |this, bits, _, _| this.settings.serial.stop_bits = bits,
+            cx,
+        );
+        let flow_control = [
+            ("None", FlowControl::None),
+            ("Hardware", FlowControl::Hardware),
+            ("Software", FlowControl::Software),
+        ];
+        let flow_control = self.choice(
+            "flow-control",
+            &flow_control,
+            serial.flow_control,
+            |this, flow, _, _| this.settings.serial.flow_control = flow,
+            cx,
+        );
+        vec![
+            row("", cx).child(self.found_ports(cx)),
+            row("Speed", cx).child(small_input(&self.baud_rate, "Speed").w(px(80.))),
+            row("Data bits", cx).child(data_bits),
+            row("Parity", cx).child(parity),
+            row("Stop bits", cx).child(stop_bits),
+            row("Flow control", cx).child(flow_control),
+        ]
+    }
+
+    fn found_ports(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ports = match &self.ports {
+            None => return hint("Looking for ports", cx).into_any_element(),
+            Some(Err(error)) => {
+                let error = format!("Could not list the ports: {error}");
+                return hint(error, cx).into_any_element();
+            }
+            Some(Ok(ports)) if ports.is_empty() => {
+                return hint("This computer has no serial ports right now.", cx).into_any_element();
+            }
+            Some(Ok(ports)) => ports,
+        };
+        let typed = self.address.read(cx).value();
+        let buttons: Vec<_> = (ports.iter().enumerate())
+            .map(|(index, port)| {
+                let name = port.name.clone();
+                let chosen = *typed == *name;
+                choice_button(("port", index), port.label.clone(), chosen, cx).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        let name = name.clone();
+                        (this.address).update(cx, |input, cx| input.set_value(name, window, cx));
+                        this.error = None;
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(buttons)
+            .into_any_element()
+    }
+
+    fn idle_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let check = Checkbox::new("send-idle-text")
+            .label("Send text when idle")
+            .checked(self.send_idle_text)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.send_idle_text = *checked;
+                cx.notify();
+            }));
+        let check = row("", cx).child(check);
+        if !self.send_idle_text {
+            return vec![check];
+        }
+        let minutes = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(small_input(&self.idle_text, "Text to send").w(px(90.)))
+            .child("after")
+            .child(small_input(&self.idle_minutes, "Minutes").w(px(50.)))
+            .child("minutes without typing");
+        vec![
+            check,
+            row("Send", cx).child(minutes),
+            row("", cx).child(hint(
+                "For devices that log out idle users. \\r is Enter. It can land in a command \
+                 you have half typed.",
+                cx,
+            )),
+        ]
+    }
+
+    fn shells(&self, cx: &mut Context<Self>) -> Div {
+        let list = match &self.shells {
+            None => return div().child(hint("Looking for shells", cx)),
+            Some(shells) => shells,
+        };
+        let buttons = list.iter().enumerate().map(|(index, shell)| {
+            let name = shell.name.clone();
+            Button::new(("shell", index))
+                .label(name.clone())
+                .xsmall()
+                .h(px(22.))
+                .px_2()
+                .on_click(cx.listener(move |this, _, _, cx| this.open_shell(&name, cx)))
+        });
+        div().flex().flex_wrap().gap_1().children(buttons)
+    }
+}
+
+/// `\r`, `\n`, `\t` and `\\` in text that the user typed.
+fn unescape(text: &str) -> Result<String, String> {
+    let mut result = String::new();
+    let mut chars = text.chars();
+    while let Some(char) = chars.next() {
+        result.push(match char {
+            '\\' => match chars.next() {
+                Some('r') => '\r',
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('\\') => '\\',
+                _ => return Err("In the idle text, use \\r, \\n, \\t or \\\\.".into()),
+            },
+            char => char,
+        });
+    }
+    if result.is_empty() {
+        return Err("Type the text to send when idle.".into());
+    }
+    Ok(result)
+}
+
+fn choice_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    cx: &App,
+) -> Button {
+    let accent = cx.theme().ring;
+    Button::new(id)
+        .label(label)
+        .xsmall()
+        .h(px(22.))
+        .px_2()
+        .toggled(chosen)
+        .when(chosen, |button| {
+            button
+                .bg(accent.opacity(0.25))
+                .border_1()
+                .border_color(accent)
+        })
+}
+
+fn row(label: &'static str, cx: &App) -> Div {
+    let quiet = cx.theme().muted_foreground;
+    let label = div().w(px(84.)).flex_none().text_color(quiet).child(label);
+    div().flex().items_center().gap_2().child(label)
+}
+
+fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .text_size(px(11.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+fn small_input(input: &Entity<InputState>, label: &'static str) -> Input {
+    Input::new(input)
+        .xsmall()
+        .h(px(24.))
+        .text_size(TEXT_SIZE)
+        .aria_label(label)
+}
+
+impl Render for QuickConnect {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let protocol = self.settings.protocol;
+        let protocols = [
+            ("SSH", Protocol::Ssh),
+            ("Telnet", Protocol::Telnet),
+            ("Serial", Protocol::Serial),
+        ];
+        let protocols = self.choice("protocol", &protocols, protocol, Self::choose_protocol, cx);
+        let (address, rows) = match protocol {
+            Protocol::Ssh => ("Address", self.ssh_rows(cx)),
+            Protocol::Telnet => ("Address", self.telnet_rows(cx)),
+            Protocol::Serial => ("Port", self.serial_rows(cx)),
+        };
+        // The only one until task 2.11.
+        let template = choice_button("template", "Default", true, cx);
+        let connect = small_button("connect", "Connect")
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| this.connect(cx)));
+        let theme = cx.theme();
+        let error = (self.error.clone())
+            .map(|error| div().flex_1().text_color(theme.danger).child(error))
+            .unwrap_or_else(|| div().flex_1());
+        div()
+            .id("quick-connect")
+            .track_focus(&self.focus)
+            .occlude()
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down_out(cx.listener(Self::mouse_down_outside))
+            .w(px(460.))
+            .max_h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(theme.popover)
+            .text_color(theme.foreground)
+            .text_size(TEXT_SIZE)
+            .border_1()
+            .border_t_0()
+            .border_color(theme.window_border)
+            .rounded_b(px(4.))
+            .child(row(address, cx).child(small_input(&self.address, address)))
+            .child(row("Template", cx).child(template))
+            .child(row("Protocol", cx).child(protocols))
+            .children(rows)
+            .children(self.idle_rows(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(error)
+                    .child(connect),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().window_border)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("On this computer"),
+                    )
+                    .child(self.shells(cx)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_text_can_hold_keys() {
+        assert_eq!(unescape(r"show clock\r").unwrap(), "show clock\r");
+        assert_eq!(unescape(r" \\\t").unwrap(), " \\\t");
+        for text in ["", "\\", r"\x"] {
+            assert!(unescape(text).is_err(), "{text:?}");
+        }
+    }
+}

@@ -2,9 +2,9 @@
 
 use crate::Rgb;
 
-pub const FOREGROUND: Rgb = Rgb::hex(0xd4d4d4);
-pub const BACKGROUND: Rgb = Rgb::hex(0x1e1e1e);
-pub const CURSOR: Rgb = Rgb::hex(0xd4d4d4);
+pub const FOREGROUND: Rgb = Rgb::hex(0xb4bbdc);
+pub const BACKGROUND: Rgb = Rgb::hex(0x171822);
+pub const CURSOR: Rgb = Rgb::hex(0xc0caf5);
 
 /// The 16 named colors: normal, then bright. Chosen to be readable on the background, blue
 /// included.

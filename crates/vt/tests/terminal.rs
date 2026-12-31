@@ -257,7 +257,7 @@ fn answers_color_questions_in_order() {
         "\x1b]11;rgb:1010/2020/3030\x07"
     );
     feed(&mut *terminal, "\x1b]111\x07");
-    assert_eq!(terminal.screen().colors.background, Rgb::hex(0x1e1e1e));
+    assert_eq!(terminal.screen().colors.background, Rgb::hex(0x171822));
 }
 
 #[test]

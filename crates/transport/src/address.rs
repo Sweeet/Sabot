@@ -1,9 +1,6 @@
 use std::fmt;
 use std::str::FromStr;
 
-const SSH_PORT: u16 = 22;
-const TELNET_PORT: u16 = 23;
-
 /// Where to log in: `user@host:port`. The user and port can be left out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshAddress {
@@ -26,6 +23,11 @@ impl fmt::Display for InvalidAddress {
 
 impl std::error::Error for InvalidAddress {}
 
+impl SshAddress {
+    /// Used when the address names none.
+    pub const PORT: u16 = 22;
+}
+
 impl FromStr for SshAddress {
     type Err = InvalidAddress;
 
@@ -35,7 +37,7 @@ impl FromStr for SshAddress {
             Some((user, place)) => (Some(user), place),
             None => (None, text),
         };
-        let (host, port) = host_and_port(place, SSH_PORT).ok_or(InvalidAddress)?;
+        let (host, port) = host_and_port(place, Self::PORT).ok_or(InvalidAddress)?;
         let valid_user = user.is_none_or(|user| {
             !user.is_empty() && !user.contains(|c: char| c.is_control() || c.is_whitespace())
         });
@@ -55,7 +57,7 @@ impl fmt::Display for SshAddress {
         if let Some(user) = &self.user {
             write!(f, "{user}@")?;
         }
-        write_place(f, &self.host, self.port, SSH_PORT)
+        write_place(f, &self.host, self.port, Self::PORT)
     }
 }
 
@@ -77,18 +79,23 @@ impl fmt::Display for InvalidTelnetAddress {
 
 impl std::error::Error for InvalidTelnetAddress {}
 
+impl TelnetAddress {
+    /// Used when the address names none.
+    pub const PORT: u16 = 23;
+}
+
 impl FromStr for TelnetAddress {
     type Err = InvalidTelnetAddress;
 
     fn from_str(text: &str) -> Result<Self, InvalidTelnetAddress> {
-        let (host, port) = host_and_port(text, TELNET_PORT).ok_or(InvalidTelnetAddress)?;
+        let (host, port) = host_and_port(text, Self::PORT).ok_or(InvalidTelnetAddress)?;
         Ok(Self { host, port })
     }
 }
 
 impl fmt::Display for TelnetAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_place(f, &self.host, self.port, TELNET_PORT)
+        write_place(f, &self.host, self.port, Self::PORT)
     }
 }
 

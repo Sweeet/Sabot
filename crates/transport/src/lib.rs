@@ -92,3 +92,9 @@ pub trait Transport: Send + 'static {
     /// connect, is reported through `link.events`.
     fn start(self: Box<Self>, link: Link);
 }
+
+impl Transport for Box<dyn Transport> {
+    fn start(self: Box<Self>, link: Link) {
+        (*self).start(link);
+    }
+}
