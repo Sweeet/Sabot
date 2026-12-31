@@ -14,8 +14,9 @@ use gpui_kit::component::{
 };
 
 use crate::connection::Connection;
+use crate::connection_log;
 use crate::panel::{key_line, panel, small_button, strip};
-use crate::question_form::QuestionForm;
+use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
 use crate::terminal_view::{FONT, TerminalView};
 
 pub struct SessionView {
@@ -95,7 +96,13 @@ impl SessionView {
         }
         self.form = asked.map(|asked| {
             let session = self.session.clone();
-            cx.new(|cx| QuestionForm::new(session, asked, window, cx))
+            let form = cx.new(|cx| QuestionForm::new(session, asked, window, cx));
+            // It lives as long as the form.
+            cx.subscribe(&form, |this, _, _: &OldAlgorithmsAllowed, _| {
+                this.connection.allow_old_algorithms();
+            })
+            .detach();
+            form
         });
         if self.form.is_none() {
             self.terminal
@@ -173,7 +180,9 @@ impl SessionView {
             .children(again);
         let strip = strip(cx).child(row);
         Some(if failed && !self.opened {
-            strip.children(self.log_lines(cx)).into_any_element()
+            strip
+                .children(connection_log::view(&self.log, cx))
+                .into_any_element()
         } else {
             strip.into_any_element()
         })
@@ -204,16 +213,6 @@ impl SessionView {
                     .child(cancel),
             ),
         )
-    }
-
-    fn log_lines(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let lines = self.log.iter().map(|line| div().child(line.to_string()));
-        (!self.log.is_empty()).then(|| {
-            div()
-                .font_family(FONT)
-                .text_color(cx.theme().muted_foreground)
-                .children(lines)
-        })
     }
 
     fn key_changed(&self, change: &HostKeyChange, cx: &mut Context<Self>) -> impl IntoElement {

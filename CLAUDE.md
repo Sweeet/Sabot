@@ -53,7 +53,7 @@ If part of the work can only be proven on real gear, a real desktop or over a lo
 - GPUI can only drag out files that are already on disk. A file still on a device has to be downloaded before the drop, or nothing arrives.
 - GPUI Kit's layout lock stops panels moving but not resizing.
 - GPUI Kit binds keys such as Tab and Ctrl+C for the whole window. A test in `terminal_view.rs` fails if one takes a key from the terminal. Add it to the list in `terminal_view::init`.
-- We turn off the default features of russh. Old algorithms need `cipher-aes-cbc`, `cipher-3des` and `key-dsa` added in `Cargo.toml`, and nothing is offered unless `ssh/algorithms.rs` lists it.
+- We turn off the default features of russh, so an algorithm needs its feature in `Cargo.toml`, and nothing is offered unless `ssh/algorithms.rs` lists it.
 - russh has no MD5 or 96-bit MACs, and its MAC trait is private, so adding them means patching russh.
 - alacritty_terminal gives every history line its full width, so short lines cost as much memory as long ones.
 - On Windows, a local shell goes through ConPTY, which redraws output itself. Don't use it to measure parser or display speed.

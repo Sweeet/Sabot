@@ -80,3 +80,11 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 **21. The public repository starts without the earlier history (2026-12-31).** Decisions and tasks above this one were made in a private repository, so commits and pull requests from that time aren't here. The feature list keeps only the features we plan to build.
 
 **22. The app is called Sabot (2026-12-31).** Joe chose it, with an icon of a dart breaking free of its casing. A sabot is the sleeve that carries a dart up a gun barrel and falls away once it is out. Icon files are in `assets/icon/`. The small sizes are drawn separately, so don't make them by shrinking the big one.
+
+**23. How old SSH algorithms are allowed (2026-12-31).** Choices made while building task 1.3, beyond the M1 spec:
+
+- **Old algorithms are asked about only when they would be enough.** If the device also needs something we don't have, the app names that instead of asking.
+- **The yes counts for that tab only.** Until sessions can be saved (task 2.2), a new connection to the same device asks again, unless it is started with old algorithms allowed.
+- **All old algorithms are allowed together,** after every good one in the list, so a device that has something better still uses it.
+- **We listen in on the start of the connection.** russh doesn't pass on the device's lists, its group size or the length of a key it refuses. A small reader of our own gets a copy of those bytes. It only explains, and russh still makes every decision.
+- **Tested against OpenSSH as well as russh's own server,** so a mistake that both ends of russh share would show. No old device has been tried yet.

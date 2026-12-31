@@ -4,14 +4,14 @@ use std::io;
 
 use engine::{
     Enter, KnownHosts, LocalEcho, LocalShell, Serial, Session, ShellNamed, Size, Ssh, SshAddress,
-    Telnet, create_terminal,
+    SshSettings, Telnet, create_terminal,
 };
 
 use crate::serial;
 
 pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
        app [--smoke-test] shell [name]
-       app [--smoke-test] ssh [user@]host[:port]
+       app [--smoke-test] ssh [user@]host[:port] [old]
        app [--smoke-test] telnet host[:port] [echo|noecho] [crlf]
        app [--smoke-test] serial PORT [BAUD] [8N1] [none|hardware|software]";
 
@@ -30,8 +30,11 @@ impl Connection {
         let mut args = args.into_iter();
         let mut program = args.next();
         if program.as_deref() == Some("ssh") {
-            let (Some(address), None) = (args.next(), args.next()) else {
-                return Err(USAGE.into());
+            let address = args.next().ok_or(USAGE)?;
+            let old_algorithms = match (args.next().as_deref(), args.next()) {
+                (None, _) => false,
+                (Some("old"), None) => true,
+                _ => return Err(USAGE.into()),
             };
             let address: SshAddress = address
                 .parse()
@@ -40,6 +43,10 @@ impl Connection {
             return Ok(Self::Ssh(Ssh {
                 address,
                 known_hosts,
+                settings: SshSettings {
+                    old_algorithms,
+                    ..SshSettings::default()
+                },
             }));
         }
         if program.as_deref() == Some("telnet") {
@@ -77,6 +84,13 @@ impl Connection {
                 Ok(session)
             }
             Self::Serial(serial) => Session::open(serial, size, create_terminal),
+        }
+    }
+
+    /// For the next time it is opened.
+    pub fn allow_old_algorithms(&mut self) {
+        if let Self::Ssh(ssh) = self {
+            ssh.settings.old_algorithms = true;
         }
     }
 
@@ -127,6 +141,22 @@ mod tests {
 
     fn parse(line: &str) -> Result<Connection, String> {
         Connection::from_args(line.split_whitespace().map(Into::into).collect())
+    }
+
+    #[test]
+    fn reads_whether_old_algorithms_are_allowed() {
+        for (line, old) in [
+            ("ssh admin@device", false),
+            ("ssh admin@device:22 old", true),
+        ] {
+            let Ok(Connection::Ssh(ssh)) = parse(line) else {
+                panic!("{line} was not understood");
+            };
+            assert_eq!(ssh.settings.old_algorithms, old, "{line}");
+        }
+        for line in ["ssh", "ssh device new", "ssh device old old"] {
+            assert!(parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]

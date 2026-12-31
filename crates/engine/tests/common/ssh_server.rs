@@ -5,7 +5,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
+use russh::client::GexParams;
+use russh::kex::dh::groups::{DH_GROUP1, DH_GROUP14, DhGroup};
+use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData, RsaKeypair};
 use russh::keys::{Algorithm, EcdsaCurve, PrivateKey};
 use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Response, Session};
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
@@ -23,8 +25,12 @@ pub struct Device {
     pub banner: Option<&'static str>,
     /// After its questions are answered, it also wants the password.
     pub two_steps: bool,
+    /// Lets everyone in, and leaves any login to the terminal, as TL1 devices do.
+    pub no_login: bool,
     /// Prints without end once the shell starts.
     pub flood: bool,
+    /// Answers a group exchange with a group of 1024 bits, whatever it is asked for.
+    pub small_group: bool,
     pub preferred: russh::Preferred,
 }
 
@@ -35,7 +41,9 @@ impl Default for Device {
             methods: vec![MethodKind::Password],
             banner: None,
             two_steps: false,
+            no_login: false,
             flood: false,
+            small_group: false,
             preferred: russh::Preferred::default(),
         }
     }
@@ -53,6 +61,15 @@ pub fn ecdsa() -> PrivateKey {
         Algorithm::Ecdsa { curve },
     )
     .unwrap()
+}
+
+pub fn rsa(bits: usize) -> PrivateKey {
+    let pair = RsaKeypair::random(&mut russh::keys::key::safe_rng(), bits).unwrap();
+    PrivateKey::new(KeypairData::Rsa(pair), "").unwrap()
+}
+
+pub fn dsa() -> PrivateKey {
+    PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Dsa).unwrap()
 }
 
 /// What the device saw.
@@ -145,8 +162,19 @@ impl Handler for Login {
         Ok(self.device.banner.map(Into::into))
     }
 
+    async fn lookup_dh_gex_group(&mut self, _: &GexParams) -> Result<Option<DhGroup>, Self::Error> {
+        Ok(Some(if self.device.small_group {
+            DH_GROUP1
+        } else {
+            DH_GROUP14
+        }))
+    }
+
     async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
         self.note(format!("none {user}"));
+        if self.device.no_login {
+            return Ok(Auth::Accept);
+        }
         Ok(self.refuse())
     }
 

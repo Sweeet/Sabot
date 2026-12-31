@@ -3,6 +3,7 @@
 
 mod boxes;
 mod connection;
+mod connection_log;
 mod keys;
 mod panel;
 mod question_form;

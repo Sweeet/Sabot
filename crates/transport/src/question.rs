@@ -4,7 +4,7 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::KeyInfo;
+use crate::{KeyInfo, OldAlgorithm};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {
@@ -14,6 +14,12 @@ pub enum Question {
         key: KeyInfo,
     },
     Login(LoginPrompts),
+    /// The device can't connect without these, and the connection doesn't allow them. Refuse by
+    /// closing the session.
+    AllowOldAlgorithms {
+        device: String,
+        needed: Vec<OldAlgorithm>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,6 +47,9 @@ pub enum Answer {
     TrustKey { save: bool },
     /// For [`Question::Login`], with one text for each prompt.
     Login(Vec<Secret>),
+    /// For [`Question::AllowOldAlgorithms`]. The session connects again with all old algorithms
+    /// allowed. It doesn't change the settings of the next connection.
+    AllowOldAlgorithms,
 }
 
 impl Question {
@@ -48,6 +57,7 @@ impl Question {
         match (self, answer) {
             (Self::NewHostKey { .. }, Answer::TrustKey { .. }) => true,
             (Self::Login(login), Answer::Login(texts)) => login.prompts.len() == texts.len(),
+            (Self::AllowOldAlgorithms { .. }, Answer::AllowOldAlgorithms) => true,
             _ => false,
         }
     }
