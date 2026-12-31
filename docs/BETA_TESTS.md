@@ -98,7 +98,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | No. | Do this | It passes if | Ready after |
 | --- | --- | --- | --- |
 | 601 | Install and open the release on a computer that has never had it. Try a locked-down work PC if you have one | It opens. Report every warning from the system or antivirus | 3.10 |
-| 602 | Move the window between two screens with different scaling | Text stays sharp and the right size | 1.10 |
+| 602 | On Windows, set the display scale to 100%, 125%, 150% and 200%, and restart the app each time. Then move the window between two screens with different scaling | Text is as sharp as in other apps, and the right size | 1.6 |
 | 603 | Use the app for an hour on a Mac | Report anything that feels wrong, such as shortcuts, menus or scrolling | 1.10 |
 | 604 | Use the app for an hour on Linux. Say which desktop, and Wayland or X11 | Windows, copy and paste, and scaling work | 1.10 |
 | 605 | Open each local shell you have: Command Prompt, PowerShell, WSL, zsh and so on | Each opens and works in a tab | 1.6 |
