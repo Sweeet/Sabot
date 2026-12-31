@@ -1,11 +1,12 @@
-//! Asks the user what the connection needs to know: whether to trust a key, or a login.
+//! Asks the user what the connection needs to know: whether to trust a key or allow
+//! old algorithms, or a login.
 
 use std::sync::Arc;
 
 use engine::{Answer, PendingQuestion, Question, Session};
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
@@ -15,6 +16,12 @@ use gpui_kit::component::{
 };
 
 use crate::panel::{key_line, panel, small_button};
+use crate::terminal_view::FONT;
+
+/// The user allowed old algorithms, which a new connection to the same device needs too.
+pub struct OldAlgorithmsAllowed;
+
+impl EventEmitter<OldAlgorithmsAllowed> for QuestionForm {}
 
 pub struct QuestionForm {
     session: Session,
@@ -33,7 +40,7 @@ impl QuestionForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let inputs: Vec<_> = match &asked.question {
-            Question::NewHostKey { .. } => vec![],
+            Question::NewHostKey { .. } | Question::AllowOldAlgorithms { .. } => vec![],
             Question::Login(login) => (login.prompts.iter())
                 .map(|prompt| cx.new(|cx| InputState::new(window, cx).masked(!prompt.echo)))
                 .collect(),
@@ -50,7 +57,7 @@ impl QuestionForm {
         let focus = cx.focus_handle();
         match inputs.first() {
             Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),
-            // Nothing is chosen yet, so Enter can't trust a key by accident.
+            // Nothing is chosen yet, so Enter can't agree to anything by accident.
             None => focus.focus(window, cx),
         }
         Self {
@@ -78,6 +85,11 @@ impl QuestionForm {
         let texts = self.inputs.iter();
         let texts = texts.map(|input| input.read(cx).value().as_ref().into());
         self.answer(Answer::Login(texts.collect()));
+    }
+
+    fn allow_old_algorithms(&mut self, cx: &mut Context<Self>) {
+        self.answer(Answer::AllowOldAlgorithms);
+        cx.emit(OldAlgorithmsAllowed);
     }
 
     fn answer(&self, answer: Answer) {
@@ -118,6 +130,34 @@ impl Render for QuestionForm {
                         buttons
                             .child(trust("save", "Trust and save", true).primary())
                             .child(trust("once", "Connect once", false))
+                            .child(self.cancel_button(cx)),
+                    )
+            }
+            Question::AllowOldAlgorithms { device, needed } => {
+                let names = needed.iter().map(|old| {
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(90.))
+                                .text_color(quiet)
+                                .child(old.kind.to_string()),
+                        )
+                        .child(div().font_family(FONT).child(old.name.clone()))
+                });
+                panel(format!("{device} needs old algorithms"), cx)
+                    .child(
+                        "They are weak, so someone who can reach the network in between may be \
+                         able to read the session. Allow them only for a device that has nothing \
+                         better. No user name or password has been sent yet.",
+                    )
+                    .children(names)
+                    .child(
+                        buttons
+                            .child(small_button("allow", "Allow and connect").on_click(
+                                cx.listener(|this, _, _, cx| this.allow_old_algorithms(cx)),
+                            ))
                             .child(self.cancel_button(cx)),
                     )
             }

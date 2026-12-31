@@ -519,3 +519,141 @@ impl Render for Workspace {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::connection::{Protocol, Settings};
+
+    fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            crate::terminal_view::init(cx);
+            init(cx);
+        });
+        let (workspace, cx) = cx.add_window_view(Workspace::new);
+        cx.run_until_parked();
+        (workspace, cx)
+    }
+
+    /// Opens a tab to a device that the test plays itself.
+    fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let telnet = Settings {
+            protocol: Protocol::Telnet,
+            ..Settings::default()
+        };
+        let address = listener.local_addr().unwrap().to_string();
+        let connection = telnet.connect_to(&address).unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open(connection, None, window, cx).unwrap();
+        });
+        listener.accept().unwrap().0
+    }
+
+    fn statuses(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<TabStatus> {
+        workspace.read_with(cx, |workspace, cx| {
+            let tabs = workspace.tabs.iter();
+            tabs.map(|tab| tab.view.read(cx).tab_status()).collect()
+        })
+    }
+
+    /// The sessions run on their own threads, in real time.
+    fn wait_for(workspace: &Entity<Workspace>, expected: &[TabStatus], cx: &mut VisualTestContext) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let now = statuses(workspace, cx);
+            if now == expected {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{now:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn ten_tabs_show_what_their_connections_do(cx: &mut TestAppContext) {
+        use TabStatus::{Closed, Connected, NewOutput};
+
+        let (workspace, cx) = open_window(cx);
+        let mut devices: Vec<_> = (0..10).map(|_| connect(&workspace, cx)).collect();
+        let mut expected = [Connected; 10];
+        wait_for(&workspace, &expected, cx);
+
+        // The last tab is on screen, so its output is not news.
+        for index in [2, 9] {
+            devices[index].write_all(b"alarm").unwrap();
+        }
+        expected[2] = NewOutput;
+        wait_for(&workspace, &expected, cx);
+        drop(devices.remove(5));
+        expected[5] = Closed;
+        wait_for(&workspace, &expected, cx);
+
+        workspace.update_in(cx, |workspace, window, cx| workspace.select(2, window, cx));
+        expected[2] = Connected;
+        wait_for(&workspace, &expected, cx);
+
+        // Keys go to the tab on screen.
+        cx.simulate_input("hi");
+        let mut typed = [0; 2];
+        devices[2].read_exact(&mut typed).unwrap();
+        assert_eq!(&typed, b"hi");
+
+        // Closing a tab hangs up.
+        cx.dispatch_action(CloseTab);
+        assert_eq!(devices[2].read(&mut typed).unwrap(), 0);
+        assert_eq!(statuses(&workspace, cx).len(), 9);
+    }
+
+    #[gpui::test]
+    fn the_same_tab_stays_on_screen_when_others_move(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let _devices: Vec<_> = (0..5).map(|_| connect(&workspace, cx)).collect();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.select(2, window, cx);
+            let shown = workspace.active_view().unwrap().clone();
+            for (from, to) in [(0, 4), (4, 0), (2, 3), (3, 1), (1, 1), (0, 9)] {
+                workspace.move_tab(from, to, cx);
+                assert_eq!(workspace.active_view(), Some(&shown), "{from} to {to}");
+            }
+            workspace.close(0, window, cx);
+            assert_eq!(workspace.active_view(), Some(&shown));
+            workspace.close(3, window, cx);
+            assert_eq!(workspace.active_view(), Some(&shown));
+        });
+        for left in (0..3).rev() {
+            cx.dispatch_action(CloseTab);
+            let tabs = workspace.read_with(cx, |workspace, _| workspace.tabs.len());
+            assert_eq!(tabs, left);
+        }
+        // Shortcuts still work with nothing open.
+        cx.dispatch_action(CloseTab);
+        cx.dispatch_action(OpenQuickConnect);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some()));
+    }
+
+    #[gpui::test]
+    fn quick_connect_gives_the_keyboard_back(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_keystrokes(QUICK_CONNECT_KEYS);
+        cx.simulate_input("address");
+        cx.simulate_keystrokes("escape");
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_none()));
+        cx.simulate_input("k");
+        let mut typed = [0];
+        device.read_exact(&mut typed).unwrap();
+        assert_eq!(&typed, b"k");
+    }
+}

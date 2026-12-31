@@ -50,7 +50,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 205 | Connect to a device by its IPv6 address | It connects | 1.4 |
 | 206 | ⚠ Send a break through a console server to a lab device | The device reacts | 1.4 |
 | 207 | Set the port, local echo and highlights on a folder, then add a TL1 device to it that the app hasn't been tested with | The device needs only an address and a login, and `COMPLD`, `DENY` and alarms are colored | 3.1 |
-| 208 | Use TL1 over SSH on a device that supports it | It works as it does over Telnet | 1.4 |
+| 208 | Use TL1 over SSH on a device that supports it | It works as it does over Telnet. The app doesn't ask for a password first if the device needs none for SSH | 1.4 |
 | 209 | Make a template with the settings and login steps for a TL1 device. In Quick Connect, paste the address of a device you haven't saved and pick that template | You get logged in with no other settings to change, and the app asks before it sends a saved login to the new address | 2.11 |
 
 ## 300: SSH login
@@ -60,8 +60,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 301 | Log in to a server and to a current router or switch, twice each | The key question appears only the first time | 1.1 |
 | 302 | Log in with a one-time code or another extra prompt (RADIUS, TACACS+ or Duo) | Each prompt appears, and login works | 1.1 |
 | 303 | Connect to a lab device whose key has changed, for example after a reset | The app stops before asking for a password, and shows both fingerprints | 1.1 |
-| 304 | Log in to the oldest device you have | It offers to allow old algorithms, then logs in. If it can't, it names what the device needs | 1.3 |
-| 305 | Read the connection log after a failed login | You can tell what went wrong without help | 1.3 |
+| 304 | Log in to the oldest device you have | It offers to allow old algorithms, then logs in. If it can't, it names what the device needs. "Connect again" doesn't ask a second time | 1.3 |
+| 305 | Read the connection log after a failed login, and copy it | You can tell what went wrong without help, and the copy has every line | 1.3 |
 | 306 | Log in with a PuTTY key (PPK) and an OpenSSH key, each with a passphrase | Both work | 1.2 |
 | 307 | Log in with a key from an agent: Pageant, the Windows OpenSSH agent, or the one on a Mac or Linux | It works without asking for the key's passphrase | 1.2 |
 | 308 | Reach a device through one jump host, then through two | It logs in without extra steps, including the enable password | 2.5 |

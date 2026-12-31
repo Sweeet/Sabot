@@ -75,14 +75,14 @@ pub struct HostKeyChange {
 }
 
 /// What the files say about one device.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SavedKeys {
     keys: Vec<SavedKey>,
     revoked: Vec<SavedKey>,
     ours: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct SavedKey {
     key: PublicKey,
     file: PathBuf,

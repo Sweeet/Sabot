@@ -18,11 +18,11 @@ use tokio::sync::{mpsc, watch};
 
 pub use echo::LocalEcho;
 pub use transport::{
-    Answer, CloseReason, DataBits, Enter, Event, FlowControl, HostKeyChange, Input, InstalledShell,
-    InvalidAddress, InvalidTelnetAddress, KeyInfo, KnownHosts, Link, LocalShell, LoginPrompts,
-    MAX_OUTPUT, Parity, Prompt, Question, Secret, Serial, SerialPort, SerialSettings, ShellNamed,
-    Ssh, SshAddress, StopBits, Telnet, TelnetAddress, Transport, WindowSize, installed_shells,
-    serial_ports,
+    AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
+    HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
+    KnownHosts, Link, LocalShell, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question,
+    Secret, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits,
+    Telnet, TelnetAddress, Transport, WindowSize, installed_shells, serial_ports,
 };
 pub use vt::{
     BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents, Rgb, Run,

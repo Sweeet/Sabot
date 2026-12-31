@@ -16,12 +16,16 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 gpui-kit = { version = "=1.2.0", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
 russh = { version = "=0.67.1", default-features = false, features = [
     "aws-lc-rs",
+    # AES-CBC, 3DES and DSA are only offered when a session allows old algorithms.
+    "cipher-3des",
+    "cipher-aes-cbc",
     "cipher-aes-ctr",
     "cipher-aes-gcm",
     "hash-sha1",
     "kex-dh",
     "kex-ecdh",
     "kex-mlkem",
+    "key-dsa",
     "key-ecdsa",
     "key-rsa",
 ] }

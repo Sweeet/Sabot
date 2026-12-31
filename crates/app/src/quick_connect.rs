@@ -237,6 +237,15 @@ impl QuickConnect {
     }
 
     fn ssh_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let old_algorithms = Checkbox::new("old-algorithms")
+            .label("Allow old algorithms")
+            .checked(self.settings.ssh.old_algorithms)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.settings.ssh.old_algorithms = *checked;
+                cx.notify();
+            }));
         vec![
             row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
             row("User name", cx).child(small_input(&self.user, "User name")),
@@ -244,6 +253,7 @@ impl QuickConnect {
                 "If empty, you are asked. Some devices accept any name.",
                 cx,
             )),
+            row("", cx).child(old_algorithms),
         ]
     }
 

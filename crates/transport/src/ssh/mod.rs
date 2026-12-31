@@ -4,9 +4,10 @@
 //! here follow one connection from the first address to the end of the shell.
 
 mod algorithms;
+mod overheard;
 mod tied;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use russh::client::{
@@ -14,7 +15,7 @@ use russh::client::{
     KeyboardInteractiveAuthResponse,
 };
 use russh::keys::{PublicKey, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
+use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -24,7 +25,11 @@ use crate::{
     Answer, CloseReason, Event, Input, KeyInfo, KnownHosts, Link, LoginPrompts, MAX_OUTPUT, Prompt,
     Question, Secret, SshAddress, Transport, WindowSize, runtime,
 };
+use algorithms::{Missing, Offer, Remedy};
+use overheard::Overheard;
 use tied::Tied;
+
+pub use algorithms::{AlgorithmKind, AlgorithmLists, OldAlgorithm, SshSettings};
 
 const TERMINAL: &str = "xterm-256color";
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
@@ -37,12 +42,17 @@ const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 const TRIES: u32 = 3;
 /// Rounds of questions in one login. Stops a broken device from asking forever.
 const MAX_ROUNDS: u32 = 30;
+/// The smallest group that russh takes in a group exchange, in bits.
+const MIN_GROUP: usize = 2048;
+/// The smallest RSA key that russh's crypto library can check, in bits.
+const MIN_RSA_KEY: usize = 1024;
 
 /// A login to a device over SSH.
 #[derive(Clone, Debug)]
 pub struct Ssh {
     pub address: SshAddress,
     pub known_hosts: KnownHosts,
+    pub settings: SshSettings,
 }
 
 impl Transport for Ssh {
@@ -61,6 +71,9 @@ impl Transport for Ssh {
             let reason = match self.run(link).await {
                 Ok(reason) | Err(reason) => reason,
             };
+            if let Some(why) = why_for_log(&reason) {
+                log(&events, why).await;
+            }
             // This fails when the session closed first and nobody is listening.
             let _ = events.send(Event::Closed(reason)).await;
         });
@@ -89,12 +102,82 @@ impl Ssh {
     }
 
     async fn log_in(&self, events: &mpsc::Sender<Event>) -> Result<Connection> {
+        if let Some(name) = algorithms::unknown_name(&self.settings.algorithms) {
+            return Err(failed(format!(
+                "The settings of this connection list an algorithm that this app doesn't have: \
+                 {name}"
+            )));
+        }
         let saved = self.load_known_hosts().await?;
         let (host, port) = (&self.address.host, self.address.port);
-        let stream = dial::connect(host, port, events).await.map_err(failed)?;
-        let mut connection = self.shake_hands(stream, saved, events).await?;
+        let mut settings = self.settings.clone();
+        let mut group_exchange = true;
+        // Every new try allows old algorithms or gives up group exchange, so there are at most
+        // three.
+        let mut connection = loop {
+            let stream = dial::connect(host, port, events).await.map_err(failed)?;
+            let offer = algorithms::offered(&settings, group_exchange, saved.algorithms());
+            let (why, heard) = match self
+                .shake_hands(stream, offer, saved.clone(), events)
+                .await?
+            {
+                Ok(connection) => break connection,
+                Err(refused) => refused,
+            };
+            let Some(theirs) = &heard.theirs else {
+                return Err(why);
+            };
+            let group_exchange_failed = heard.uses_group_exchange() && heard.key.is_none();
+            if group_exchange_failed {
+                group_exchange = false;
+            } else if !matches!(heard.outcome, Some(Err(_))) {
+                return Err(why);
+            }
+            match algorithms::remedy(&settings, group_exchange, theirs) {
+                Remedy::NotNeeded if group_exchange_failed => {
+                    let again = "Group exchange failed. Connecting again without it";
+                    log(events, again.into()).await;
+                }
+                Remedy::AllowOld(needed) => {
+                    self.ask_for_old_algorithms(needed, events).await?;
+                    settings.old_algorithms = true;
+                }
+                // Without group exchange nothing is left, so its own failure is what matters.
+                _ if group_exchange_failed => return Err(why),
+                Remedy::NotNeeded => return Err(why),
+                Remedy::ChangeLists(missing) => {
+                    return Err(failed(format!(
+                        "{} The algorithms listed in this connection's settings leave out what \
+                         it needs.",
+                        nothing_in_common(&missing)
+                    )));
+                }
+                Remedy::None(missing) => return Err(failed(nothing_in_common(&missing))),
+            }
+        };
         self.authenticate(&mut connection, events).await?;
         Ok(connection)
+    }
+
+    async fn ask_for_old_algorithms(
+        &self,
+        needed: Vec<OldAlgorithm>,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<()> {
+        let names: Vec<&str> = needed.iter().map(|old| &*old.name).collect();
+        let names = names.join(", ");
+        log(events, format!("The device needs old algorithms: {names}")).await;
+        let question = Question::AllowOldAlgorithms {
+            device: without_user(&self.address),
+            needed,
+        };
+        match ask(events, question).await? {
+            Answer::AllowOldAlgorithms => {
+                log(events, "Old algorithms were allowed".into()).await;
+                Ok(())
+            }
+            Answer::TrustKey { .. } | Answer::Login(_) => Err(CloseReason::Requested),
+        }
     }
 
     async fn load_known_hosts(&self) -> Result<SavedKeys> {
@@ -105,17 +188,22 @@ impl Ssh {
             .map_err(failed)
     }
 
+    /// The inner error is for a device that may still let us in with other algorithms. It comes
+    /// with what the device said.
     async fn shake_hands(
         &self,
         stream: tokio::net::TcpStream,
+        offer: Preferred,
         saved: SavedKeys,
         events: &mpsc::Sender<Event>,
-    ) -> Result<Connection> {
+    ) -> Result<std::result::Result<Connection, (CloseReason, Overheard)>> {
+        let overheard = Arc::new(Mutex::new(Overheard::new(Offer::from(&offer))));
         let mut config = Config::default();
-        config.preferred = algorithms::offered(saved.algorithms());
+        config.preferred = offer;
         // russh asks for 8192 bits, which takes old devices very long.
-        config.gex = GexParams::new(2048, 3072, 8192).map_err(|error| failed(error.to_string()))?;
-        let (stream, open) = Tied::new(stream);
+        config.gex =
+            GexParams::new(MIN_GROUP, 3072, 8192).map_err(|error| failed(error.to_string()))?;
+        let (stream, open) = Tied::new(stream, overheard.clone());
         let (report_end, mut ended) = watch::channel(None);
         let (key_arrived, key_arrival) = oneshot::channel();
         let client = Client {
@@ -123,6 +211,7 @@ impl Ssh {
             known_hosts: self.known_hosts.clone(),
             saved,
             events: events.clone(),
+            overheard: overheard.clone(),
             key_arrived: Some(key_arrived),
             ended: report_end,
         };
@@ -135,23 +224,36 @@ impl Ssh {
         };
         let handle = tokio::select! {
             result = russh::client::connect_stream(Arc::new(config), stream, client) => result,
-            () = too_slow => return Err(failed(
-                "The device accepted the connection but did not finish setting it up. It may \
-                 not be an SSH port.",
-            )),
+            () = too_slow => {
+                log_overheard(&overheard, events).await;
+                let speaks_ssh = lock(&overheard).version.is_some();
+                return Err(failed(if speaks_ssh {
+                    "The device did not finish setting up the secure connection."
+                } else {
+                    "The device accepted the connection but did not finish setting it up. It \
+                     may not be an SSH port."
+                }));
+            }
         };
-        match handle {
-            Ok(handle) => Ok(Connection {
-                handle,
-                ended,
-                _open: open,
-            }),
-            Err(Failure::Refused(reason)) => Err(reason),
-            Err(Failure::Ssh(error)) => Err(match why_it_ended(&mut ended).await {
-                Some(End::Message(message)) => closed_by_device(&message),
-                _ => failed(explain_handshake(&error)),
-            }),
-        }
+        let error = match handle {
+            Ok(handle) => {
+                return Ok(Ok(Connection {
+                    handle,
+                    ended,
+                    _open: open,
+                }));
+            }
+            Err(Failure::Refused(reason)) => return Err(reason),
+            Err(Failure::Ssh(error)) => error,
+        };
+        let end = why_it_ended(&mut ended).await;
+        log_overheard(&overheard, events).await;
+        let heard = std::mem::replace(&mut *lock(&overheard), Overheard::new(Offer::default()));
+        let why = match end {
+            Some(End::Message(message)) => closed_by_device(&message),
+            _ => failed(explain_handshake(&error, &heard)),
+        };
+        Ok(Err((why, heard)))
     }
 
     async fn authenticate(
@@ -420,7 +522,7 @@ async fn ask(events: &mpsc::Sender<Event>, question: Question) -> Result<Answer>
 async fn ask_login(events: &mpsc::Sender<Event>, login: LoginPrompts) -> Result<Vec<Secret>> {
     match ask(events, Question::Login(login)).await? {
         Answer::Login(texts) => Ok(texts),
-        Answer::TrustKey { .. } => Err(CloseReason::Requested),
+        Answer::TrustKey { .. } | Answer::AllowOldAlgorithms => Err(CloseReason::Requested),
     }
 }
 
@@ -464,11 +566,37 @@ fn ended_early(end: Option<End>) -> CloseReason {
     }
 }
 
-fn explain_handshake(error: &russh::Error) -> String {
+fn explain_handshake(error: &russh::Error, heard: &Overheard) -> String {
+    let only_version_1 =
+        |version: &String| version.starts_with("SSH-1.") && !version.starts_with("SSH-1.99-");
+    if heard.version.as_ref().is_some_and(only_version_1) {
+        return "The device only speaks SSH version 1, which is too weak to support.".into();
+    }
+    if heard.version.is_none()
+        && let Some(greeting) = heard.greeting.first()
+    {
+        return format!("The device did not start an SSH connection. It said: {greeting}");
+    }
+    if let Some((_, Some(size))) = &heard.key
+        && *size < MIN_RSA_KEY
+    {
+        return format!(
+            "The device's own RSA key has only {size} bits, and this app can't check keys under \
+             {MIN_RSA_KEY} bits. A longer key has to be generated on the device first."
+        );
+    }
+    if let Some(size) = heard.group_bits
+        && size < MIN_GROUP
+    {
+        return format!(
+            "The device only offers a group exchange with {size} bits, and this app needs at \
+             least {MIN_GROUP}."
+        );
+    }
     match error {
-        russh::Error::NoCommonAlgo { kind, theirs, .. } => format!(
-            "The device only offers {} that are not allowed here: {}",
-            algorithms::name(kind),
+        // `log_in` knows more about every other kind.
+        russh::Error::NoCommonAlgo { theirs, .. } => format!(
+            "The device and this app have no algorithm in common. The device offers: {}",
             printable(&theirs.join(", "))
         ),
         russh::Error::Version => "The device does not speak SSH version 2 on this port.".into(),
@@ -479,12 +607,62 @@ fn explain_handshake(error: &russh::Error) -> String {
     }
 }
 
+fn without_user(address: &SshAddress) -> String {
+    SshAddress {
+        user: None,
+        ..address.clone()
+    }
+    .to_string()
+}
+
+fn nothing_in_common(missing: &[Missing]) -> String {
+    let kinds: Vec<String> = missing
+        .iter()
+        .map(|missing| {
+            let theirs = match missing.theirs.join(", ") {
+                none if none.is_empty() => "none".into(),
+                theirs => theirs,
+            };
+            format!("{} ({theirs})", missing.kind.plural())
+        })
+        .collect();
+    format!(
+        "This app can't connect to the device, because it has none of the device's {}.",
+        kinds.join(", and none of its ")
+    )
+}
+
+/// The last line of the connection log. Nobody reads it after closing the session.
+fn why_for_log(reason: &CloseReason) -> Option<String> {
+    match reason {
+        CloseReason::Failed(why) => Some(why.clone()),
+        CloseReason::HostKeyChanged(_) => {
+            Some("The device's key is not the saved one, so the connection was stopped".into())
+        }
+        CloseReason::Exited { code } => Some(format!("The session ended with code {code}")),
+        CloseReason::Ended => Some("The device closed the connection".into()),
+        CloseReason::Requested => None,
+    }
+}
+
+fn lock(overheard: &Mutex<Overheard>) -> std::sync::MutexGuard<'_, Overheard> {
+    overheard.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn log_overheard(overheard: &Mutex<Overheard>, events: &mpsc::Sender<Event>) {
+    let lines = lock(overheard).describe();
+    for line in lines {
+        log(events, line).await;
+    }
+}
+
 /// What russh calls while the connection runs.
 struct Client {
     address: SshAddress,
     known_hosts: KnownHosts,
     saved: SavedKeys,
     events: mpsc::Sender<Event>,
+    overheard: Arc<Mutex<Overheard>>,
     key_arrived: Option<oneshot::Sender<()>>,
     ended: watch::Sender<Option<End>>,
 }
@@ -511,6 +689,7 @@ impl Handler for Client {
     ) -> std::result::Result<bool, Failure> {
         if let Some(arrived) = self.key_arrived.take() {
             let _ = arrived.send(());
+            log_overheard(&self.overheard, &self.events).await;
         }
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
             // We never ask for one.
@@ -574,16 +753,14 @@ impl Client {
         }
 
         let question = Question::NewHostKey {
-            device: SshAddress {
-                user: None,
-                ..self.address.clone()
-            }
-            .to_string(),
+            device: without_user(&self.address),
             key: info,
         };
         let save = match ask(&self.events, question).await? {
             Answer::TrustKey { save } => save,
-            Answer::Login(_) => return Err(CloseReason::Requested),
+            Answer::Login(_) | Answer::AllowOldAlgorithms => {
+                return Err(CloseReason::Requested);
+            }
         };
         if !save {
             return Ok(());

@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use common::*;
 use engine::{
-    Answer, CloseReason, HostKeyChange, KnownHosts, LoginPrompts, NotAsked, PendingQuestion,
-    Question, Session, Size, Ssh, SshAddress, Status, create_terminal,
+    AlgorithmKind, Answer, CloseReason, HostKeyChange, KnownHosts, LoginPrompts, NotAsked,
+    OldAlgorithm, PendingQuestion, Question, Session, Size, Ssh, SshAddress, SshSettings, Status,
+    create_terminal,
 };
-use russh::MethodKind;
-use russh::kex;
+use russh::keys::{Algorithm, PrivateKey};
+use russh::{MethodKind, Preferred, cipher, kex, mac};
 use ssh_server::*;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -25,6 +26,7 @@ use tokio::net::{TcpListener, TcpStream};
 struct Computer {
     folder: TempDir,
     hosts: KnownHosts,
+    settings: SshSettings,
 }
 
 impl Computer {
@@ -34,13 +36,25 @@ impl Computer {
             ours: folder.path().join("known_hosts"),
             openssh: Some(folder.path().join("openssh")),
         };
-        Self { folder, hosts }
+        let settings = SshSettings::default();
+        Self {
+            folder,
+            hosts,
+            settings,
+        }
+    }
+
+    fn allowing_old_algorithms() -> Self {
+        let mut computer = Self::new();
+        computer.settings.old_algorithms = true;
+        computer
     }
 
     fn connect_to(&self, address: SshAddress) -> Session {
         let ssh = Ssh {
             address,
             known_hosts: self.hosts.clone(),
+            settings: self.settings.clone(),
         };
         Session::open(ssh, SIZE, create_terminal).unwrap()
     }
@@ -342,6 +356,26 @@ async fn a_missing_user_name_is_asked_for() {
 }
 
 #[tokio::test]
+async fn a_device_without_an_ssh_login_opens_without_a_question() {
+    let device = Device {
+        no_login: true,
+        ..Device::default()
+    };
+    let device = device.start().await;
+    let computer = Computer::new();
+    computer.trust(&device, &ed25519(1));
+    let session = computer.connect(&device);
+    // An open question would keep this line from ever arriving.
+    wait_for_line(&session, "ready").await;
+    assert_eq!(device.seen.borrow().logins, [format!("none {USER}")]);
+
+    session.send("ACT-USER::").unwrap();
+    let mut seen = device.seen.clone();
+    let typed = seen.wait_for(|seen| seen.typed == b"ACT-USER::");
+    within_limit("the typed login", typed).await.unwrap();
+}
+
+#[tokio::test]
 async fn repeated_wrong_passwords_end_the_login() {
     let device = Device::default().start().await;
     let computer = Computer::new();
@@ -367,18 +401,413 @@ async fn a_login_method_we_lack_is_named() {
     assert!(why.contains("publickey"), "{why}");
 }
 
+/// A device that offers nothing newer than this.
+fn old_device(
+    key_exchange: kex::Name,
+    key: PrivateKey,
+    signature: Algorithm,
+    cipher: cipher::Name,
+    mac: mac::Name,
+) -> Device {
+    Device {
+        keys: vec![key],
+        preferred: Preferred {
+            kex: vec![key_exchange].into(),
+            key: vec![signature].into(),
+            cipher: vec![cipher].into(),
+            mac: vec![mac].into(),
+            ..Preferred::default()
+        },
+        ..Device::default()
+    }
+}
+
+fn oldest_device() -> Device {
+    old_device(
+        kex::DH_G1_SHA1,
+        rsa(1024),
+        Algorithm::Rsa { hash: None },
+        cipher::TRIPLE_DES_CBC,
+        mac::HMAC_SHA1,
+    )
+}
+
+/// Trusts a new key, logs in, and checks that typing reaches the device and comes back.
+async fn use_new_device(session: &Session) {
+    let asked = next_question(session).await;
+    assert!(matches!(asked.question, Question::NewHostKey { .. }));
+    give(session, &asked, Answer::TrustKey { save: true }).await;
+    log_in(session, &[PASSWORD]).await;
+    wait_for_line(session, "ready").await;
+    session.send("show version").unwrap();
+    wait_for_line(session, "show version").await;
+}
+
 #[tokio::test]
-async fn old_algorithms_are_named_and_not_used() {
+async fn every_old_algorithm_works_when_it_is_allowed() {
+    let ssh_rsa = Algorithm::Rsa { hash: None };
+    let short_rsa = rsa(1024);
+    for (key_exchange, key, signature, cipher, mac) in [
+        (
+            kex::DH_G1_SHA1,
+            &short_rsa,
+            ssh_rsa.clone(),
+            cipher::TRIPLE_DES_CBC,
+            mac::HMAC_SHA1,
+        ),
+        (
+            kex::DH_G14_SHA1,
+            &dsa(),
+            Algorithm::Dsa,
+            cipher::AES_128_CBC,
+            mac::HMAC_SHA1_ETM,
+        ),
+        (
+            kex::DH_GEX_SHA1,
+            &short_rsa,
+            ssh_rsa,
+            cipher::AES_192_CBC,
+            mac::HMAC_SHA1,
+        ),
+        (
+            kex::CURVE25519,
+            &ed25519(1),
+            Algorithm::Ed25519,
+            cipher::AES_256_CBC,
+            mac::HMAC_SHA256,
+        ),
+    ] {
+        let device = old_device(key_exchange, key.clone(), signature, cipher, mac);
+        let device = device.start().await;
+        let session = Computer::allowing_old_algorithms().connect(&device);
+        use_new_device(&session).await;
+        let log = session.connection_log().join("\n");
+        let used = format!("Using {}", key_exchange.as_ref());
+        assert!(log.contains(&used), "{log}");
+        assert!(log.contains(&format!("{} with", cipher.as_ref())), "{log}");
+        assert_eq!(device.seen.borrow().connections, 1);
+    }
+}
+
+#[tokio::test]
+async fn an_old_device_is_only_used_after_a_yes() {
+    let mut device = oldest_device().start().await;
+    let computer = Computer::new();
+    let session = computer.connect(&device);
+    let asked = next_question(&session).await;
+    let Question::AllowOldAlgorithms {
+        device: name,
+        needed,
+    } = &asked.question
+    else {
+        panic!("expected a question about old algorithms, got {asked:?}");
+    };
+    assert_eq!(*name, device.address.to_string());
+    let old = |kind, name: &str| OldAlgorithm {
+        kind,
+        name: name.into(),
+    };
+    assert_eq!(
+        *needed,
+        [
+            old(AlgorithmKind::KeyExchange, "diffie-hellman-group1-sha1"),
+            old(AlgorithmKind::HostKey, "ssh-rsa"),
+            old(AlgorithmKind::Cipher, "3des-cbc"),
+            old(AlgorithmKind::Mac, "hmac-sha1"),
+        ]
+    );
+    // The device isn't kept waiting for the answer.
+    wait_until_hung_up(&mut device).await;
+    give(&session, &asked, Answer::AllowOldAlgorithms).await;
+    use_new_device(&session).await;
+    assert_eq!(device.seen.borrow().connections, 2);
+
+    // It counted for that session only, and closing refuses.
+    let session = computer.connect(&device);
+    let asked = next_question(&session).await;
+    assert!(matches!(
+        asked.question,
+        Question::AllowOldAlgorithms { .. }
+    ));
+    session.close();
+    assert_eq!(close_reason(&session).await, CloseReason::Requested);
+    assert_eq!(device.seen.borrow().connections, 3);
+}
+
+#[tokio::test]
+async fn a_known_old_device_keeps_its_key() {
+    let known = rsa(1024);
     let device = Device {
-        preferred: russh::Preferred {
-            kex: vec![kex::DH_G1_SHA1].into(),
-            ..russh::Preferred::default()
+        keys: vec![known.clone(), ed25519(1)],
+        preferred: Preferred {
+            key: vec![Algorithm::Ed25519, Algorithm::Rsa { hash: None }].into(),
+            ..Preferred::default()
         },
         ..Device::default()
     };
     let device = device.start().await;
-    let why = failure(&Computer::new().connect(&device)).await;
-    assert!(why.contains("diffie-hellman-group1-sha1"), "{why}");
+    let computer = Computer::allowing_old_algorithms();
+    computer.trust(&device, &known);
+    log_in(&computer.connect(&device), &[PASSWORD]).await;
+}
+
+#[tokio::test]
+async fn a_group_that_is_too_small_is_avoided() {
+    let device = |others: &[kex::Name]| Device {
+        small_group: true,
+        preferred: Preferred {
+            kex: [&[kex::DH_GEX_SHA256], others].concat().into(),
+            ..Preferred::default()
+        },
+        ..Device::default()
+    };
+
+    // It has another way.
+    let running = device(&[kex::DH_G14_SHA256]).start().await;
+    let session = Computer::new().connect(&running);
+    use_new_device(&session).await;
+    let log = session.connection_log().join("\n");
+    assert!(log.contains("1024 bits"), "{log}");
+    assert_eq!(running.seen.borrow().connections, 2);
+
+    // Its other way is an old one, so it is asked about.
+    let running = device(&[kex::DH_G14_SHA1]).start().await;
+    let session = Computer::new().connect(&running);
+    let asked = next_question(&session).await;
+    assert!(matches!(
+        asked.question,
+        Question::AllowOldAlgorithms { .. }
+    ));
+    give(&session, &asked, Answer::AllowOldAlgorithms).await;
+    use_new_device(&session).await;
+
+    // It has no other way.
+    let running = device(&[]).start().await;
+    let why = failure(&Computer::new().connect(&running)).await;
+    assert!(why.contains("1024 bits"), "{why}");
+    assert_eq!(running.seen.borrow().connections, 1);
+}
+
+#[tokio::test]
+async fn exact_algorithms_can_be_set() {
+    let device = Device::default().start().await;
+    let mut computer = Computer::new();
+    computer.settings.algorithms.ciphers = vec!["aes128-ctr".into()];
+    computer.settings.algorithms.macs = vec!["hmac-sha2-512".into()];
+    let session = computer.connect(&device);
+    use_new_device(&session).await;
+    let log = session.connection_log().join("\n");
+    assert!(log.contains("aes128-ctr with hmac-sha2-512"), "{log}");
+
+    computer.settings.algorithms.ciphers = vec!["aes128-cbc".into()];
+    let why = failure(&computer.connect(&device)).await;
+    assert!(why.contains("this connection's settings"), "{why}");
+
+    computer.settings.algorithms.ciphers = vec!["rot13".into()];
+    let why = failure(&computer.connect(&device)).await;
+    assert!(why.contains("rot13"), "{why}");
+    assert_eq!(device.seen.borrow().connections, 2);
+}
+
+/// Something that sends these bytes to everyone, and then only listens.
+async fn recording(bytes: Vec<u8>) -> SshAddress {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            stream.write_all(&bytes).await.unwrap();
+            // Until the app hangs up.
+            tokio::spawn(async move { tokio::io::copy(&mut stream, &mut tokio::io::sink()).await });
+        }
+    });
+    format!("{USER}@{address}").parse().unwrap()
+}
+
+fn string(text: &[u8]) -> Vec<u8> {
+    [&u32::try_from(text.len()).unwrap().to_be_bytes(), text].concat()
+}
+
+/// A message as it is sent before encryption starts.
+fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
+    let padding = 4 + (8 - (body.len() + 10) % 8) % 8;
+    let length = u32::try_from(2 + body.len() + padding).unwrap();
+    let start = [&length.to_be_bytes()[..], &[padding as u8, kind]].concat();
+    [&start, body, &vec![0; padding]].concat()
+}
+
+/// The version, and the list of algorithms.
+fn hello(key_exchange: &str, host_key: &str, cipher: &str, mac: &str) -> Vec<u8> {
+    let mut body = vec![0; 16];
+    for list in [key_exchange, host_key, cipher, cipher, mac, mac] {
+        body.extend(string(list.as_bytes()));
+    }
+    for list in ["none", "none", "", ""] {
+        body.extend(string(list.as_bytes()));
+    }
+    body.extend([0; 5]);
+    [b"SSH-2.0-Old\r\n".to_vec(), packet(20, &body)].concat()
+}
+
+#[tokio::test]
+async fn a_device_that_needs_what_we_lack_is_not_asked_about() {
+    let bytes = hello(
+        "diffie-hellman-group1-sha1",
+        "ssh-rsa",
+        "blowfish-cbc,3des-cbc",
+        "hmac-md5,hmac-sha1-96",
+    );
+    let session = Computer::new().connect_to(recording(bytes).await);
+    let why = failure(&session).await;
+    assert_eq!(
+        why,
+        "This app can't connect to the device, because it has none of the device's MACs (hmac-md5, \
+         hmac-sha1-96)."
+    );
+    let log = session.connection_log();
+    assert_eq!(**log.last().unwrap(), *why);
+    let log = log.join("\n");
+    for expected in [
+        "The device's version is SSH-2.0-Old",
+        "We offer ciphers: chacha20-poly1305@openssh.com, ",
+        "The device offers ciphers: blowfish-cbc, 3des-cbc",
+        "The device offers key exchange: diffie-hellman-group1-sha1",
+    ] {
+        assert!(log.contains(expected), "{expected} is not in:\n{log}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_key_that_is_too_short_is_explained() {
+    // The signature is nonsense too, but no signature by such a key can be checked.
+    let number = [&[0], &[0xc5; 96][..]].concat();
+    let key = [string(b"ssh-rsa"), string(&[1, 0, 1]), string(&number)].concat();
+    let signature = [string(b"rsa-sha2-256"), string(&[0x55; 96])].concat();
+    let reply = [string(&key), string(&[9; 32]), string(&signature)].concat();
+    let hello = hello(
+        "curve25519-sha256",
+        "rsa-sha2-256",
+        "aes128-ctr",
+        "hmac-sha2-256",
+    );
+    let bytes = [hello, packet(31, &reply)].concat();
+    let why = failure(&Computer::new().connect_to(recording(bytes).await)).await;
+    assert!(why.contains("only 768 bits"), "{why}");
+}
+
+#[tokio::test]
+async fn something_other_than_ssh_2_is_explained() {
+    for (says, expected) in [
+        ("SSH-1.5-Old\r\n", "SSH version 1"),
+        ("Too many users\r\n", "It said: Too many users"),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let session = Computer::new().connect_to(address.parse().unwrap());
+        let (mut stream, _) = within_limit("a connection", listener.accept())
+            .await
+            .unwrap();
+        stream.write_all(says.as_bytes()).await.unwrap();
+        // Only our side of it, so that the app's own greeting doesn't break the connection.
+        stream.shutdown().await.unwrap();
+        let why = failure(&session).await;
+        assert!(why.contains(expected), "{why}");
+    }
+}
+
+/// Real OpenSSH servers, each limited to one set of old algorithms. A question about the password
+/// means that everything before it worked, encryption included.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn openssh_with_old_algorithms_asks_for_the_password() {
+    const SSHD: &str = "/usr/sbin/sshd";
+    // Without it there is nothing to test here. The build machines have it.
+    if !std::path::Path::new(SSHD).exists() {
+        assert!(std::env::var_os("CI").is_none(), "{SSHD} is missing");
+        eprintln!("skipped, because {SSHD} is missing");
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    for (key_exchange, key, host_key, cipher, mac) in [
+        (
+            "diffie-hellman-group1-sha1",
+            "rsa",
+            "ssh-rsa",
+            "3des-cbc",
+            "hmac-sha1",
+        ),
+        (
+            "diffie-hellman-group14-sha1",
+            "dsa",
+            "ssh-dss",
+            "aes128-cbc",
+            "hmac-sha1-etm@openssh.com",
+        ),
+        (
+            "diffie-hellman-group-exchange-sha1",
+            "rsa",
+            "ssh-rsa",
+            "aes256-cbc",
+            "hmac-sha1",
+        ),
+    ] {
+        let file = folder.path().join(host_key);
+        if !file.exists() {
+            let made = std::process::Command::new("ssh-keygen")
+                .args(["-q", "-N", "", "-b", "1024", "-t", key, "-f"])
+                .arg(&file)
+                .status();
+            assert!(made.unwrap().success());
+        }
+        let options = [
+            format!("KexAlgorithms={key_exchange}"),
+            format!("HostKeyAlgorithms={host_key}"),
+            format!("Ciphers={cipher}"),
+            format!("MACs={mac}"),
+            "PasswordAuthentication=yes".into(),
+        ];
+        let sshd = |mode: &str| {
+            let mut sshd = std::process::Command::new(SSHD);
+            sshd.args([mode, "-f", "/dev/null", "-h"]).arg(&file);
+            for option in &options {
+                sshd.args(["-o", option]);
+            }
+            sshd
+        };
+        // As root, it also needs a folder that only its service makes.
+        if !sshd("-t").status().unwrap().success() {
+            assert!(std::env::var_os("CI").is_none(), "{SSHD} can't start");
+            eprintln!("skipped, because {SSHD} can't start");
+            return;
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let session = Computer::allowing_old_algorithms()
+            .connect_to(format!("{USER}@{address}").parse().unwrap());
+        let (stream, _) = within_limit("a connection", listener.accept())
+            .await
+            .unwrap();
+        let stream = stream.into_std().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let output = stream.try_clone().unwrap();
+        // It serves this one connection and ends with it.
+        let mut serving = sshd("-i")
+            .stdin(std::os::fd::OwnedFd::from(stream))
+            .stdout(std::os::fd::OwnedFd::from(output))
+            .spawn()
+            .unwrap();
+
+        let asked = next_question(&session).await;
+        assert!(matches!(asked.question, Question::NewHostKey { .. }));
+        give(&session, &asked, Answer::TrustKey { save: false }).await;
+        let asked = next_question(&session).await;
+        assert!(matches!(asked.question, Question::Login(_)));
+        let log = session.connection_log().join("\n");
+        let used = format!("Using {key_exchange}, {host_key}, {cipher} with {mac}");
+        assert!(log.contains(&used), "{log}");
+        session.close();
+        serving.wait().unwrap();
+    }
 }
 
 #[tokio::test]

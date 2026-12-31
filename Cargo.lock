@@ -1708,6 +1708,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
+name = "dsa"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common",
+ "crypto-primes",
+ "der",
+ "digest",
+ "rfc6979",
+ "sha2",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6771,8 +6788,10 @@ dependencies = [
  "aes",
  "aws-lc-rs",
  "bitflags 2.13.3",
+ "block-padding",
  "byteorder",
  "bytes",
+ "cbc",
  "cipher",
  "crypto-bigint",
  "ctr",
@@ -6780,6 +6799,7 @@ dependencies = [
  "data-encoding",
  "delegate",
  "der",
+ "des",
  "digest",
  "ecdsa",
  "ed25519-dalek",
@@ -7684,6 +7704,7 @@ checksum = "4d3568b7d177c15e3bfe93292648d8178e02069367a4a59721a921e98b993260"
 dependencies = [
  "ctutils",
  "curve25519-dalek",
+ "dsa",
  "ed25519-dalek",
  "ml-dsa",
  "p256",
