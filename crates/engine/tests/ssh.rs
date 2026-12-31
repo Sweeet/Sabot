@@ -131,7 +131,12 @@ async fn close_reason(session: &Session) -> CloseReason {
 
 async fn failure(session: &Session) -> String {
     match close_reason(session).await {
-        CloseReason::Failed(why) => why,
+        CloseReason::Failed(why) => {
+            let lines: Vec<_> = why.lines().collect();
+            let is_heading = !lines[0].ends_with('.') && lines[0].len() <= 80;
+            assert!(lines.len() == 2 && is_heading, "{why}");
+            why
+        }
         other => panic!("expected a failure, got {other:?}"),
     }
 }
@@ -675,7 +680,7 @@ async fn a_device_that_hangs_up_after_a_few_keys_is_explained() {
     let keys = [ed25519(7), ed25519(8), ed25519(9)];
     computer.agents = vec![agent(&computer.folder, &keys.each_ref().map(|key| (key, false))).await];
     let why = failure(&computer.connect(&device)).await;
-    assert!(why.contains("refused a key already"), "{why}");
+    assert!(why.contains("after refusing a key"), "{why}");
 
     computer.settings.key = LoginKey::None;
     let session = computer.connect(&device);
@@ -985,7 +990,7 @@ async fn exact_algorithms_can_be_set() {
 
     computer.settings.algorithms.ciphers = vec!["aes128-cbc".into()];
     let why = failure(&computer.connect(&device)).await;
-    assert!(why.contains("this connection's settings"), "{why}");
+    assert!(why.contains("This connection's settings"), "{why}");
 
     computer.settings.algorithms.ciphers = vec!["rot13".into()];
     let why = failure(&computer.connect(&device)).await;
@@ -1044,11 +1049,11 @@ async fn a_device_that_needs_what_we_lack_is_not_asked_about() {
     let why = failure(&session).await;
     assert_eq!(
         why,
-        "This app can't connect to the device, because it has none of the device's MACs (hmac-md5, \
-         hmac-sha1-96)."
+        "This app doesn't have the MACs that the device needs\nIt offers only hmac-md5, \
+         hmac-sha1-96. Turn on newer ones on the device, if it has any."
     );
     let log = session.connection_log();
-    assert_eq!(**log.last().unwrap(), *why);
+    assert_eq!(**log.last().unwrap(), why.replace('\n', ". "));
     let log = log.join("\n");
     for expected in [
         "The device's version is SSH-2.0-Old",
@@ -1246,8 +1251,14 @@ async fn a_refused_connection_says_which_address() {
     let why = failure(&session).await;
     assert_eq!(
         why,
-        format!("Could not connect: {address} refused the connection")
+        format!(
+            "127.0.0.1 refused the connection\nCheck that port {} is right and turned on there.",
+            address.port()
+        )
     );
+    let log = session.connection_log().join("\n");
+    let line = format!("{address} refused the connection");
+    assert!(log.contains(&line), "{log}");
 }
 
 #[tokio::test]

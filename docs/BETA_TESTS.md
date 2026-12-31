@@ -61,7 +61,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 302 | Log in with a one-time code or another extra prompt (RADIUS, TACACS+ or Duo) | Each prompt appears, and login works | 1.1 |
 | 303 | Connect to a lab device whose key has changed, for example after a reset | The app stops before asking for a password, and shows both fingerprints | 1.1 |
 | 304 | Log in to the oldest device you have | It offers to allow old algorithms, then logs in. If it can't, it names what the device needs. "Connect again" doesn't ask a second time | 1.3 |
-| 305 | Read the connection log after a failed login, and copy it | You can tell what went wrong without help, and the copy has every line | 1.3 |
+| 305 | Fail a login on purpose, such as with a wrong password or port. Then press "Show log" and copy it | The short message is enough to know what went wrong and what to try. The log adds the details, and the copy has every line | 1.12 |
 | 306 | Log in with a PuTTY key (PPK) and an OpenSSH key, each with a passphrase | Both work | 1.2 |
 | 307 | Log in with a key from an agent: Pageant, the Windows OpenSSH agent, or the one on a Mac or Linux | It works without asking for the key's passphrase | 1.2 |
 | 308 | Reach a device through one jump host, then through two | It logs in without extra steps, including the enable password | 2.5 |

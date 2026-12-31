@@ -69,7 +69,9 @@ pub enum CloseReason {
     Exited { code: u32 },
     /// The device closed the connection normally, without an exit code.
     Ended,
-    /// It could not start, or the connection broke.
+    /// It could not start, or the connection broke. With a line break in it, the first line is a
+    /// heading that says what went wrong, and the second says what to do. The connection log has
+    /// the rest.
     Failed(String),
     /// The device's key is not the saved one. Nothing was sent to it.
     HostKeyChanged(Box<HostKeyChange>),

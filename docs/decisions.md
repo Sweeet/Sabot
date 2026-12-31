@@ -128,7 +128,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Text on a named color turns black or white if it would be hard to read,** because the theme's bright red would otherwise hide white text. Exact colors, and text made invisible on purpose, stay as the device asked.
 - **There is no theme setting yet,** because there is one theme.
 
-**28. How terminal details work (2026-12-31).** Choices made while building task 1.9, beyond the M1 spec:
+**28. Short connection messages, with the log behind a button (2026-12-31).** Choices made while building task 1.12:
+
+- **The connection log no longer opens by itself** after a failed login. It buried the message, and most failures don't need it.
+- **"Show log" is there after every failed connection,** also one that broke after the login.
+- **A message names at most four algorithms.** The log has the whole list.
+- **A device's own words are cut off after two lines in the message.** The log has all of them.
+
+**29. How terminal details work (2026-12-31).** Choices made while building task 1.9, beyond the M1 spec:
 
 - **A thin layer in `crates/vt` corrects alacritty_terminal,** instead of a patched copy of it. vttest showed that it placed text on the wrong lines when positions count from the scroll region, and ignored a swapped screen and older ways to ask for the alternate screen.
 - **The terminal says it is `xterm-256color`.** A name such as `vt220` also changes Home, End and Shift with the function keys to what that keyboard sent. A new name counts from the next connection.
