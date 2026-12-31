@@ -9,9 +9,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::echo::{LocalEcho, Typed};
+use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
-    Answer, CloseReason, Event, IdleText, Input, Link, OUTPUT_QUEUE, PendingQuestion, Question,
-    Screen, Scroll, Size, Status, Terminal, Transport, View, WindowSize,
+    Answer, CloseReason, Event, IdleText, Input, Link, OUTPUT_QUEUE, PendingQuestion, Place,
+    Question, Screen, Scroll, SelectionKind, Sent, Size, Status, Terminal, Transport, View,
+    WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -34,6 +36,16 @@ pub(crate) enum Command {
     Echo(Vec<u8>),
     SetKeepAlive(Option<Duration>),
     SetIdleText(Option<IdleText>),
+    Paste {
+        text: String,
+        delays: PasteDelays,
+        bracketed: bool,
+    },
+    CancelPaste,
+    Select(SelectionKind, Place),
+    ExtendSelection(Place),
+    ClearSelection,
+    Copy(oneshot::Sender<Option<String>>),
     Connect(Box<dyn Transport>),
     Close,
 }
@@ -63,6 +75,11 @@ impl Publisher {
         let mut log = Vec::clone(&self.view.log.load());
         log.push(line.into());
         self.view.log.store(Arc::new(log));
+        self.changed.send_replace(());
+    }
+
+    fn paste(&self, pastes: &Pastes) {
+        self.view.paste.store(pastes.progress().map(Arc::new));
         self.changed.send_replace(());
     }
 
@@ -106,6 +123,8 @@ pub(crate) struct Worker {
     /// What the device said about showing what is typed.
     device_echoes: Option<bool>,
     typed: Typed,
+    pastes: Pastes,
+    pace: Pace,
     subscribers: Vec<Subscriber>,
     /// Subscribers that had no room for the latest output. No more is read until they take it.
     undelivered: Vec<(Subscriber, Arc<[u8]>)>,
@@ -147,6 +166,8 @@ impl Worker {
             local_echo: LocalEcho::default(),
             device_echoes: None,
             typed: Typed::default(),
+            pastes: Pastes::default(),
+            pace: Pace::default(),
             subscribers,
             undelivered: Vec::new(),
             publisher,
@@ -202,7 +223,7 @@ impl Worker {
             let next_frame = self.changed_at.map(|_| self.published_at + FRAME);
             let held_until = self.terminal.held_until().map(Instant::from_std);
             let quiet = [self.next_keep_alive(), self.next_idle_text()];
-            let wake_at = [next_frame, held_until]
+            let wake_at = [next_frame, held_until, self.pace.next_at()]
                 .into_iter()
                 .chain(quiet)
                 .flatten()
@@ -214,6 +235,9 @@ impl Worker {
                     Some(command) => self.handle_commands(command),
                     None => break,
                 },
+                delay = self.pace.piece_sent() => {
+                    self.pace = Pace::Until(Instant::now() + delay);
+                }
                 () = no_longer_asked(&mut self.asking) => {
                     self.asking = None;
                     self.publisher.question(None);
@@ -238,6 +262,9 @@ impl Worker {
                 .is_some_and(|until| Instant::now() >= Instant::from_std(until))
             {
                 self.release_held();
+            }
+            if self.pace.next_at().is_some_and(|at| Instant::now() >= at) {
+                self.paste_next();
             }
             self.send_if_quiet();
             self.publish_if_due();
@@ -309,6 +336,27 @@ impl Worker {
             }
             Command::SetKeepAlive(every) => self.keep_alive = every,
             Command::SetIdleText(idle) => self.idle_text = idle,
+            Command::Paste {
+                text,
+                delays,
+                bracketed,
+            } => self.paste(&text, delays, bracketed),
+            Command::CancelPaste => self.cancel_paste(),
+            Command::Select(kind, at) => {
+                self.terminal.select(kind, at);
+                self.mark_changed();
+            }
+            Command::ExtendSelection(to) => {
+                self.terminal.extend_selection(to);
+                self.mark_changed();
+            }
+            Command::ClearSelection => {
+                self.terminal.clear_selection();
+                self.mark_changed();
+            }
+            Command::Copy(sender) => {
+                let _ = sender.send(self.terminal.selected_text());
+            }
             Command::Connect(transport) => self.connect_again(transport),
             Command::Close => self.close(CloseReason::Requested),
         }
@@ -339,6 +387,60 @@ impl Worker {
             }
             Event::Closed(reason) => self.close(reason),
         }
+    }
+
+    fn paste(&mut self, text: &str, delays: PasteDelays, bracketed: bool) {
+        if self.connection.is_none() {
+            self.publisher.view.pastes.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        self.pastes.add(Paste::new(text, delays, bracketed));
+        if let Pace::NotPasting = self.pace {
+            self.paste_next();
+        } else {
+            self.publisher.paste(&self.pastes);
+        }
+    }
+
+    fn paste_next(&mut self) {
+        let Some(piece) = self.pastes.next() else {
+            self.end_pastes();
+            return;
+        };
+        let view = &self.publisher.view;
+        if view.echoes.load(Ordering::Relaxed) {
+            self.typed.echo(&piece.bytes, &mut *self.terminal);
+            self.mark_changed();
+        }
+        self.publisher.view.note_input();
+        let sent = Sent::default();
+        if let Some(connection) = &self.connection {
+            // These fail only when the device has gone, and then the session is about to close.
+            let _ = connection.input.send(Input::Bytes(piece.bytes));
+            let _ = connection.input.send(Input::Report(sent.clone()));
+        }
+        self.pace = Pace::Sending(sent, piece.delay);
+        self.publisher.paste(&self.pastes);
+    }
+
+    fn cancel_paste(&mut self) {
+        if let Some(end) = self.pastes.cancel()
+            && let Some(connection) = &self.connection
+        {
+            let _ = connection.input.send(Input::Bytes(end.into()));
+        }
+        self.end_pastes();
+    }
+
+    fn end_pastes(&mut self) {
+        let ended = self.pastes.count();
+        self.pastes = Pastes::default();
+        self.pace = Pace::NotPasting;
+        self.publisher
+            .view
+            .pastes
+            .fetch_sub(ended, Ordering::Relaxed);
+        self.publisher.paste(&self.pastes);
     }
 
     fn next_keep_alive(&self) -> Option<Instant> {
@@ -426,6 +528,7 @@ impl Worker {
         self.undelivered.clear();
         self.asking = None;
         self.publisher.question(None);
+        self.end_pastes();
         // The program can't finish its redraw any more, so show what it sent.
         self.release_held();
         self.publish();

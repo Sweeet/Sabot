@@ -1,0 +1,311 @@
+//! Sending pasted text in pieces, no faster than the device can take it.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+/// The most that is sent at once, so that cancelling a long paste stops it soon.
+pub(crate) const PIECE: usize = 1024;
+
+const START: &[u8] = b"\x1b[200~";
+const END: &[u8] = b"\x1b[201~";
+
+/// How long to wait before sending more. Many console ports lose text that comes too fast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PasteDelays {
+    /// After each character.
+    pub character: Duration,
+    /// After each line, once all of it has been sent.
+    pub line: Duration,
+}
+
+/// How far a paste is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasteProgress {
+    pub lines_sent: usize,
+    pub lines: usize,
+    pub started: std::time::Instant,
+}
+
+/// What to send next, and how long to wait after it.
+pub(crate) struct Piece {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) delay: Duration,
+}
+
+impl Piece {
+    fn new(bytes: &[u8], delay: Duration) -> Self {
+        let bytes = bytes.into();
+        Self { bytes, delay }
+    }
+}
+
+/// Text on its way to the device.
+pub(crate) struct Paste {
+    text: String,
+    sent: usize,
+    delays: PasteDelays,
+    /// The program wants to know where pasted text starts and ends.
+    bracketed: bool,
+    /// The program has been told about the start, but not about the end.
+    open: bool,
+}
+
+impl Paste {
+    pub(crate) fn new(text: &str, delays: PasteDelays, bracketed: bool) -> Self {
+        Self {
+            text: clean(text),
+            sent: 0,
+            delays,
+            bracketed,
+            open: false,
+        }
+    }
+
+    /// The whole paste, if it is short and needs no delay.
+    pub(crate) fn at_once(&self) -> Option<Vec<u8>> {
+        let one_character = self.text.chars().nth(1).is_none();
+        let last_line = !self.text.trim_end_matches('\r').contains('\r');
+        let no_delay = (self.delays.character.is_zero() || one_character)
+            && (self.delays.line.is_zero() || last_line);
+        if !no_delay || self.text.len() > PIECE {
+            return None;
+        }
+        let text = self.text.as_bytes();
+        Some(match self.bracketed && !text.is_empty() {
+            true => [START, text, END].concat(),
+            false => text.into(),
+        })
+    }
+
+    fn lines(&self) -> usize {
+        let breaks = self.text.matches('\r').count();
+        breaks + usize::from(!self.text.is_empty() && !self.text.ends_with('\r'))
+    }
+
+    /// `None` at the end.
+    fn next(&mut self) -> Option<Piece> {
+        let rest = &self.text[self.sent..];
+        if rest.is_empty() {
+            return self.finish().map(|end| Piece::new(end, Duration::ZERO));
+        }
+        if self.bracketed && !self.open {
+            self.open = true;
+            return Some(Piece::new(START, Duration::ZERO));
+        }
+        let length = if !self.delays.character.is_zero() {
+            rest.chars().next().map_or(0, char::len_utf8)
+        } else {
+            let line = match rest.find('\r') {
+                Some(end) if !self.delays.line.is_zero() => end + 1,
+                _ => rest.len(),
+            };
+            rest.floor_char_boundary(line.min(PIECE))
+        };
+        let piece = &rest[..length];
+        let delay = match piece.ends_with('\r') {
+            true => self.delays.line.max(self.delays.character),
+            false => self.delays.character,
+        };
+        let piece = Piece::new(piece.as_bytes(), delay);
+        self.sent += length;
+        Some(piece)
+    }
+
+    /// What still has to be sent if the paste ends here. Otherwise the program would take
+    /// everything typed later for pasted text.
+    fn finish(&mut self) -> Option<&'static [u8]> {
+        std::mem::take(&mut self.open).then_some(END)
+    }
+}
+
+/// Only text, tabs and Enter. Other control characters could be hidden in what was copied, and act
+/// on their own: they could press Ctrl+C, or say that the paste is over.
+fn clean(text: &str) -> String {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    text.replace(
+        |char: char| char.is_control() && !matches!(char, '\r' | '\t'),
+        "",
+    )
+}
+
+/// The pastes of a session, one after the other.
+#[derive(Default)]
+pub(crate) struct Pastes {
+    waiting: VecDeque<Paste>,
+    count: usize,
+    lines: usize,
+    lines_sent: usize,
+    started: Option<std::time::Instant>,
+}
+
+impl Pastes {
+    pub(crate) fn add(&mut self, paste: Paste) {
+        self.started.get_or_insert_with(std::time::Instant::now);
+        self.count += 1;
+        self.lines += paste.lines();
+        self.waiting.push_back(paste);
+    }
+
+    /// `None` once everything has been sent.
+    pub(crate) fn next(&mut self) -> Option<Piece> {
+        while let Some(paste) = self.waiting.front_mut() {
+            if let Some(piece) = paste.next() {
+                self.lines_sent += piece.bytes.iter().filter(|byte| **byte == b'\r').count();
+                return Some(piece);
+            }
+            self.waiting.pop_front();
+        }
+        None
+    }
+
+    /// Drops the rest, and returns what has to be sent instead.
+    pub(crate) fn cancel(&mut self) -> Option<&'static [u8]> {
+        let end = self.waiting.front_mut().and_then(Paste::finish);
+        self.waiting.clear();
+        end
+    }
+
+    /// How many there have been since nothing was being pasted.
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn progress(&self) -> Option<PasteProgress> {
+        Some(PasteProgress {
+            lines_sent: self.lines_sent,
+            lines: self.lines,
+            started: self.started?,
+        })
+    }
+}
+
+/// What the paste under way is waiting for.
+#[derive(Default)]
+pub(crate) enum Pace {
+    #[default]
+    NotPasting,
+    /// The last piece to leave. Then the delay after it starts.
+    Sending(transport::Sent, Duration),
+    Until(Instant),
+}
+
+impl Pace {
+    /// Losing the race in `select!` loses nothing.
+    pub(crate) async fn piece_sent(&self) -> Duration {
+        match self {
+            Self::Sending(sent, delay) => {
+                sent.reported().await;
+                *delay
+            }
+            _ => std::future::pending().await,
+        }
+    }
+
+    pub(crate) fn next_at(&self) -> Option<Instant> {
+        match self {
+            Self::Until(at) => Some(*at),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: PasteDelays = PasteDelays {
+        character: Duration::ZERO,
+        line: Duration::ZERO,
+    };
+    const LINE: Duration = Duration::from_millis(50);
+
+    fn pieces(mut paste: Paste) -> Vec<(String, Duration)> {
+        let mut pieces = vec![];
+        while let Some(Piece { bytes, delay }) = paste.next() {
+            pieces.push((String::from_utf8(bytes).unwrap(), delay));
+        }
+        pieces
+    }
+
+    #[test]
+    fn only_text_tabs_and_enter_are_pasted() {
+        assert_eq!(clean("a\r\nb\nc\rd\te"), "a\rb\rc\rd\te");
+        assert_eq!(clean("a\x03b\x1b[201~c\u{9b}d\x7f漢"), "ab[201~cd漢");
+        // Taking out one marker must not make another.
+        assert_eq!(clean("\x1b[20\x1b[201~1~"), "[20[201~1~");
+    }
+
+    #[test]
+    fn a_line_delay_comes_after_each_line() {
+        let delays = PasteDelays { line: LINE, ..NONE };
+        let long = "x".repeat(PIECE + 1);
+        let paste = Paste::new(&format!("a\n\n{long}\nb"), delays, false);
+        assert_eq!(paste.lines(), 4);
+        let expected = [
+            ("a\r".into(), LINE),
+            ("\r".into(), LINE),
+            ("x".repeat(PIECE), Duration::ZERO),
+            ("x\r".into(), LINE),
+            ("b".into(), Duration::ZERO),
+        ];
+        assert_eq!(pieces(paste), expected);
+    }
+
+    #[test]
+    fn a_character_delay_comes_after_each_character() {
+        let character = Duration::from_millis(5);
+        for (line, after_line) in [(Duration::ZERO, character), (LINE, LINE)] {
+            let delays = PasteDelays { character, line };
+            let expected = [
+                ("é".into(), character),
+                ("\r".into(), after_line),
+                ("b".into(), character),
+            ];
+            assert_eq!(pieces(Paste::new("é\nb", delays, false)), expected);
+        }
+    }
+
+    #[test]
+    fn long_text_never_splits_a_character() {
+        let text = "漢".repeat(1000);
+        let sent = pieces(Paste::new(&text, NONE, false));
+        assert!(sent.len() > 2);
+        assert_eq!(
+            sent.iter().map(|(text, _)| &**text).collect::<String>(),
+            text
+        );
+    }
+
+    #[test]
+    fn programs_are_told_where_a_paste_starts_and_ends() {
+        let delays = PasteDelays { line: LINE, ..NONE };
+        let sent = pieces(Paste::new("a\nb", delays, true));
+        let sent: String = sent.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(sent, "\x1b[200~a\rb\x1b[201~");
+
+        let mut pastes = Pastes::default();
+        pastes.add(Paste::new("a\nb", delays, true));
+        assert_eq!(pastes.cancel(), None);
+        let mut pastes = Pastes::default();
+        pastes.add(Paste::new("a\nb", delays, true));
+        pastes.next();
+        pastes.next();
+        assert_eq!(pastes.progress().unwrap().lines_sent, 1);
+        assert_eq!(pastes.cancel(), Some(END));
+        assert!(pastes.next().is_none());
+    }
+
+    #[test]
+    fn short_text_without_delays_goes_at_once() {
+        let slow = PasteDelays { line: LINE, ..NONE };
+        let at_once = |text, delays, bracketed| Paste::new(text, delays, bracketed).at_once();
+        assert_eq!(at_once("a\nb", NONE, false).unwrap(), b"a\rb");
+        assert_eq!(at_once("a\n", slow, false).unwrap(), b"a\r");
+        assert_eq!(at_once("a", NONE, true).unwrap(), b"\x1b[200~a\x1b[201~");
+        assert_eq!(at_once("", NONE, true).unwrap(), b"");
+        assert_eq!(at_once("a\nb", slow, false), None);
+        assert_eq!(at_once(&"x".repeat(PIECE + 1), NONE, false), None);
+    }
+}

@@ -1,5 +1,6 @@
 //! A serial port, usually a console cable.
 
+use std::collections::VecDeque;
 use std::future::{pending, poll_fn};
 use std::io;
 use std::pin::Pin;
@@ -13,7 +14,7 @@ use tokio_serial::{ClearBuffer, SerialPort as _, SerialPortType, SerialStream};
 
 pub use tokio_serial::{DataBits, FlowControl, Parity, StopBits};
 
-use crate::{CloseReason, Event, Input, Link, MAX_OUTPUT, Transport, WindowSize, runtime};
+use crate::{CloseReason, Event, Input, Link, MAX_OUTPUT, Sent, Transport, WindowSize, runtime};
 
 const BREAK: Duration = Duration::from_millis(250);
 /// USB adapters hold bytes for a moment before they go out on the wire.
@@ -273,6 +274,8 @@ async fn run(
     let mut sent_at = Instant::now();
     // The next change of the break signal, and whether it turns it on.
     let mut break_change: Option<(Instant, bool)> = None;
+    // What to report, and when.
+    let mut reports: VecDeque<(Instant, Sent)> = VecDeque::new();
 
     loop {
         tokio::select! {
@@ -287,12 +290,22 @@ async fn run(
                 // So that a second break doesn't run into this one.
                 sent_at = Instant::now();
             }
+            () = sleep_until(reports.front().map_or(sent_at, |(at, _)| *at)),
+                if !reports.is_empty() =>
+            {
+                if let Some((_, sent)) = reports.pop_front() {
+                    sent.report();
+                }
+            }
             next = input.recv(), if writing.is_empty() && break_change.is_none() => match next {
                 Some(Input::Bytes(bytes)) => writing = bytes,
                 // Ports accept bytes long before they are sent, and a break would overtake them.
                 Some(Input::Break) => break_change = Some((sent_at + ADAPTER_DELAY, true)),
                 // A cable has nothing in between that could drop it.
                 Some(Input::KeepAlive) => {}
+                // A pause in a paste has to start when the device has the line, not when the
+                // port's buffer does.
+                Some(Input::Report(sent)) => reports.push_back((sent_at, sent)),
                 None => break,
             },
             permit = events.reserve(), if room.is_none() => match permit {
@@ -522,6 +535,23 @@ mod tests {
         );
         let length = actions[2].0 - actions[1].0;
         assert!((250..=252).contains(&length.as_millis()), "{length:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_are_reported_once_they_are_on_the_wire() {
+        let running = start(4096, true);
+        let started = Instant::now();
+        let sent = Sent::default();
+        // 960 bytes take a second at 9600 8N1.
+        running.input.send(bytes(&"x".repeat(960))).unwrap();
+        running.input.send(Input::Report(sent.clone())).unwrap();
+        // Typing doesn't wait for it.
+        running.input.send(bytes("\x03")).unwrap();
+        sent.reported().await;
+        let elapsed = started.elapsed().as_millis();
+        assert!((1000..=1002).contains(&elapsed), "{elapsed} ms");
+        let actions = running.actions.lock().unwrap().clone();
+        assert_eq!(actions.last().unwrap().0, started);
     }
 
     #[tokio::test(start_paused = true)]

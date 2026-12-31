@@ -1,7 +1,10 @@
 //! The terminal behind our interface. These use no alacritty_terminal types, so they would also
 //! check a replacement.
 
-use vt::{Cursor, CursorShape, Rgb, Scroll, Size, Style, Terminal, Underline, create_terminal};
+use vt::{
+    Cursor, CursorShape, Place, Rgb, Scroll, SelectionKind, Size, Style, Terminal, Underline,
+    create_terminal,
+};
 
 const SIZE: Size = Size {
     columns: 20,
@@ -346,4 +349,116 @@ fn starting_over_keeps_the_text_and_resets_the_rest() {
 
 fn create_style() -> Style {
     terminal("q").screen().runs[0][0].style
+}
+
+fn place(line: usize, column: u16, right_half: bool) -> Place {
+    Place {
+        line,
+        column,
+        right_half,
+    }
+}
+
+/// Selects from the left of one cell to the right of another.
+fn select(terminal: &mut dyn Terminal, kind: SelectionKind, from: (usize, u16), to: (usize, u16)) {
+    terminal.select(kind, place(from.0, from.1, false));
+    terminal.extend_selection(place(to.0, to.1, true));
+}
+
+#[test]
+fn copies_characters_words_lines_and_blocks() {
+    use SelectionKind::{Block, Characters, Lines, Words};
+    let output = "ge-0/0/1 up  \x1b[44m   \x1b[0m\r\nge-0/0/2 down\r\nend";
+    for (kind, from, to, expected) in [
+        (Characters, (0, 3), (0, 7), "0/0/1"),
+        (Characters, (0, 9), (1, 7), "up\nge-0/0/2"),
+        // The other way round, which leaves out the cells at both ends.
+        (Characters, (1, 7), (0, 8), "up\nge-0/0/"),
+        (Words, (1, 5), (1, 5), "ge-0/0/2"),
+        (Lines, (1, 5), (1, 5), "ge-0/0/2 down"),
+        (Lines, (0, 5), (1, 5), "ge-0/0/1 up\nge-0/0/2 down"),
+        (Block, (0, 9), (1, 12), "up\ndown"),
+        (Block, (1, 12), (0, 9), "p\now"),
+    ] {
+        let mut terminal = terminal(output);
+        select(&mut *terminal, kind, from, to);
+        let text = terminal.selected_text();
+        assert_eq!(text.as_deref(), Some(expected), "{kind:?} {from:?} {to:?}");
+    }
+}
+
+#[test]
+fn a_click_selects_nothing() {
+    let mut terminal = terminal("text");
+    terminal.select(SelectionKind::Characters, place(0, 1, false));
+    assert_eq!(terminal.selected_text(), None);
+    assert!(terminal.screen().selection.is_empty());
+    select(&mut *terminal, SelectionKind::Characters, (0, 0), (0, 1));
+    assert_eq!(terminal.screen().selection, [0..2, 0..0, 0..0, 0..0]);
+    terminal.clear_selection();
+    assert_eq!(terminal.selected_text(), None);
+}
+
+#[test]
+fn a_wrapped_line_is_copied_in_one_piece() {
+    let text = "abcdefghijklmnopqrstuvwxyz";
+    let mut terminal = terminal(&format!("{text}\r\nnext"));
+    select(&mut *terminal, SelectionKind::Characters, (0, 0), (2, 19));
+    assert_eq!(terminal.selected_text().unwrap(), format!("{text}\nnext"));
+    select(&mut *terminal, SelectionKind::Lines, (1, 0), (1, 0));
+    assert_eq!(terminal.selected_text().unwrap(), text);
+}
+
+#[test]
+fn half_a_wide_character_selects_all_of_it() {
+    let mut terminal = terminal("a漢b");
+    for column in [1, 2] {
+        let cell = (0, column);
+        select(&mut *terminal, SelectionKind::Characters, cell, cell);
+        assert_eq!(terminal.selected_text().unwrap(), "漢");
+        assert_eq!(terminal.screen().selection[0], 1..3);
+    }
+}
+
+#[test]
+fn a_selection_stays_on_its_text() {
+    let mut terminal = terminal(&numbered_lines(10));
+    let line = terminal.screen().line_at(1);
+    assert_eq!(line, 7);
+    select(
+        &mut *terminal,
+        SelectionKind::Characters,
+        (line, 0),
+        (line, 5),
+    );
+    feed(&mut *terminal, "\r\nmore\r\nmore\r\nmore");
+    assert_eq!(terminal.selected_text().unwrap(), "line 7");
+    assert!(terminal.screen().selection.iter().all(|row| row.is_empty()));
+    terminal.scroll(Scroll::Lines(3));
+    let screen = terminal.screen();
+    assert_eq!(screen.line_at(1), 7);
+    assert_eq!(screen.selection, [0..0, 0..6, 0..0, 0..0]);
+    // Text further back is reached the same way.
+    select(&mut *terminal, SelectionKind::Lines, (0, 0), (1, 0));
+    assert_eq!(terminal.selected_text().unwrap(), "line 0\nline 1");
+}
+
+#[test]
+fn a_place_outside_the_text_is_harmless() {
+    let mut terminal = terminal("text");
+    select(
+        &mut *terminal,
+        SelectionKind::Characters,
+        (0, 0),
+        (9999, 9999),
+    );
+    assert_eq!(terminal.selected_text().unwrap().trim_end(), "text");
+}
+
+#[test]
+fn says_whether_pastes_are_marked() {
+    let mut terminal = terminal("\x1b[?2004h");
+    assert!(terminal.screen().modes.bracketed_paste);
+    terminal.start_over();
+    assert!(!terminal.screen().modes.bracketed_paste);
 }

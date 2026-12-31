@@ -24,6 +24,8 @@ impl Transport for FakeDevice {
 fn speed_of_drawing() {
     let (sender, times) = mpsc::channel();
     gpui_platform::application().run(move |cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
         let bounds = Bounds::centered(None, size(px(1000.), px(650.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

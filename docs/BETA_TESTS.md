@@ -36,7 +36,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 105 | Open a port that another program is using | A clear message, and no freeze | 1.5 |
 | 106 | Reboot a device while watching its console | The whole startup shows, and the session is still usable afterwards | 1.5 |
 | 107 | Use a device or cable that needs hardware flow control | Long output arrives complete | 1.5 |
-| 108 | ⚠ Paste a 500-line configuration into a lab device's console, then compare it with what the device saved | Nothing is lost or out of order. Report the paste delay you used | 1.7 |
+| 108 | ⚠ Paste a 500-line configuration into a lab device's console, then compare it with what the device saved | Nothing is lost or out of order. If lines are missing, raise the delay in the preview and try again. Report the delay that worked | 1.7 |
 | 109 | With two or more USB cables plugged in, pick a port from the list | Each port has a name you can recognize | 1.6 |
 
 ## 200: Telnet and TL1
@@ -93,6 +93,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 504 | Resize the window while in a pager or editor on a device | The screen redraws at the new size | 1.1 |
 | 505 | Type with a non-US keyboard layout, including AltGr characters such as `@`, `\`, `{` and `\|` | Every character is right | 1.9 |
 | 506 | Copy output into a text editor and an email, and paste several lines back into a lab device | Text and line breaks are right, and the preview shows first | 1.7 |
+| 508 | Select text by dragging, double click, triple click and Alt-drag, also past the top edge into the history. Then select in vim or tmux with its mouse support on, holding Shift | You get exactly what was highlighted, and wrapped lines come out as one line | 1.7 |
+| 509 | ⚠ Start a long paste into a lab device and press Cancel halfway | It stops within a second or two, and you can type normally | 1.7 |
 | 507 | Search a session you have used all day, with plain text and with regex | Matches are right, and output carries on meanwhile | 1.8 |
 
 ## 600: Each operating system

@@ -1,0 +1,194 @@
+//! Pasting and copying.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use engine::{
+    CloseReason, Event, Input, Link, LocalEcho, PasteDelays, Place, SelectionKind, Session,
+    SessionClosed, Status, create_terminal,
+};
+
+const NONE: PasteDelays = PasteDelays {
+    character: Duration::ZERO,
+    line: Duration::ZERO,
+};
+
+async fn open() -> (Session, Link) {
+    let (device, link) = fake_device();
+    let session = Session::open(device, SIZE, create_terminal).unwrap();
+    let link = link.await.unwrap();
+    link.events.send(Event::Opened).await.unwrap();
+    wait_for_status(&session, |status| *status == Status::Open).await;
+    (session, link)
+}
+
+fn line_delay(milliseconds: u64) -> PasteDelays {
+    let line = Duration::from_millis(milliseconds);
+    PasteDelays { line, ..NONE }
+}
+
+/// The next text. Reports that everything has left at once, like a quick device.
+async fn next_text(link: &mut Link) -> String {
+    loop {
+        match within_limit("input", link.input.recv()).await.unwrap() {
+            Input::Bytes(bytes) => return String::from_utf8(bytes).unwrap(),
+            Input::Report(sent) => sent.report(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+async fn wait_for_paste_to_end(session: &Session) {
+    let mut changes = session.changes();
+    while session.paste_progress().is_some() {
+        within_limit("the paste to end", changes.changed()).await;
+    }
+}
+
+/// A console that loses whatever arrives while it is still busy with a line.
+#[tokio::test]
+async fn a_slow_device_loses_nothing() {
+    let (session, mut link) = open().await;
+    let config: String = (0..500).map(|i| format!("set interface {i}\r")).collect();
+    session.paste(&config, line_delay(1)).unwrap();
+    let mut received = String::new();
+    while received.len() < config.len() {
+        let line = link.input.recv().await.unwrap();
+        let Some(Input::Report(sent)) = link.input.recv().await else {
+            panic!("expected to be asked for a report");
+        };
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(link.input.is_empty(), "sent too early");
+        let Input::Bytes(line) = line else {
+            panic!("expected a line");
+        };
+        received += std::str::from_utf8(&line).unwrap();
+        sent.report();
+    }
+    assert!(received == config);
+    wait_for_paste_to_end(&session).await;
+}
+
+#[tokio::test]
+async fn the_delay_starts_when_the_line_has_left() {
+    let (session, mut link) = open().await;
+    session.paste("one\ntwo\n", line_delay(100)).unwrap();
+    let first = link.input.recv().await.unwrap();
+    assert_eq!(first, Input::Bytes(b"one\r".into()));
+    let Some(Input::Report(sent)) = link.input.recv().await else {
+        panic!("expected to be asked for a report");
+    };
+    // The line is still on its way, however long that takes.
+    let early = tokio::time::timeout(Duration::from_millis(300), link.input.recv()).await;
+    assert!(early.is_err(), "{early:?}");
+    let progress = session.paste_progress().unwrap();
+    assert_eq!((progress.lines_sent, progress.lines), (1, 2));
+
+    let left = Instant::now();
+    sent.report();
+    assert_eq!(next_text(&mut link).await, "two\r");
+    assert!(left.elapsed() >= Duration::from_millis(100));
+}
+
+#[tokio::test]
+async fn typing_goes_out_during_a_paste_and_cancel_stops_it() {
+    let (session, mut link) = open().await;
+    print(&link, "\x1b[?2004h").await;
+    wait_for_screen(&session, |screen| screen.modes.bracketed_paste).await;
+    session
+        .paste("one\ntwo\nthree", line_delay(60_000))
+        .unwrap();
+    session.paste("four", NONE).unwrap();
+    assert_eq!(next_text(&mut link).await, "\x1b[200~");
+    assert_eq!(next_text(&mut link).await, "one\r");
+    session.send("\x03").unwrap();
+    assert_eq!(next_text(&mut link).await, "\x03");
+
+    session.cancel_paste();
+    // Later input must not count as pasted.
+    assert_eq!(next_text(&mut link).await, "\x1b[201~");
+    wait_for_paste_to_end(&session).await;
+    session.paste("again", NONE).unwrap();
+    assert_eq!(next_text(&mut link).await, "\x1b[200~again\x1b[201~");
+}
+
+#[tokio::test]
+async fn pastes_do_not_mix() {
+    let (session, mut link) = open().await;
+    let long = "x".repeat(3000);
+    session.paste(&long, NONE).unwrap();
+    session.paste("short", NONE).unwrap();
+    let mut received = String::new();
+    while received.len() < long.len() + 5 {
+        received += &next_text(&mut link).await;
+    }
+    assert!(received == long + "short");
+}
+
+#[tokio::test]
+async fn enter_right_after_a_short_paste_comes_after_it() {
+    let (session, mut link) = open().await;
+    for _ in 0..100 {
+        session.paste("show version", line_delay(50)).unwrap();
+        session.send("\r").unwrap();
+        assert_eq!(next_text(&mut link).await, "show version");
+        assert_eq!(next_text(&mut link).await, "\r");
+    }
+}
+
+#[tokio::test]
+async fn a_paste_is_echoed_locally() {
+    let (session, mut link) = open().await;
+    session.set_local_echo(LocalEcho::On);
+    let mut changes = session.changes();
+    while !session.echoes_locally() {
+        within_limit("local echo", changes.changed()).await;
+    }
+    session.paste("one\ntwo", line_delay(1)).unwrap();
+    assert_eq!(next_text(&mut link).await, "one\r");
+    assert_eq!(next_text(&mut link).await, "two");
+    wait_for_screen(&session, |screen| screen.lines[..2] == ["one", "two"]).await;
+}
+
+#[tokio::test]
+async fn a_paste_ends_with_its_connection() {
+    let (session, mut link) = open().await;
+    session.paste("one\ntwo", line_delay(60_000)).unwrap();
+    assert_eq!(next_text(&mut link).await, "one\r");
+    let closed = Event::Closed(CloseReason::Ended);
+    link.events.send(closed).await.unwrap();
+    wait_for_status(&session, |status| matches!(status, Status::Closed(_))).await;
+    assert!(session.paste_progress().is_none());
+    assert_eq!(session.paste("a\nb", line_delay(1)), Err(SessionClosed));
+
+    // A new connection doesn't get the rest.
+    let (device, new_link) = fake_device();
+    session.connect_again(device);
+    let mut link = within_limit("the new link", new_link).await.unwrap();
+    wait_for_status(&session, |status| *status == Status::Connecting).await;
+    session.paste("new", NONE).unwrap();
+    assert_eq!(next_text(&mut link).await, "new");
+}
+
+#[tokio::test]
+async fn copies_what_is_selected_also_after_closing() {
+    let (session, link) = open().await;
+    print(&link, "one two\r\nthree").await;
+    wait_for_screen(&session, |screen| screen.lines[1] == "three").await;
+    drop(link);
+    wait_for_status(&session, |status| matches!(status, Status::Closed(_))).await;
+    assert_eq!(session.copy().await, None);
+    let place = |column| Place {
+        line: session.screen().line_at(0),
+        column,
+        right_half: false,
+    };
+    session.select(SelectionKind::Characters, place(4));
+    session.extend_selection(place(7));
+    assert_eq!(session.copy().await.as_deref(), Some("two"));
+    wait_for_screen(&session, |screen| screen.selection.first() == Some(&(4..7))).await;
+    session.clear_selection();
+    assert_eq!(session.copy().await, None);
+}

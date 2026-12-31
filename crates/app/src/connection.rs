@@ -153,6 +153,10 @@ impl Connection {
         }
     }
 
+    pub fn is_serial(&self) -> bool {
+        matches!(self, Self::Serial(_))
+    }
+
     /// What its tab is called.
     pub fn name(&self) -> String {
         let name = match self {

@@ -50,7 +50,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 1.4 | Telnet on any port, IPv6, local echo | PROT-01, 10 · TERM-20 | A TL1 login works on a port that doesn’t echo | Built |
 | 1.5 | Serial and send break | PROT-03 · EDIT-13 | A console cable session works, and break reaches the device | Built |
 | 1.6 | Quick Connect with a choice of local shells, tabs with status, anti-idle | CONN-01, 16 · UI-01, 05 · PROT-05 | Command Prompt, PowerShell and WSL each open in a tab. Keeping ten tabs connected moved to beta test 401 | Done |
-| 1.7 | Copy, paste, paste preview and delays | EDIT-01, 02, 04, 05, 14 | A 500-line config pastes into a serial console with nothing lost | To do |
+| 1.7 | Copy, paste, paste preview and delays | EDIT-01, 02, 04, 05, 14 | A 500-line config pastes into a serial console with nothing lost | Built |
 | 1.8 | Find and clear | EDIT-07, 12 | A regex search covers 128,000 lines without freezing | To do |
 | 1.9 | Terminal details: VT keys, resize, Unicode, bell | TERM-02, 10, 15, 16, 19, 23, 24 · CMD-03, 04, 05 | A standard terminal test suite passes, and known gaps are listed | To do |
 | 1.10 | Colors, fonts, zoom, dark mode, settings file, Wayland | UI-08, 09, 10, 11, 13 · APP-02, 06 | Settings survive a restart and are readable as text | To do |
