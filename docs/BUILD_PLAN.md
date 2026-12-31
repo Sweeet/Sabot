@@ -55,6 +55,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 1.9 | Terminal details: VT keys, resize, Unicode, bell | TERM-02, 10, 15, 16, 19, 23, 24 · CMD-03, 04, 05 | A standard terminal test suite passes, and known gaps are listed | To do |
 | 1.10 | Colors, fonts, zoom, dark mode, settings file, Wayland | UI-08, 09, 10, 11, 13 · APP-02, 06 | Settings survive a restart and are readable as text | Built |
 | 1.11 | Session logging with password masking | LOG-01, 09 | A TL1 login appears in the log without its password | To do |
+| 1.12 | Shorter, better-looking SSH error messages. Today’s are too wordy and look rough | SSH-01 · APP-13 | Each message says in a line or two what went wrong and what to do, with the details left to the connection log | To do |
 
 ## M2: Daily driver
 
@@ -70,7 +71,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 2.8 | Colors that mark production systems | SESS-08 · UI-06 | A production tab is obvious at a glance | To do |
 | 2.9 | Splits, tab groups and their menus, "all" actions, status bar, hiding panels, full screen ([DESIGN.md](DESIGN.md#app-actions)) | UI-02, 03, 15, 17, 18 · SESS-06 | Two devices sit side by side, and every tab that dropped reconnects in one click | To do |
 | 2.10 | Log file names and timestamps, and saving the output of one or all tabs | LOG-02, 04, 10 | Each session logs to its own dated file, and all tabs save into one zip with no TL1 login password in it | To do |
-| 2.11 | Session templates, picked in Quick Connect ([DESIGN.md](DESIGN.md#session-templates)). Needs 2.2 to 2.5 | SESS-03 · CONN-01 | Joe pastes the address of an unsaved device, picks a TL1 template and gets logged in, then does the same for a router with another template | To do |
+| 2.11 | Session templates, picked in Quick Connect, whose form keeps only the basics ([DESIGN.md](DESIGN.md#session-templates)). Needs 2.2 to 2.5 | SESS-03 · CONN-01 | Joe pastes the address of an unsaved device, picks a TL1 template and gets logged in, then does the same for a router with another template. The form shows only the basics | To do |
 
 ## M3: Complete client
 
