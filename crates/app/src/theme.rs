@@ -179,6 +179,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = SettingsFile::at(folder.path().join("settings.toml"));
         let (_, colors) = TEMPLATE.split_once("[terminal.colors]").unwrap();
+        let (colors, _) = colors.split_once("\n[").unwrap();
         let on = format!("[terminal.colors]{}", colors.replace("# ", ""));
         std::fs::write(file.path(), on).unwrap();
         let settings = file.read().unwrap();

@@ -869,6 +869,11 @@ async fn run_shell(
                     let _ = handle.send_keepalive(true).await;
                     continue;
                 }
+                // Sending waits until the device has room, so by now it has all gone out.
+                Input::Report(sent) => {
+                    sent.report();
+                    continue;
+                }
             };
             if writer.data_bytes(bytes).await.is_err() {
                 break;

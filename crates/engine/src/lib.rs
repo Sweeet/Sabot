@@ -5,30 +5,34 @@
 //! are async and run on any executor.
 
 mod echo;
+mod paste;
 mod worker;
 
 use std::fmt;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 pub use echo::LocalEcho;
+pub use paste::{PasteDelays, PasteProgress};
 pub use transport::{
     AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
     HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
     KnownHosts, Link, LocalShell, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question,
-    Secret, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits,
-    Telnet, TelnetAddress, Transport, WindowSize, installed_shells, serial_ports,
+    Secret, Sent, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings,
+    StopBits, Telnet, TelnetAddress, Transport, WindowSize, installed_shells, serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents,
-    Palette, Rgb, Run, Screen, Scroll, Size, Style, Terminal, Underline, create_terminal,
+    Palette, Place, Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline,
+    create_terminal,
 };
 
+use paste::{PIECE, Paste};
 use worker::{Command, Worker};
 
 /// Pieces of device output that may wait for the terminal, up to `MAX_OUTPUT` bytes each. When
@@ -95,6 +99,9 @@ struct View {
     status: ArcSwap<Status>,
     question: ArcSwapOption<PendingQuestion>,
     log: ArcSwap<Vec<Arc<str>>>,
+    paste: ArcSwapOption<PasteProgress>,
+    /// Pastes that the worker hasn't finished, including ones it hasn't heard of yet.
+    pastes: AtomicUsize,
     echoes: AtomicBool,
     /// Where input goes. Another connection of the same session has another one.
     input: ArcSwap<mpsc::UnboundedSender<Input>>,
@@ -159,6 +166,8 @@ impl Session {
             status: ArcSwap::from_pointee(Status::Connecting),
             question: ArcSwapOption::empty(),
             log: ArcSwap::default(),
+            paste: ArcSwapOption::empty(),
+            pastes: AtomicUsize::new(0),
             echoes: AtomicBool::new(false),
             input: ArcSwap::from_pointee(input),
             received: AtomicU64::new(0),
@@ -215,6 +224,61 @@ impl Session {
         self.view.note_input();
         let sent = self.view.input.load().send(input);
         sent.map_err(|_| SessionClosed)
+    }
+
+    /// Sends text as if it was typed, with every line break as Enter and without other control
+    /// characters. A paste waits for the ones before it.
+    pub fn paste(&self, text: &str, delays: PasteDelays) -> Result<(), SessionClosed> {
+        let bracketed = self.screen().modes.bracketed_paste;
+        // A short one goes straight to the writer, so that Enter pressed next can't overtake it.
+        if text.len() <= PIECE
+            && self.view.pastes.load(Ordering::Relaxed) == 0
+            && let Some(bytes) = Paste::new(text, delays, bracketed).at_once()
+        {
+            return self.send(bytes);
+        }
+        if matches!(**self.view.status.load(), Status::Closed(_)) {
+            return Err(SessionClosed);
+        }
+        self.view.pastes.fetch_add(1, Ordering::Relaxed);
+        self.command(Command::Paste {
+            text: text.into(),
+            delays,
+            bracketed,
+        });
+        Ok(())
+    }
+
+    /// How far the pastes are that are still being sent, if there are any.
+    pub fn paste_progress(&self) -> Option<Arc<PasteProgress>> {
+        self.view.paste.load_full()
+    }
+
+    /// Stops sending what is left of all pastes.
+    pub fn cancel_paste(&self) {
+        self.command(Command::CancelPaste);
+    }
+
+    /// Starts a selection, which replaces the one before. Get the line from
+    /// [`Screen::line_at`]. Characters and blocks select nothing until the selection is extended.
+    pub fn select(&self, kind: SelectionKind, at: Place) {
+        self.command(Command::Select(kind, at));
+    }
+
+    /// Moves the end of the selection.
+    pub fn extend_selection(&self, to: Place) {
+        self.command(Command::ExtendSelection(to));
+    }
+
+    pub fn clear_selection(&self) {
+        self.command(Command::ClearSelection);
+    }
+
+    /// The selected text, or `None` if nothing is selected. Works after the session has closed too.
+    pub fn copy(&self) -> impl Future<Output = Option<String>> + Send + 'static {
+        let (sender, text) = oneshot::channel();
+        self.command(Command::Copy(sender));
+        async move { text.await.ok().flatten() }
     }
 
     /// Connects again after the session has closed. The screen and the history stay, and the new

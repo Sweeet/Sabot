@@ -1,6 +1,7 @@
 //! The adapter for alacritty_terminal.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,15 +9,16 @@ use std::time::Instant;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{self, Dimensions};
-use alacritty_terminal::index::{Line, Point};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Processor};
 
 use crate::{
-    Appearance, BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Palette, Rgb,
-    Run, Screen, Scroll, Size, Style, Terminal, Underline,
+    Appearance, BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Palette, Place,
+    Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline,
 };
 
 /// Everything a program can switch on and leave on when its connection drops.
@@ -96,6 +98,54 @@ impl Alacritty {
                 _ => {}
             }
         }
+    }
+
+    fn point(&self, place: Place) -> (Point, Side) {
+        let line = place.line.min(self.term.total_lines() - 1);
+        let column = usize::from(place.column).min(self.term.last_column().0);
+        let side = match place.right_half {
+            true => Side::Right,
+            false => Side::Left,
+        };
+        let line = Line(line as i32 - self.term.history_size() as i32);
+        (Point::new(line, Column(column)), side)
+    }
+
+    /// The selected columns of each visible row.
+    fn selection(&self) -> Vec<Range<u16>> {
+        let selection = self.term.selection.as_ref();
+        let Some(range) = selection.and_then(|selection| selection.to_range(&self.term)) else {
+            return vec![];
+        };
+        let grid = self.term.grid();
+        let rows = 0..grid.screen_lines() as i32;
+        rows.map(|row| {
+            let line = Line(row - grid.display_offset() as i32);
+            if line < range.start.line || line > range.end.line {
+                return 0..0;
+            }
+            let from_start = range.is_block || line == range.start.line;
+            let to_end = range.is_block || line == range.end.line;
+            let mut start = if from_start {
+                range.start.column
+            } else {
+                Column(0)
+            };
+            let mut end = if to_end {
+                range.end.column
+            } else {
+                self.term.last_column()
+            };
+            // Both halves of a wide character are copied, so both are shown.
+            if start.0 > 0 && grid[line][start].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                start -= 1;
+            }
+            if grid[line][end].flags.contains(Flags::WIDE_CHAR) {
+                end += 1;
+            }
+            start.0 as u16..end.0 as u16 + 1
+        })
+        .collect()
     }
 
     fn cursor(&self) -> Option<Cursor> {
@@ -224,6 +274,7 @@ impl Terminal for Alacritty {
             colors: base,
             modes: modes(*self.term.mode()),
             title: self.title.clone(),
+            selection: self.selection(),
         }
     }
 
@@ -233,6 +284,48 @@ impl Terminal for Alacritty {
         self.term.set_options(config);
         // It reports the title again, which hasn't changed.
         self.events.0.take();
+    }
+
+    fn select(&mut self, kind: SelectionKind, at: Place) {
+        let (point, side) = self.point(at);
+        let kind = match kind {
+            SelectionKind::Characters => SelectionType::Simple,
+            SelectionKind::Words => SelectionType::Semantic,
+            SelectionKind::Lines => SelectionType::Lines,
+            SelectionKind::Block => SelectionType::Block,
+        };
+        self.term.selection = Some(Selection::new(kind, point, side));
+    }
+
+    fn extend_selection(&mut self, to: Place) {
+        let (point, side) = self.point(to);
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(point, side);
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let selected = self.term.selection_to_string()?;
+        let mut text = String::with_capacity(selected.len());
+        for (index, line) in selected.split('\n').enumerate() {
+            if index > 0 {
+                // Programs fill lines with spaces that nobody sees.
+                text.truncate(text.trim_end_matches(' ').len());
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        // Whole lines end with a line break, which would press Enter when pasted.
+        let whole_lines = (self.term.selection.as_ref())
+            .is_some_and(|selection| selection.ty == SelectionType::Lines);
+        if whole_lines {
+            text.truncate(text.trim_end_matches([' ', '\n']).len());
+        }
+        Some(text)
     }
 
     fn start_over(&mut self) {
@@ -485,6 +578,7 @@ fn modes(mode: TermMode) -> Modes {
         alternate_screen: has(TermMode::ALT_SCREEN),
         alternate_scroll: has(TermMode::ALTERNATE_SCROLL),
         focus_events: has(TermMode::FOCUS_IN_OUT),
+        bracketed_paste: has(TermMode::BRACKETED_PASTE),
         mouse: if has(TermMode::MOUSE_MOTION) {
             MouseEvents::Moves
         } else if has(TermMode::MOUSE_DRAG) {

@@ -39,6 +39,7 @@ fn absolute(variable: &str) -> Option<PathBuf> {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub terminal: Terminal,
+    pub paste: Paste,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +75,40 @@ impl Default for Terminal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Paste {
+    pub copy_on_select: bool,
+    /// Show text with line breaks before it is sent.
+    pub preview_lines: bool,
+    #[serde(deserialize_with = "delay")]
+    pub character_delay_ms: u64,
+    #[serde(deserialize_with = "delay")]
+    pub line_delay_ms: u64,
+    #[serde(deserialize_with = "delay")]
+    pub serial_character_delay_ms: u64,
+    #[serde(deserialize_with = "delay")]
+    pub serial_line_delay_ms: u64,
+}
+
+impl Paste {
+    pub const LONGEST_DELAY_MS: u64 = 60_000;
+}
+
+impl Default for Paste {
+    fn default() -> Self {
+        Self {
+            copy_on_select: true,
+            preview_lines: true,
+            character_delay_ms: 0,
+            line_delay_ms: 0,
+            serial_character_delay_ms: 0,
+            // Many consoles have no flow control and stop listening while they store a line.
+            serial_line_delay_ms: 50,
+        }
+    }
+}
+
 /// Until the device asks for another one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +126,17 @@ fn font_size<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {
 
 fn line_height<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {
     number(value, "line_height", 1., 3.)
+}
+
+fn delay<'de, D: Deserializer<'de>>(value: D) -> Result<u64, D::Error> {
+    let longest = Paste::LONGEST_DELAY_MS;
+    (u64::deserialize(value).ok())
+        .filter(|delay| *delay <= longest)
+        .ok_or_else(|| {
+            de::Error::custom(format!(
+                "a delay must be a number of milliseconds from 0 to {longest}"
+            ))
+        })
 }
 
 fn number<'de, D: Deserializer<'de>>(

@@ -49,6 +49,12 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
 - **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
 
+## Copy and paste
+
+- Selected text has the accent at 30% over its background.
+- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel.
+- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds.
+
 ## Button bar
 
 ![A button that opens a list, and the menu that switches button sets](images/button-bar.png)

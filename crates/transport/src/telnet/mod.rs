@@ -8,7 +8,9 @@ use std::io::ErrorKind;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 
-use crate::{CloseReason, Event, Input, Link, MAX_OUTPUT, TelnetAddress, Transport, dial, runtime};
+use crate::{
+    CloseReason, Event, Input, Link, MAX_OUTPUT, Sent, TelnetAddress, Transport, dial, runtime,
+};
 pub use protocol::Enter;
 use protocol::Protocol;
 
@@ -76,6 +78,7 @@ async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
     let mut waiting = VecDeque::from([Event::Log("Connected".into()), Event::Opened]);
     let mut echoes = None;
     let mut answers = 0;
+    let mut reports: Vec<Sent> = Vec::new();
     let (mut has_input, mut can_write) = (true, true);
     loop {
         if !can_write {
@@ -84,6 +87,7 @@ async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
         }
         if protocol.outgoing.is_empty() {
             answers = 0;
+            reports.drain(..).for_each(|sent| sent.report());
         }
         let has_room = protocol.outgoing.len() < MAX_OUTGOING;
         tokio::select! {
@@ -96,6 +100,7 @@ async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
                 Some(Input::Bytes(bytes)) => protocol.send(&bytes),
                 Some(Input::Break) => protocol.send_break(),
                 Some(Input::KeepAlive) => protocol.send_no_operation(),
+                Some(Input::Report(sent)) => reports.push(sent),
                 None => has_input = false,
             },
             written = writer.write(&protocol.outgoing), if !protocol.outgoing.is_empty() => {

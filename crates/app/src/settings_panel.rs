@@ -220,7 +220,7 @@ impl Render for SettingsPanel {
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.window_border)
-                    .child(hint("Colors and line height are in the settings file.", cx))
+                    .child(hint("Colors, line height and paste are in the file.", cx))
                     .child(
                         small_button("open-settings-file", "Open settings file")
                             .on_click(|_, _, cx| preferences::open_file(cx)),

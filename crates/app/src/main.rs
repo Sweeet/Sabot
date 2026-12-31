@@ -6,6 +6,7 @@ mod connection;
 mod connection_log;
 mod keys;
 mod panel;
+mod paste;
 mod preferences;
 mod question_form;
 mod quick_connect;

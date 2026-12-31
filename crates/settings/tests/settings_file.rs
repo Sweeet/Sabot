@@ -76,6 +76,8 @@ fn a_mistake_is_named_and_never_overwritten() {
         ("[terminal]\ncursor = \"blok\"\n", 2, "blok"),
         ("[terminal.colors]\nred = \"red\"\n", 2, "not a color"),
         ("[terminal.colors]\nred = \"#+12345\"\n", 2, "not a color"),
+        ("[paste]\nline_delay_ms = 90000\n", 2, "from 0 to 60000"),
+        ("[paste]\nline_delay_ms = -1\n", 2, "from 0 to 60000"),
         ("[terminl]\n", 1, "terminl"),
     ] {
         let (_folder, file) = with(text);

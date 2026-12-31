@@ -31,3 +31,11 @@
 # bright_magenta = "#d3b2f5"
 # bright_cyan = "#a0dff8"
 # bright_white = "#e6eaf8"
+
+[paste]
+# copy_on_select = true
+# preview_lines = true            # Show text with several lines before it is sent
+# character_delay_ms = 0
+# line_delay_ms = 0
+# serial_character_delay_ms = 0
+# serial_line_delay_ms = 50       # Many consoles need a moment after each line

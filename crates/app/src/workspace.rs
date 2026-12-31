@@ -643,7 +643,10 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        ClipboardItem, Modifiers, MouseDownEvent, MouseUpEvent, Point, TestAppContext,
+        VisualTestContext, point,
+    };
 
     use super::*;
     use crate::connection::{Protocol, Settings};
@@ -821,5 +824,139 @@ mod tests {
         let mut typed = [0];
         device.read_exact(&mut typed).unwrap();
         assert_eq!(&typed, b"k");
+    }
+
+    /// In the first line of the terminal, near its left edge.
+    fn first_cell() -> Point<Pixels> {
+        point(px(10.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT + px(16.))
+    }
+
+    fn click(cx: &mut VisualTestContext, button: MouseButton, held: Modifiers, clicks: usize) {
+        cx.simulate_event(MouseDownEvent {
+            button,
+            position: first_cell(),
+            modifiers: held,
+            click_count: clicks,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button,
+            position: first_cell(),
+            modifiers: held,
+            click_count: clicks,
+        });
+    }
+
+    fn set_clipboard(cx: &mut VisualTestContext, text: &str) {
+        let item = ClipboardItem::new_string(text.into());
+        cx.update(|_, cx| cx.write_to_clipboard(item));
+    }
+
+    fn wait_for_clipboard(cx: &mut VisualTestContext, expected: &str) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let item = cx.update(|_, cx| cx.read_from_clipboard());
+            let text = item.and_then(|item| item.text());
+            if text.as_deref() == Some(expected) {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{text:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Prints on a new screen, and waits until it is there.
+    fn print(
+        workspace: &Entity<Workspace>,
+        device: &mut TcpStream,
+        text: &str,
+        shown: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        device.write_all(b"\x1b[2J\x1b[H").unwrap();
+        device.write_all(text.as_bytes()).unwrap();
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let screen = workspace.read_with(cx, |workspace, cx| {
+                workspace.active_view().unwrap().read(cx).screen()
+            });
+            if screen.lines[0] == shown {
+                return;
+            }
+            let lines = &screen.lines;
+            assert!(started.elapsed() < Duration::from_secs(20), "{lines:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn expect(device: &mut TcpStream, expected: &str) {
+        let limit = Some(Duration::from_secs(20));
+        device.set_read_timeout(limit).unwrap();
+        let mut received = vec![0; expected.len()];
+        device.read_exact(&mut received).unwrap();
+        assert_eq!(String::from_utf8_lossy(&received), expected);
+    }
+
+    #[gpui::test]
+    fn selecting_copies(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let text = "show version now";
+        print(&workspace, &mut device, text, text, cx);
+
+        let left = MouseButton::Left;
+        click(cx, left, Modifiers::none(), 2);
+        wait_for_clipboard(cx, "show");
+        click(cx, left, Modifiers::none(), 3);
+        wait_for_clipboard(cx, text);
+        // Dragging selects up to the mouse, and a click alone copies nothing.
+        set_clipboard(cx, "before");
+        click(cx, left, Modifiers::none(), 1);
+        let end = first_cell() + point(px(600.), px(0.));
+        cx.simulate_mouse_down(first_cell(), left, Modifiers::none());
+        cx.simulate_mouse_move(end, left, Modifiers::none());
+        cx.run_until_parked();
+        wait_for_clipboard(cx, "before");
+        cx.simulate_mouse_up(end, left, Modifiers::none());
+        wait_for_clipboard(cx, text);
+
+        // A program that wants the mouse gets it, unless Shift is held.
+        print(&workspace, &mut device, "\x1b[?1000;1006hmenu", "menu", cx);
+        click(cx, left, Modifiers::none(), 2);
+        expect(&mut device, "\x1b[<0;1;1M\x1b[<0;1;1m");
+        click(cx, left, Modifiers::shift(), 2);
+        wait_for_clipboard(cx, "menu");
+    }
+
+    #[gpui::test]
+    fn several_lines_are_shown_before_they_are_pasted(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let keys = match cfg!(target_os = "macos") {
+            true => "cmd-v",
+            false => "ctrl-shift-v",
+        };
+
+        set_clipboard(cx, "one line");
+        cx.simulate_keystrokes(keys);
+        expect(&mut device, "one line");
+        click(cx, MouseButton::Right, Modifiers::none(), 1);
+        expect(&mut device, "one line");
+
+        // Cancelled, then pasted.
+        set_clipboard(cx, "first\r\nsecond\n");
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("enter");
+        expect(&mut device, "first\rsecond\r");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
     }
 }
