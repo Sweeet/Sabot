@@ -145,10 +145,7 @@ impl Render for QuestionForm {
                     )
                 };
                 panel(format!("First connection to {device}"), cx)
-                    .child(
-                        "Check that this is the key of the right device. No user name or password has \
-                         been sent yet.",
-                    )
+                    .child("Check that this is the right device's key. No login has been sent yet.")
                     .child(key_line("Key", key, cx))
                     .child(
                         buttons
@@ -158,25 +155,18 @@ impl Render for QuestionForm {
                     )
             }
             Question::AllowOldAlgorithms { device, needed } => {
-                let names = needed.iter().map(|old| {
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(90.))
-                                .text_color(quiet)
-                                .child(old.kind.to_string()),
-                        )
-                        .child(div().font_family(FONT).child(old.name.clone()))
-                });
+                let names: Vec<&str> = needed.iter().map(|old| &*old.name).collect();
                 panel(format!("{device} needs old algorithms"), cx)
                     .child(
-                        "They are weak, so someone who can reach the network in between may be \
-                         able to read the session. Allow them only for a device that has nothing \
-                         better. No user name or password has been sent yet.",
+                        "They are weak, so someone on the network may be able to read the session. \
+                         Allow them only if you have to.",
                     )
-                    .children(names)
+                    .child(
+                        div()
+                            .font_family(FONT)
+                            .text_color(quiet)
+                            .child(names.join(", ")),
+                    )
                     .child(
                         buttons
                             .child(small_button("allow", "Allow and connect").on_click(

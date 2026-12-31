@@ -61,7 +61,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 302 | Log in with a one-time code or another extra prompt (RADIUS, TACACS+ or Duo) | Each prompt appears, and login works | 1.1 |
 | 303 | Connect to a lab device whose key has changed, for example after a reset | The app stops before asking for a password, and shows both fingerprints | 1.1 |
 | 304 | Log in to the oldest device you have | It offers to allow old algorithms, then logs in. If it can't, it names what the device needs. "Connect again" doesn't ask a second time | 1.3 |
-| 305 | Read the connection log after a failed login, and copy it | You can tell what went wrong without help, and the copy has every line | 1.3 |
+| 305 | Fail a login on purpose, such as with a wrong password or port. Then press "Show log" and copy it | The short message is enough to know what went wrong and what to try. The log adds the details, and the copy has every line | 1.12 |
 | 306 | Log in with a PuTTY key (PPK) and an OpenSSH key, each with a passphrase | Both work | 1.2 |
 | 307 | Log in with a key from an agent: Pageant, the Windows OpenSSH agent, or the one on a Mac or Linux | It works without asking for the key's passphrase | 1.2 |
 | 308 | Reach a device through one jump host, then through two | It logs in without extra steps, including the enable password | 2.5 |
@@ -116,7 +116,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 701 | Import your own session export from another client. Keep the file to yourself | Folders, names and addresses are right. Report what didn't come across | 2.7 |
 | 702 | Find and open a device in your full session list | Filtering is instant | 2.2 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
-| 704 | Log a session that has a login in it, then read the file | Nothing is missing, and no password shows | 1.11 |
+| 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
+| 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
 | 705 | ⚠ Send one harmless command to several lab devices at once | The count is right before sending, and each device gets it once | 3.3 |
 | 706 | Copy files both ways with a server and with a network device, including a large one such as a software image | Files match (compare checksums), and typing stays quick | 3.5 |
 | 707 | Copy a file to a device that has no SFTP | It copies with SCP | 3.6 |

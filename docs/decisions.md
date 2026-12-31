@@ -127,3 +127,19 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Zoom is for one tab and isn't saved.** The size for every tab is a setting.
 - **Text on a named color turns black or white if it would be hard to read,** because the theme's bright red would otherwise hide white text. Exact colors, and text made invisible on purpose, stay as the device asked.
 - **There is no theme setting yet,** because there is one theme.
+
+**28. Short connection messages, with the log behind a button (2026-12-31).** Choices made while building task 1.12:
+
+- **The connection log no longer opens by itself** after a failed login. It buried the message, and most failures don't need it.
+- **"Show log" is there after every failed connection,** also one that broke after the login.
+- **A message names at most four algorithms.** The log has the whole list.
+- **A device's own words are cut off after two lines in the message.** The log has all of them.
+
+**29. How session logs work (2026-12-31).** Choices made while building task 1.11, beyond the M1 spec:
+
+- **Off at first.** Right-clicking a tab starts and stops a log, and a setting starts one for every connection. A log started by hand goes on, in a new file, when that tab reconnects.
+- **Logs go to "Sabot logs" in the home folder,** not to the documents folder, which Windows often copies to the cloud. The settings file can name another folder. On macOS and Linux, only the user can read the files.
+- **A line is written once it is finished,** because corrections and passwords can only be handled in a whole line. A line that a program goes back up to change is written again.
+- **What answers a password prompt is hidden by its place,** not by comparing it with the password. Otherwise a password that is also a common word, such as the user name, would be blanked out everywhere in the log. A line that pauses after a prompt such as `Password:` is hidden from there on. This covers passwords typed or sent in the terminal. The ones sent while SSH connects never reach it.
+- **In `ACT-USER`, everything from the fourth colon on is hidden,** so a forgotten colon or quote doesn't reveal the password.
+- **The log reads the output a second time,** on its own thread. That keeps the session's thread free, and speed checks cover output with a log running.

@@ -10,9 +10,9 @@ use engine::{
     Status,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
+    div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -44,8 +44,6 @@ pub struct SessionView {
     /// Each connection gets a log.
     logs: bool,
     log_status: Option<Arc<LogStatus>>,
-    /// The device let us in, so a later end is not a failed login.
-    opened: bool,
     /// Its tab is the one on screen.
     active: bool,
     /// How much output there was when it was last on screen.
@@ -56,6 +54,7 @@ pub struct SessionView {
     /// What a program in the terminal calls itself.
     title: Option<Arc<str>>,
     forgetting: Forgetting,
+    show_log: bool,
     _follow: Task<()>,
 }
 
@@ -122,13 +121,13 @@ impl SessionView {
             session,
             terminal,
             form: None,
-            opened: false,
             active: true,
             seen: 0,
             focused: None,
             tab_status: TabStatus::Connecting,
             title: None,
             forgetting: Forgetting::NotAsked,
+            show_log: false,
         }
     }
 
@@ -288,7 +287,6 @@ impl SessionView {
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (status, log) = (self.session.status(), self.session.connection_log());
         if !Arc::ptr_eq(&status, &self.status) || !Arc::ptr_eq(&log, &self.log) {
-            self.opened |= *status == Status::Open;
             (self.status, self.log) = (status, log);
             cx.notify();
         }
@@ -349,11 +347,11 @@ impl SessionView {
     }
 
     fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = false;
         self.forgetting = Forgetting::NotAsked;
         if self.logs {
             start_log(&self.session, &self.connection, cx);
         }
+        self.show_log = false;
         self.connection.open_again(&self.session);
         self.focus_terminal(window, cx);
         cx.notify();
@@ -407,26 +405,48 @@ impl SessionView {
         };
         let again = self.connect_again_button(cx);
         let failed = matches!(reason, CloseReason::Failed(_));
+        let danger = cx.theme().danger;
+        let words = div().flex_1().min_w_0().flex().flex_col().gap_1();
+        let words = match message.split_once('\n') {
+            // A device can say a lot. The log has all of it.
+            Some((heading, advice)) => words
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(danger)
+                        .child(heading.to_owned()),
+                )
+                .child(div().line_clamp(2).child(advice.to_owned())),
+            None => words
+                .when(failed, |words| words.text_color(danger))
+                .child(message),
+        };
+        // A local shell has no log.
+        let log_button = (failed && !self.log.is_empty()).then(|| {
+            let label = if self.show_log {
+                "Hide log"
+            } else {
+                "Show log"
+            };
+            small_button("log", label).on_click(cx.listener(|this, _, _, cx| {
+                this.show_log = !this.show_log;
+                cx.notify();
+            }))
+        });
+        let buttons = div().flex().flex_none().gap_2().children(log_button);
         let row = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .min_w_0()
-                    .when(failed, |text| text.text_color(cx.theme().danger))
-                    .child(message),
-            )
-            .child(again);
-        let strip = strip(cx).child(row);
-        Some(if failed && !self.opened {
-            strip
-                .children(connection_log::view(&self.log, cx))
-                .into_any_element()
-        } else {
-            strip.into_any_element()
-        })
+            .gap_3()
+            .child(words)
+            .child(buttons.child(again));
+        let log = (failed && self.show_log).then(|| connection_log::view(&self.log, cx));
+        Some(
+            strip(cx)
+                .child(row)
+                .children(log.flatten())
+                .into_any_element(),
+        )
     }
 
     /// Nothing for a local shell, which is there at once.
@@ -502,9 +522,8 @@ impl SessionView {
         let panel = panel(format!("The key of {device} has changed"), cx)
             .text_color(cx.theme().foreground)
             .child(
-                "The connection was stopped before the login. The key changes when a device \
-                 is replaced or reset. It also looks like this when someone intercepts the \
-                 connection.",
+                "This is normal after a device is replaced or reset. Otherwise, someone may be \
+                 intercepting the connection.",
             )
             .children(saved)
             .child(key_line("Shown now", &change.new, cx))
@@ -520,8 +539,8 @@ impl SessionView {
             };
             return panel
                 .child(
-                    "This app doesn't change that file. If the new key is right, remove the old \
-                     one with this command, then reconnect:",
+                    "If the new key is right, remove the old one with this command, then \
+                     reconnect:",
                 )
                 .child(
                     div()

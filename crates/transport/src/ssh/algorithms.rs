@@ -113,17 +113,6 @@ pub enum AlgorithmKind {
     Mac,
 }
 
-impl fmt::Display for AlgorithmKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::KeyExchange => "Key exchange",
-            Self::HostKey => "Host key",
-            Self::Cipher => "Cipher",
-            Self::Mac => "MAC",
-        })
-    }
-}
-
 impl AlgorithmKind {
     pub(super) fn plural(self) -> &'static str {
         match self {

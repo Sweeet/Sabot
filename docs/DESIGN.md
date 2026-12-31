@@ -49,6 +49,14 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
 - **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
 
+## Connection messages
+
+Built in task 1.12. They are in a strip along the bottom of the terminal.
+
+- **A failure** has a red heading that says what went wrong, and one line below it that says what to do. Both together fit in a line or two.
+- **Details stay in the log,** behind a "Show log" button beside Reconnect. That includes lists of algorithms and errors from the system.
+- **A question** has a heading, one short line and its buttons.
+
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
