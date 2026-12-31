@@ -15,7 +15,7 @@ This repository is public. Everything in it, and in its commits, pull requests a
 
 ## Working on a task
 
-One task per session. Finish with its "Done when" check, then set its Status in `docs/BUILD_PLAN.md`: `To do`, `In progress`, `Needs Joe` (built, waiting for Joe's check), `Done` or `Dropped`. Only Joe's check makes a task `Done`.
+One task per session. Finish with its "Done when" check, then set its Status in `docs/BUILD_PLAN.md`: `To do`, `In progress`, `Built` (it works and the automated checks pass), `Done` (also tried by hand) or `Dropped`. Nothing waits for the hands-on check: put what is left to try in `docs/BETA_TESTS.md` and go on.
 
 If part of the work can only be proven on real gear, a real desktop or over a long time, add a test for it to `docs/BETA_TESTS.md`. If you change how something works, update its tests there.
 
