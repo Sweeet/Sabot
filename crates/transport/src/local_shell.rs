@@ -245,6 +245,10 @@ fn write_input(
         let bytes = match next {
             Some(Input::Bytes(bytes)) => bytes,
             Some(Input::Break | Input::KeepAlive) => continue,
+            Some(Input::Report(sent)) => {
+                sent.report();
+                continue;
+            }
             None => return,
         };
         if writer.write_all(&bytes).is_err() || writer.flush().is_err() {

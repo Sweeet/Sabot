@@ -4,22 +4,27 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use engine::{
-    Cursor, CursorShape, Rgb, Run, Screen, Scroll, Session, Size as GridSize, Status, Style,
-    Underline,
+    Cursor, CursorShape, MouseEvents, Place, Rgb, Run, Screen, Scroll, SelectionKind, Session,
+    Size as GridSize, Status, Style, Underline,
 };
 use gpui::{
-    App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Font,
-    FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyDownEvent, LineLayout, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NoAction, ParentElement as _, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    SharedString, Styled as _, TextRun, UTF16Selection, UnderlineStyle, Window, black, canvas, div,
-    fill, font, outline, point, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Font, FontFeatures, FontStyle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, LineLayout, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, ParentElement as _,
+    PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, Task,
+    TextRun, UTF16Selection, UnderlineStyle, Window, black, canvas, div, fill, font, outline,
+    point, px, rgb, size,
 };
+
+use gpui_kit::component::ActiveTheme as _;
 
 use crate::boxes::{self, Shape};
 use crate::keys::{self, MouseAction};
+use crate::paste::{self, Clipboard};
 use crate::scrollbar::Scrollbar;
 
 /// For key bindings.
@@ -38,6 +43,8 @@ const PADDING: Pixels = px(4.);
 const SCROLLBAR_WIDTH: Pixels = px(12.);
 /// Lines that the systems report for one notch of the wheel, unless the user changed it.
 const LINES_PER_NOTCH: usize = 3;
+/// How often a selection that is dragged past the edge scrolls.
+const SELECTION_SCROLL: Duration = Duration::from_millis(50);
 
 /// Every key in the terminal is for the device, so the shortcuts that GPUI Kit sets up for the
 /// whole window are turned off there.
@@ -54,6 +61,11 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(kit_shortcuts.map(|keys| KeyBinding::new(keys, NoAction, Some(CONTEXT))));
 }
 
+/// The user wants to paste this.
+pub struct PasteRequested(pub String);
+
+impl EventEmitter<PasteRequested> for TerminalView {}
+
 pub struct TerminalView {
     session: Session,
     focus: FocusHandle,
@@ -68,6 +80,16 @@ pub struct TerminalView {
     wheel: f32,
     /// While the scroll bar's handle is dragged: how far below its top it was grabbed.
     dragging_handle: Option<Pixels>,
+    /// While text is being selected with the mouse.
+    selecting: Option<Selecting>,
+    copy_on_select: bool,
+}
+
+struct Selecting {
+    mouse: Point<Pixels>,
+    layout: Layout,
+    /// Runs while the mouse is above or below the terminal.
+    scroll: Option<Task<()>>,
 }
 
 /// Where the cells are. Cells are a whole number of device pixels, so they line up exactly.
@@ -131,6 +153,34 @@ impl Layout {
             nearest(offset.x / self.cell.width, self.grid.columns),
             nearest(offset.y / self.cell.height, self.grid.rows),
         )
+    }
+}
+
+impl Layout {
+    /// The place nearest to a position, for selecting.
+    fn place_at(&self, position: Point<Pixels>, screen: &Screen) -> Place {
+        let (column, row) = self.cell_at(position);
+        let across = position.x - self.position(column, row).x;
+        Place {
+            line: screen.line_at(row),
+            column,
+            right_half: across >= self.cell.width / 2.,
+        }
+    }
+
+    /// How many lines to scroll for a mouse outside the rows: more the further away it is, and
+    /// positive above them.
+    fn lines_outside(&self, position: Point<Pixels>) -> i32 {
+        let top = self.origin.y;
+        let bottom = top + self.cell.height * f32::from(self.grid.rows);
+        let lines = if position.y < top {
+            ((top - position.y) / self.cell.height).ceil()
+        } else if position.y > bottom {
+            -((position.y - bottom) / self.cell.height).ceil()
+        } else {
+            0.
+        };
+        lines.clamp(-10., 10.) as i32
     }
 }
 
@@ -208,6 +258,8 @@ impl TerminalView {
             mouse: None,
             wheel: 0.,
             dragging_handle: None,
+            selecting: None,
+            copy_on_select: paste::PasteSettings::default().copy_on_select,
         }
     }
 
@@ -235,10 +287,25 @@ impl TerminalView {
         if *self.session.status() == Status::Connecting {
             return;
         }
-        if self.session.screen().scroll_offset > 0 {
+        self.show_newest();
+        self.send(bytes);
+    }
+
+    /// Goes back to the newest line, with nothing selected, because something is being typed.
+    pub fn show_newest(&self) {
+        let screen = self.session.screen();
+        if screen.scroll_offset > 0 {
             self.session.scroll(Scroll::Bottom);
         }
-        self.send(bytes);
+        if !screen.selection.is_empty() {
+            self.session.clear_selection();
+        }
+    }
+
+    fn request_paste(&self, from: Clipboard, cx: &mut Context<Self>) {
+        if let Some(text) = from.read(cx) {
+            cx.emit(PasteRequested(text));
+        }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -250,6 +317,15 @@ impl TerminalView {
         if let Some(scroll) = keys::scroll_key(event, screen.size.rows, &screen.modes) {
             self.session.scroll(scroll);
             cx.stop_propagation();
+        } else if keys::is_copy(&event.keystroke) {
+            paste::copy(&self.session, &[Clipboard::Usual], cx);
+            cx.stop_propagation();
+        } else if keys::is_paste(&event.keystroke) {
+            // Holding the key down must not paste again and again.
+            if !event.is_held {
+                self.request_paste(Clipboard::Usual, cx);
+            }
+            cx.stop_propagation();
         } else if keys::is_break(&event.keystroke) {
             // Holding the key down must not hold up what is typed next.
             if !event.is_held {
@@ -260,6 +336,23 @@ impl TerminalView {
             self.send_typed(bytes);
             // Otherwise the system would also turn the key into text.
             cx.stop_propagation();
+        }
+    }
+
+    fn mouse_event(
+        &mut self,
+        action: MouseAction,
+        event: MousePosition,
+        layout: &Layout,
+        cx: &mut Context<Self>,
+    ) {
+        // A drag stays with whatever it started on.
+        let on_scrollbar =
+            self.selecting.is_none() && self.mouse_on_scrollbar(action, event.position, layout, cx);
+        let dragging_in_program = matches!(self.mouse, Some((_, Some(_))));
+        if !on_scrollbar && (dragging_in_program || !self.mouse_on_text(action, event, layout, cx))
+        {
+            self.mouse(action, layout.cell_at(event.position), event.held);
         }
     }
 
@@ -308,6 +401,100 @@ impl TerminalView {
                 dragged
             }
             _ => false,
+        }
+    }
+
+    /// Selects or pastes, or returns `false` if a mouse event is meant for the device.
+    fn mouse_on_text(
+        &mut self,
+        action: MouseAction,
+        event: MousePosition,
+        layout: &Layout,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let screen = self.session.screen();
+        if self.selecting.is_some() {
+            match action {
+                MouseAction::Move(Some(MouseButton::Left)) => {
+                    self.drag_selection(event.position, layout, cx);
+                }
+                // The button can also be let go where the window doesn't see it.
+                MouseAction::Release(MouseButton::Left) | MouseAction::Move(None) => {
+                    self.selecting = None;
+                    paste::copy(&self.session, self.clipboards_for_selection(), cx);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        // A program that uses the mouse gets it, unless Shift is held.
+        if screen.modes.mouse != MouseEvents::None && !event.held.shift {
+            return false;
+        }
+        match action {
+            MouseAction::Press(MouseButton::Left) => {
+                let place = layout.place_at(event.position, &screen);
+                let extends = event.held.shift
+                    && event.clicks == 1
+                    && screen.modes.mouse == MouseEvents::None
+                    && !screen.selection.is_empty();
+                if extends {
+                    self.session.extend_selection(place);
+                } else {
+                    let kind = match event.clicks {
+                        _ if event.held.alt => SelectionKind::Block,
+                        0 | 1 => SelectionKind::Characters,
+                        2 => SelectionKind::Words,
+                        _ => SelectionKind::Lines,
+                    };
+                    self.session.select(kind, place);
+                }
+                self.selecting = Some(Selecting {
+                    mouse: event.position,
+                    layout: *layout,
+                    scroll: None,
+                });
+            }
+            MouseAction::Press(MouseButton::Right) => self.request_paste(Clipboard::Usual, cx),
+            MouseAction::Press(MouseButton::Middle) => self.request_paste(Clipboard::Selection, cx),
+            _ => {}
+        }
+        true
+    }
+
+    fn clipboards_for_selection(&self) -> &'static [Clipboard] {
+        match self.copy_on_select {
+            true => &[Clipboard::Usual, Clipboard::Selection],
+            false => &[Clipboard::Selection],
+        }
+    }
+
+    fn drag_selection(&mut self, mouse: Point<Pixels>, layout: &Layout, cx: &mut Context<Self>) {
+        let place = layout.place_at(mouse, &self.session.screen());
+        self.session.extend_selection(place);
+        let Some(selecting) = &mut self.selecting else {
+            return;
+        };
+        selecting.mouse = mouse;
+        selecting.layout = *layout;
+        if layout.lines_outside(mouse) == 0 {
+            selecting.scroll = None;
+        } else if selecting.scroll.is_none() {
+            selecting.scroll = Some(cx.spawn(async move |this, cx| {
+                while this.update(cx, |this, _| this.scroll_selection()).is_ok() {
+                    cx.background_executor().timer(SELECTION_SCROLL).await;
+                }
+            }));
+        }
+    }
+
+    fn scroll_selection(&self) {
+        if let Some(Selecting { mouse, layout, .. }) = &self.selecting {
+            self.session
+                .scroll(Scroll::Lines(layout.lines_outside(*mouse)));
+            // The screen is from before the scrolling, so this lags one step behind.
+            let place = layout.place_at(*mouse, &self.session.screen());
+            self.session.extend_selection(place);
         }
     }
 
@@ -380,6 +567,7 @@ impl Render for TerminalView {
             composing: self.composing.clone(),
             active: window.is_window_active() && self.focus.is_focused(window),
             dragging: self.dragging_handle.is_some(),
+            selected: cx.theme().selection,
             screen,
         };
         let focus = self.focus.clone();
@@ -414,6 +602,13 @@ impl Render for TerminalView {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MousePosition {
+    position: Point<Pixels>,
+    held: Modifiers,
+    clicks: usize,
+}
+
 fn listen_to_mouse(
     view: Entity<TerminalView>,
     bounds: Bounds<Pixels>,
@@ -424,13 +619,13 @@ fn listen_to_mouse(
         let view = view.clone();
         move |event: &MouseDownEvent, phase, _, cx: &mut App| {
             if phase.bubble() && bounds.contains(&event.position) {
-                let cell = layout.cell_at(event.position);
                 let action = MouseAction::Press(event.button);
-                view.update(cx, |this, cx| {
-                    if !this.mouse_on_scrollbar(action, event.position, &layout, cx) {
-                        this.mouse(action, cell, event.modifiers);
-                    }
-                });
+                let event = MousePosition {
+                    position: event.position,
+                    held: event.modifiers,
+                    clicks: event.click_count,
+                };
+                view.update(cx, |this, cx| this.mouse_event(action, event, &layout, cx));
             }
         }
     });
@@ -439,13 +634,13 @@ fn listen_to_mouse(
         move |event: &MouseUpEvent, phase, _, cx: &mut App| {
             // Also outside the terminal, where a drag can end.
             if phase.bubble() {
-                let cell = layout.cell_at(event.position);
                 let action = MouseAction::Release(event.button);
-                view.update(cx, |this, cx| {
-                    if !this.mouse_on_scrollbar(action, event.position, &layout, cx) {
-                        this.mouse(action, cell, event.modifiers);
-                    }
-                });
+                let event = MousePosition {
+                    position: event.position,
+                    held: event.modifiers,
+                    clicks: 0,
+                };
+                view.update(cx, |this, cx| this.mouse_event(action, event, &layout, cx));
             }
         }
     });
@@ -455,13 +650,13 @@ fn listen_to_mouse(
             if phase.bubble()
                 && (bounds.contains(&event.position) || event.pressed_button.is_some())
             {
-                let cell = layout.cell_at(event.position);
                 let action = MouseAction::Move(event.pressed_button);
-                view.update(cx, |this, cx| {
-                    if !this.mouse_on_scrollbar(action, event.position, &layout, cx) {
-                        this.mouse(action, cell, event.modifiers);
-                    }
-                });
+                let event = MousePosition {
+                    position: event.position,
+                    held: event.modifiers,
+                    clicks: 0,
+                };
+                view.update(cx, |this, cx| this.mouse_event(action, event, &layout, cx));
             }
         }
     });
@@ -481,6 +676,8 @@ struct Painting {
     active: bool,
     /// The scroll bar's handle is held.
     dragging: bool,
+    /// Drawn over the background of selected text.
+    selected: Hsla,
 }
 
 impl Painting {
@@ -491,6 +688,15 @@ impl Painting {
                 if let Some(background) = run.style.background {
                     let cells = layout.cells(run.column, row, run.columns);
                     window.paint_quad(fill(cells, color(background)));
+                }
+            }
+        });
+        window.paint_layer(|window| {
+            for (row, columns) in self.screen.selection.iter().enumerate() {
+                if !columns.is_empty() {
+                    let count = columns.end - columns.start;
+                    let cells = layout.cells(columns.start, row as u16, count);
+                    window.paint_quad(fill(cells, self.selected));
                 }
             }
         });
@@ -772,6 +978,13 @@ fn paint_lines(run: &Run, cells: Bounds<Pixels>, layout: &Layout, window: &mut W
 
 /// Text arrives here after the keyboard layout and any input method.
 impl EntityInputHandler for TerminalView {
+    /// Pasting by way of the system, for example from its own menu.
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            cx.emit(PasteRequested(text));
+        }
+    }
+
     fn replace_text_in_range(
         &mut self,
         _: Option<Range<usize>>,

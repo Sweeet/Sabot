@@ -36,6 +36,25 @@ pub enum Scroll {
     Bottom,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionKind {
+    Characters,
+    Words,
+    Lines,
+    /// The same columns of several lines.
+    Block,
+}
+
+/// Where the mouse is, for selecting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Counted from the oldest line in the history, so it stays right while output arrives.
+    pub line: usize,
+    pub column: u16,
+    /// Past the middle of the cell. A selection includes a cell once more than half is covered.
+    pub right_half: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CursorShape {
     #[default]
@@ -71,6 +90,15 @@ pub struct Screen {
     pub modes: Modes,
     /// The window title that the device asked for.
     pub title: Option<Arc<str>>,
+    /// The selected columns of each visible row. No rows at all if nothing is selected.
+    pub selection: Vec<Range<u16>>,
+}
+
+impl Screen {
+    /// For [`Place::line`].
+    pub fn line_at(&self, row: u16) -> usize {
+        self.history_lines - self.scroll_offset.min(self.history_lines) + usize::from(row)
+    }
 }
 
 /// Neighboring cells that look the same.
@@ -156,6 +184,8 @@ pub struct Modes {
     /// On the alternate screen, the wheel sends arrow keys.
     pub alternate_scroll: bool,
     pub focus_events: bool,
+    /// Pasted text has to be marked as such.
+    pub bracketed_paste: bool,
     pub mouse: MouseEvents,
     pub mouse_encoding: MouseEncoding,
 }
@@ -189,6 +219,15 @@ pub trait Terminal {
     fn resize(&mut self, size: Size);
     fn scroll(&mut self, scroll: Scroll);
     fn screen(&self) -> Screen;
+
+    fn select(&mut self, _kind: SelectionKind, _at: Place) {}
+    fn extend_selection(&mut self, _to: Place) {}
+    fn clear_selection(&mut self) {}
+
+    /// Without spaces at the ends of lines, and with wrapped lines in one piece.
+    fn selected_text(&self) -> Option<String> {
+        None
+    }
 
     /// Gets ready for another device: undoes what the last one switched on, such as the alternate
     /// screen and mouse reports, and starts a new line. The text and the history stay.

@@ -34,6 +34,24 @@ pub fn is_break(keystroke: &Keystroke) -> bool {
     }
 }
 
+/// Ctrl+Shift+C, because Ctrl+C is for the device. On macOS, Cmd+C.
+pub fn is_copy(keystroke: &Keystroke) -> bool {
+    is_clipboard_key(keystroke, "c")
+}
+
+/// Ctrl+Shift+V, or Cmd+V on macOS.
+pub fn is_paste(keystroke: &Keystroke) -> bool {
+    is_clipboard_key(keystroke, "v")
+}
+
+fn is_clipboard_key(keystroke: &Keystroke, key: &str) -> bool {
+    let modifiers = match cfg!(target_os = "macos") {
+        true => Modifiers::command(),
+        false => Modifiers::control_shift(),
+    };
+    keystroke.key == key && keystroke.modifiers == modifiers
+}
+
 /// The bytes for a key, or `None` when the key is ordinary text, which arrives separately once
 /// the system has applied the keyboard layout and any input method.
 pub fn encode_key(event: &KeyDownEvent, modes: &Modes) -> Option<Vec<u8>> {
@@ -297,6 +315,23 @@ mod tests {
     }
 
     #[test]
+    fn copy_and_paste_leave_ctrl_c_and_ctrl_v_alone() {
+        let key = |source| Keystroke::parse(source).unwrap();
+        let (copy, paste) = match cfg!(target_os = "macos") {
+            true => ("cmd-c", "cmd-v"),
+            false => ("ctrl-shift-c", "ctrl-shift-v"),
+        };
+        assert!(is_copy(&key(copy)) && !is_paste(&key(copy)));
+        assert!(is_paste(&key(paste)) && !is_copy(&key(paste)));
+        for source in ["c", "v", "ctrl-c", "ctrl-v", "shift-v"] {
+            assert!(
+                !is_copy(&key(source)) && !is_paste(&key(source)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn keys_send_what_xterm_sends() {
         for (source, expected) in [
             ("enter", "\r"),
@@ -316,7 +351,8 @@ mod tests {
             ("f10", "\x1b[21~"),
             ("shift-f3", "\x1b[1;2R"),
             ("ctrl-a", "\x01"),
-            ("ctrl-shift-c", "\x03"),
+            ("ctrl-c", "\x03"),
+            ("ctrl-v", "\x16"),
             ("ctrl-z", "\x1a"),
             ("ctrl-space", "\0"),
             ("ctrl-[", "\x1b"),

@@ -99,3 +99,13 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The tab strip is our own small one,** not GPUI Kit's dock yet. Splits (2.9) and the movable layout (3.8) bring in the dock, and each session is already a view that can move into it.
 - **The sidebar, status bar and menus wait** for the tasks that give them something to hold.
 - **Icons are Lucide,** from GPUI Kit's asset package. The installers (3.10) have to ship its ISC and MIT notices.
+
+**25. How copy and paste work (2026-12-31).** Choices made while building task 1.7, beyond the M1 spec:
+
+- **One line with a line break at its end gets a preview too,** because it would press Enter by itself.
+- **Triple click copies a line without its line break,** so pasting it waits for Enter.
+- **Hidden control characters are left out of every paste.** Text copied from a web page can contain Ctrl+C or escape sequences that nobody sees.
+- **The transport reports when a line has really left.** A serial port accepts text long before it is on the wire, so counting from there would shrink the delay to nothing. It also means Cancel stops soon, even on a slow connection.
+- **Typing isn't blocked during a paste,** so Ctrl+C still reaches the device. Anything typed lands between the pasted lines.
+- **A second paste waits for the first,** and Cancel stops both.
+- **On Linux, middle click pastes the last selection,** as other programs there do. Elsewhere it pastes the clipboard.

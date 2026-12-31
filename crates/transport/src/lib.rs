@@ -11,7 +11,9 @@ mod serial;
 mod ssh;
 mod telnet;
 
-use tokio::sync::{mpsc, oneshot, watch};
+use std::sync::Arc;
+
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use address::{InvalidAddress, InvalidTelnetAddress, SshAddress, TelnetAddress};
 pub use installed_shells::{InstalledShell, ShellNamed, installed_shells};
@@ -74,7 +76,32 @@ pub enum Input {
     /// The protocol's own message that does nothing, so that firewalls see the connection in use.
     /// Transports that have none ignore it.
     KeepAlive,
+    /// Report when everything before this has left.
+    Report(Sent),
 }
+
+/// Tells the session that its input has left, so that a paste can keep pace with the device.
+#[derive(Clone, Debug, Default)]
+pub struct Sent(Arc<Notify>);
+
+impl Sent {
+    pub fn report(&self) {
+        self.0.notify_one();
+    }
+
+    /// Returns once it has been reported, also when that came first.
+    pub async fn reported(&self) {
+        self.0.notified().await;
+    }
+}
+
+impl PartialEq for Sent {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Sent {}
 
 /// The transport's ends of a session's queues.
 pub struct Link {

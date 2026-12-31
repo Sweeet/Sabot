@@ -4,11 +4,13 @@
 use std::io;
 use std::sync::Arc;
 
-use engine::{CloseReason, HostKeyChange, IdleText, Session, Size, Status};
+use engine::{
+    CloseReason, HostKeyChange, IdleText, PasteDelays, PasteProgress, Session, Size, Status,
+};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, relative,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -18,8 +20,9 @@ use gpui_kit::component::{
 use crate::connection::Connection;
 use crate::connection_log;
 use crate::panel::{key_line, panel, small_button, strip};
+use crate::paste::{self, PasteForm, PasteFormEvent, PasteSettings};
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
-use crate::terminal_view::{FONT, TerminalView};
+use crate::terminal_view::{FONT, PasteRequested, TerminalView};
 
 pub struct SessionView {
     connection: Connection,
@@ -28,6 +31,10 @@ pub struct SessionView {
     status: Arc<Status>,
     log: Arc<Vec<Arc<str>>>,
     form: Option<Entity<QuestionForm>>,
+    paste_form: Option<Entity<PasteForm>>,
+    /// The ones last used in this tab.
+    paste_delays: PasteDelays,
+    pasting: Option<Arc<PasteProgress>>,
     /// The device let us in, so a later end is not a failed login.
     opened: bool,
     /// Its tab is the one on screen.
@@ -84,10 +91,18 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let terminal = cx.new(|cx| TerminalView::new(session.clone(), size, window, cx));
+        cx.subscribe_in(&terminal, window, |this, _, event, window, cx| {
+            let PasteRequested(text) = event;
+            this.paste(text, window, cx);
+        })
+        .detach();
         Self {
             status: session.status(),
             log: session.connection_log(),
             _follow: Self::follow(&session, window, cx),
+            paste_delays: PasteSettings::default().delays(connection.is_serial()),
+            paste_form: None,
+            pasting: None,
             connection,
             session,
             terminal,
@@ -108,6 +123,11 @@ impl SessionView {
 
     pub fn tab_status(&self) -> TabStatus {
         self.tab_status
+    }
+
+    #[cfg(test)]
+    pub fn screen(&self) -> Arc<engine::Screen> {
+        self.session.screen()
     }
 
     #[cfg(test)]
@@ -152,6 +172,40 @@ impl SessionView {
         (self.terminal).update(cx, |terminal, cx| terminal.focus(window, cx));
     }
 
+    /// Sends one line at once, and shows several first.
+    fn paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Like keys, nothing goes to a device that isn't ready.
+        if *self.session.status() != Status::Open {
+            return;
+        }
+        // One line with a line break counts too, because it would press Enter.
+        if !PasteSettings::default().preview_lines || !text.contains(['\r', '\n']) {
+            self.send_paste(text, cx);
+            return;
+        }
+        let delays = self.paste_delays;
+        let form = cx.new(|cx| PasteForm::new(text, delays, window, cx));
+        // It lives as long as the form.
+        cx.subscribe_in(&form, window, |this, _, event, window, cx| {
+            if let PasteFormEvent::Paste { text, delays } = event {
+                this.paste_delays = *delays;
+                this.send_paste(text, cx);
+            }
+            this.paste_form = None;
+            this.focus_terminal(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.paste_form = Some(form);
+        cx.notify();
+    }
+
+    fn send_paste(&self, text: &str, cx: &App) {
+        self.terminal.read(cx).show_newest();
+        // This fails only when the session has closed, and then the window says so.
+        let _ = self.session.paste(text, self.paste_delays);
+    }
+
     fn current_tab_status(&self) -> TabStatus {
         match *self.status {
             Status::Closed(_) => TabStatus::Closed,
@@ -180,6 +234,21 @@ impl SessionView {
         if !Arc::ptr_eq(&status, &self.status) || !Arc::ptr_eq(&log, &self.log) {
             self.opened |= *status == Status::Open;
             (self.status, self.log) = (status, log);
+            cx.notify();
+        }
+        let pasting = self.session.paste_progress();
+        if pasting != self.pasting {
+            self.pasting = pasting;
+            cx.notify();
+        }
+        // Its text has nowhere to go.
+        let closed = matches!(*self.status, Status::Closed(_));
+        if closed && self.paste_form.take().is_some() {
+            if self.active {
+                self.focus_terminal(window, cx);
+            } else {
+                self.focused = None;
+            }
             cx.notify();
         }
         if self.active {
@@ -254,6 +323,9 @@ impl SessionView {
 
     fn strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(form) = &self.form {
+            return Some(form.clone().into_any_element());
+        }
+        if let Some(form) = &self.paste_form {
             return Some(form.clone().into_any_element());
         }
         let reason = match &*self.status {
@@ -395,6 +467,17 @@ impl Render for SessionView {
             .strip(cx)
             .map(|strip| div().w_full().occlude().child(strip));
         let closed = matches!(*self.status, Status::Closed(_));
+        // At the top, because the newest lines are at the bottom.
+        let pasting = (self.pasting.as_ref())
+            .and_then(|pasting| paste::progress(pasting, &self.session, cx))
+            .map(|pasting| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right(px(12.))
+                    .occlude()
+                    .child(pasting)
+            });
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
         div()
@@ -403,6 +486,7 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .children(pasting)
             .children(strip.map(|strip| {
                 if closed {
                     strip.flex_none().max_h(relative(0.6))
