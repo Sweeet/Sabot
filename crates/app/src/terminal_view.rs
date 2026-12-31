@@ -1181,6 +1181,8 @@ mod tests {
                     })
                     .map(|binding| format!("{:?}", binding.keystrokes()))
                     .collect();
+                // The kit can use the same keys as ours in another place.
+                taken.sort();
                 taken.dedup();
                 taken
             };
