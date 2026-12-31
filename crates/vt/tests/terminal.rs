@@ -248,7 +248,7 @@ fn answers_color_questions_in_order() {
     let mut terminal = terminal("");
     assert_eq!(
         feed(&mut *terminal, "\x1b]11;?\x07\x1b[6n"),
-        "\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b[1;1R"
+        "\x1b]11;rgb:1717/1818/2222\x07\x1b[1;1R"
     );
     feed(&mut *terminal, "\x1b]11;#102030\x07");
     assert_eq!(terminal.screen().colors.background, Rgb::hex(0x102030));

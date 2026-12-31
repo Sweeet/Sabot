@@ -254,7 +254,15 @@ impl Worker {
         while let Some(command) = next {
             match command {
                 Command::Resize(latest) => size = Some(latest),
-                command => self.handle_command(command),
+                command => {
+                    // A new connection starts at the size asked for before it.
+                    if matches!(command, Command::Connect(_))
+                        && let Some(size) = size.take()
+                    {
+                        self.handle_command(Command::Resize(size));
+                    }
+                    self.handle_command(command);
+                }
             }
             next = self.commands.try_recv().ok();
         }

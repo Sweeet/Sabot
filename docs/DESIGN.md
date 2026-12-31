@@ -32,6 +32,23 @@ Left out on purpose:
 - **No path row above the terminal.** The tab has the name and the status bar has the address.
 - **No connection status in the session list.** Rows show the name and how you connect: SSH, Telnet or Serial. TL1 runs over SSH or Telnet, so it is never a label there. Tabs still show status (task 1.6).
 
+## Tabs
+
+Built in task 1.6. A mark before the name shows what the connection is doing. It is filled while the device can be used, so that color isn't the only difference.
+
+| Mark | Meaning |
+| --- | --- |
+| Hollow yellow | Connecting |
+| Yellow "?" | Needs an answer, such as a password |
+| Green | Connected |
+| Accent | New output since the tab was last on screen |
+| Hollow red | Closed |
+
+- Names of tabs in the background are quiet, except when there is new output or a question.
+- The current tab always shows its close button. Others show it while the mouse is over them. Middle click closes too.
+- Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
+- **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
+
 ## Button bar
 
 ![A button that opens a list, and the menu that switches button sets](images/button-bar.png)
@@ -150,6 +167,5 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 ## Not decided yet
 
 - The light theme, the remaining terminal colors, and which other themes to ship
-- How a tab looks while connecting, after a drop, or with unread output
 - Whether sidebar sections can be reordered or moved
 - Whether sizes should be adjustable, for example a roomier option

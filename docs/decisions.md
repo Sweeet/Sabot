@@ -88,3 +88,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **All old algorithms are allowed together,** after every good one in the list, so a device that has something better still uses it.
 - **We listen in on the start of the connection.** russh doesn't pass on the device's lists, its group size or the length of a key it refuses. A small reader of our own gets a copy of those bytes. It only explains, and russh still makes every decision.
 - **Tested against OpenSSH as well as russh's own server,** so a mistake that both ends of russh share would show. No old device has been tried yet.
+
+**24. How tabs and Quick Connect work (2026-12-31).** Choices made while building task 1.6, beyond the M1 spec:
+
+- **There is no list of recent connections.** The spec had one, but decision 20 came later and rules it out.
+- **Quick Connect is Ctrl+Shift+K, not Ctrl+K as in the mockup.** Devices and shells use Ctrl+K to delete the rest of a line.
+- **Started without a command, the app opens Quick Connect** instead of a local shell.
+- **Reconnect stays in the same session,** so the old output is still above the new. What the last program switched on, such as mouse reports, is reset.
+- **A background tab asks its question only once it is shown,** because the form would take the keyboard from the tab in use.
+- **The tab strip is our own small one,** not GPUI Kit's dock yet. Splits (2.9) and the movable layout (3.8) bring in the dock, and each session is already a view that can move into it.
+- **The sidebar, status bar and menus wait** for the tasks that give them something to hold.
+- **Icons are Lucide,** from GPUI Kit's asset package. The installers (3.10) have to ship its ISC and MIT notices.

@@ -78,6 +78,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 403 | Turn off the network or VPN, wait a few minutes and turn it back on | The tab shows the drop, and its history is kept | 1.6 |
 | 404 | Put the computer to sleep with sessions open, then wake it | No freeze, and dropped sessions are shown as dropped | 1.6 |
 | 405 | Reboot a device with auto reconnect on | The session comes back by itself | 2.6 |
+| 406 | After a drop, choose Reconnect in the tab | You are connected again in the same tab, with the old output still above | 1.6 |
+| 407 | On a device that logs out idle users, connect with "Send text when idle" on and a time shorter than its limit, then leave it alone | You stay logged in | 1.6 |
 
 ## 500: Terminal, copy and paste
 

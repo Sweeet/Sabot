@@ -24,7 +24,7 @@ use crate::panel::small_button;
 use crate::theme::TEXT_SIZE;
 
 pub enum QuickConnectEvent {
-    Connect(Connection, Option<IdleText>),
+    Connect(Box<Connection>, Option<IdleText>),
     Dismiss,
 }
 
@@ -158,7 +158,9 @@ impl QuickConnect {
 
     fn connect(&mut self, cx: &mut Context<Self>) {
         match self.connection(cx) {
-            Ok((connection, idle)) => cx.emit(QuickConnectEvent::Connect(connection, idle)),
+            Ok((connection, idle)) => {
+                cx.emit(QuickConnectEvent::Connect(Box::new(connection), idle))
+            }
             Err(error) => self.fail(error, cx),
         }
     }
@@ -194,7 +196,7 @@ impl QuickConnect {
 
     fn open_shell(&mut self, name: &str, cx: &mut Context<Self>) {
         let shell = Connection::ShellNamed(ShellNamed(name.into()));
-        cx.emit(QuickConnectEvent::Connect(shell, None));
+        cx.emit(QuickConnectEvent::Connect(Box::new(shell), None));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

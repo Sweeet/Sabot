@@ -224,7 +224,7 @@ impl Workspace {
         let events = cx.subscribe_in(&form, window, |this, form, event, window, cx| match event {
             QuickConnectEvent::Dismiss => this.close_quick_connect(window, cx),
             QuickConnectEvent::Connect(connection, idle_text) => {
-                match this.open(connection.clone(), idle_text.clone(), window, cx) {
+                match this.open((**connection).clone(), idle_text.clone(), window, cx) {
                     Ok(()) => this.quick_connect = None,
                     Err(error) => form.update(cx, |form, cx| form.fail(error.to_string(), cx)),
                 }
