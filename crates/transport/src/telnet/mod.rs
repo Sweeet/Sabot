@@ -134,7 +134,8 @@ async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => {
-                    return CloseReason::Failed(format!("The connection was lost: {error}"));
+                    dial::log(&events, format!("The connection broke: {error}")).await;
+                    return dial::connection_lost();
                 }
             },
         }

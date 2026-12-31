@@ -127,3 +127,10 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Zoom is for one tab and isn't saved.** The size for every tab is a setting.
 - **Text on a named color turns black or white if it would be hard to read,** because the theme's bright red would otherwise hide white text. Exact colors, and text made invisible on purpose, stay as the device asked.
 - **There is no theme setting yet,** because there is one theme.
+
+**28. Short connection messages, with the log behind a button (2026-12-31).** Choices made while building task 1.12:
+
+- **The connection log no longer opens by itself** after a failed login. It buried the message, and most failures don't need it.
+- **"Show log" is there after every failed connection,** also one that broke after the login.
+- **A message names at most four algorithms.** The log has the whole list.
+- **A device's own words are cut off after two lines in the message.** The log has all of them.
