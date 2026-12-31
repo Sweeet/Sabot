@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 alacritty_terminal.workspace = true
 regex.workspace = true
+unicode-width.workspace = true

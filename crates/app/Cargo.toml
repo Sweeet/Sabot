@@ -10,6 +10,7 @@ engine.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 gpui_platform.workspace = true
+jiff.workspace = true
 settings.workspace = true
 
 [dev-dependencies]

@@ -5,6 +5,8 @@
 //! are async and run on any executor.
 
 mod echo;
+mod log;
+mod mask;
 mod paste;
 mod worker;
 
@@ -18,6 +20,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use echo::LocalEcho;
+pub use log::{LogFile, LogStatus, logs_finished};
 pub use paste::{PasteDelays, PasteProgress};
 pub use transport::{
     Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
@@ -29,8 +32,8 @@ pub use transport::{
 };
 pub use vt::{
     Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES,
-    InvalidPattern, Modes, MouseEncoding, MouseEvents, Palette, Pattern, Place, Rgb, Run, Screen,
-    Scroll, SelectionKind, Size, Style, Terminal, Underline, create_terminal,
+    InvalidPattern, Modes, MouseEncoding, MouseEvents, Palette, Pattern, Place, PlainText, Rgb,
+    Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline, create_terminal,
 };
 
 use paste::{PIECE, Paste};
@@ -113,7 +116,8 @@ struct View {
     screen: ArcSwap<Screen>,
     status: ArcSwap<Status>,
     question: ArcSwapOption<PendingQuestion>,
-    log: ArcSwap<Vec<Arc<str>>>,
+    connection_log: ArcSwap<Vec<Arc<str>>>,
+    log: ArcSwapOption<LogStatus>,
     paste: ArcSwapOption<PasteProgress>,
     finding: ArcSwapOption<Finding>,
     /// Pastes that the worker hasn't finished, including ones it hasn't heard of yet.
@@ -182,7 +186,8 @@ impl Session {
             }),
             status: ArcSwap::from_pointee(Status::Connecting),
             question: ArcSwapOption::empty(),
-            log: ArcSwap::default(),
+            connection_log: ArcSwap::default(),
+            log: ArcSwapOption::empty(),
             paste: ArcSwapOption::empty(),
             finding: ArcSwapOption::empty(),
             pastes: AtomicUsize::new(0),
@@ -412,6 +417,26 @@ impl Session {
 
     /// The steps of connecting so far, oldest first. It holds addresses, but never passwords.
     pub fn connection_log(&self) -> Arc<Vec<Arc<str>>> {
+        self.view.connection_log.load_full()
+    }
+
+    /// Starts a log of the lines that appear from now on, with passwords hidden. While the session
+    /// is still connecting or has closed, the log starts with the next connection's first output.
+    /// Each connection needs its own: the log ends when the connection does.
+    ///
+    /// `create` runs on the log's own thread. If the disk can't keep up, the device has to wait,
+    /// but typing doesn't. If writing fails, only the log ends.
+    pub fn start_log(&self, create: impl FnOnce() -> io::Result<LogFile> + Send + 'static) {
+        self.command(Command::StartLog(Box::new(create)));
+    }
+
+    /// Ends the log, or forgets why the last one failed.
+    pub fn stop_log(&self) {
+        self.command(Command::StopLog);
+    }
+
+    /// `None` if there is no log. Failures stay until the next log or [`Session::stop_log`].
+    pub fn log(&self) -> Option<Arc<LogStatus>> {
         self.view.log.load_full()
     }
 

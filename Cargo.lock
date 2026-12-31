@@ -349,6 +349,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "gpui_platform",
+ "jiff 1.1.1",
  "settings",
  "tempfile",
 ]
@@ -8776,6 +8777,7 @@ version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
  "regex",
+ "unicode-width",
 ]
 
 [[package]]

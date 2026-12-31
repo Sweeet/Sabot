@@ -1,7 +1,7 @@
 //! The user's settings while the app runs. The file is only ever touched in the background.
 
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
-use settings::{Keys, Paste, Settings, SettingsFile, Terminal};
+use settings::{Keys, Log, Paste, Settings, SettingsFile, Terminal};
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -201,7 +201,7 @@ fn open_in_editor(file: &SettingsFile, cx: &mut App) {
     }
 }
 
-fn show_problem(problem: String, cx: &mut App) {
+pub fn show_problem(problem: String, cx: &mut App) {
     cx.update_global(|preferences: &mut Preferences, _| preferences.problem = Some(problem.into()));
 }
 
@@ -224,6 +224,10 @@ impl Preferences {
 
     pub fn paste(&self) -> &Paste {
         &self.settings.paste
+    }
+
+    pub fn log(&self) -> &Log {
+        &self.settings.log
     }
 
     /// The font to draw the terminal with.

@@ -147,7 +147,16 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A narrower window fills its empty rows first.** Lines that wrap would otherwise vanish into the history with room to spare below.
 - **There is no answerback unless you write one,** because it is typed into the session when any output asks for it.
 
-**30. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
+**30. How session logs work (2026-12-31).** Choices made while building task 1.11, beyond the M1 spec:
+
+- **Off at first.** Right-clicking a tab starts and stops a log, and a setting starts one for every connection. A log started by hand goes on, in a new file, when that tab reconnects.
+- **Logs go to "Sabot logs" in the home folder,** not to the documents folder, which Windows often copies to the cloud. The settings file can name another folder. On macOS and Linux, only the user can read the files.
+- **A line is written once it is finished,** because corrections and passwords can only be handled in a whole line. A line that a program goes back up to change is written again.
+- **What answers a password prompt is hidden by its place,** not by comparing it with the password. Otherwise a password that is also a common word, such as the user name, would be blanked out everywhere in the log. A line that pauses after a prompt such as `Password:` is hidden from there on. This covers passwords typed or sent in the terminal. The ones sent while SSH connects never reach it.
+- **Four TL1 commands are covered:** `ACT-USER`, `ENT-USER-SECU`, `ED-USER-SECU` and `ED-PID`. Everything from their fourth colon on is hidden, so a forgotten colon or quote doesn't reveal the password. This also hides values beside it, such as a new user's rights, because vendors order them differently.
+- **The log reads the output a second time,** on its own thread. That keeps the session's thread free, and speed checks cover output with a log running.
+
+**31. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
 
 - **We search with the `regex` crate instead of alacritty_terminal's own search.** Ours can stop after 2 ms and go on later, gives error messages that people can read, and has no patterns that make it take forever. It only needs the text of a line, so it would work with another terminal engine too.
 - **Enter goes up, to older matches,** because the newest output is at the bottom and that is where people start.

@@ -10,6 +10,7 @@ use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until};
 
 use crate::echo::{LocalEcho, Typed};
+use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
     Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Found, IdleText, Input,
@@ -52,6 +53,8 @@ pub(crate) enum Command {
         bracketed: bool,
     },
     CancelPaste,
+    StartLog(CreateLog),
+    StopLog,
     Select(SelectionKind, Place),
     ExtendSelection(Place),
     ClearSelection,
@@ -84,10 +87,10 @@ impl Publisher {
         self.changed.send_replace(());
     }
 
-    fn log(&self, line: String) {
-        let mut log = Vec::clone(&self.view.log.load());
+    fn connection_log(&self, line: String) {
+        let mut log = Vec::clone(&self.view.connection_log.load());
         log.push(line.into());
-        self.view.log.store(Arc::new(log));
+        self.view.connection_log.store(Arc::new(log));
         self.changed.send_replace(());
     }
 
@@ -101,8 +104,13 @@ impl Publisher {
         self.changed.send_replace(());
     }
 
-    fn clear_log(&self) {
-        self.view.log.store(Arc::default());
+    fn clear_connection_log(&self) {
+        self.view.connection_log.store(Arc::default());
+    }
+
+    fn log(&self, status: Option<LogStatus>) {
+        self.view.log.store(status.map(Arc::new));
+        self.changed.send_replace(());
     }
 
     fn echoes(&self, echoes: bool) {
@@ -149,6 +157,10 @@ pub(crate) struct Worker {
     subscribers: Vec<Subscriber>,
     /// Subscribers that had no room for the latest output. No more is read until they take it.
     undelivered: Vec<(Subscriber, Arc<[u8]>)>,
+    /// Can still be finishing after it was stopped.
+    log: Option<Log>,
+    /// Starts once the device prints something or is ready.
+    waiting_log: Option<CreateLog>,
     publisher: Publisher,
     keep_alive: Option<Duration>,
     idle_text: Option<IdleText>,
@@ -193,6 +205,8 @@ impl Worker {
             announce_search_at: None,
             subscribers,
             undelivered: Vec::new(),
+            log: None,
+            waiting_log: None,
             publisher,
             keep_alive: Some(KEEP_ALIVE),
             idle_text: None,
@@ -231,7 +245,7 @@ impl Worker {
         self.typed = Typed::default();
         self.device_echoes = None;
         self.update_echo();
-        self.publisher.clear_log();
+        self.publisher.clear_connection_log();
         self.publish();
         let (input, link_input) = mpsc::unbounded_channel();
         self.publisher.view.input.store(Arc::new(input));
@@ -266,7 +280,14 @@ impl Worker {
                     self.publisher.question(None);
                 }
                 () = deliver_next(&mut self.undelivered) => {}
-                event = next_event(&mut self.connection), if self.undelivered.is_empty() => {
+                news = next_news(&mut self.log) => {
+                    if let News::Status(status) = news {
+                        self.log_changed(status);
+                    }
+                }
+                event = next_event(&mut self.connection),
+                    if self.undelivered.is_empty()
+                        && self.log.as_ref().is_none_or(Log::has_room) => {
                     // Take commands sent before this event arrived, so that a new subscriber
                     // sees it.
                     if let Ok(command) = self.commands.try_recv() {
@@ -332,6 +353,9 @@ impl Worker {
                 if let Some(connection) = &self.connection {
                     connection.size.send_replace(window_size(size));
                 }
+                if let Some(log) = &self.log {
+                    log.resize(size, self.terminal.cursor_row());
+                }
                 self.mark_changed();
             }
             Command::Scroll(scroll) => {
@@ -362,7 +386,8 @@ impl Worker {
             }
             Command::Echo(bytes) => {
                 if self.connection.is_some() {
-                    self.typed.echo(&bytes, &mut *self.terminal);
+                    let log = self.log.as_ref();
+                    self.typed.echo(&bytes, &mut *self.terminal, log);
                     self.mark_changed();
                 }
             }
@@ -374,6 +399,16 @@ impl Worker {
                 bracketed,
             } => self.paste(&text, delays, bracketed),
             Command::CancelPaste => self.cancel_paste(),
+            Command::StartLog(create) => {
+                self.waiting_log = Some(create);
+                if **self.publisher.view.status.load() == Status::Open {
+                    self.start_waiting_log();
+                }
+            }
+            Command::StopLog => {
+                self.finish_log();
+                self.publisher.log(None);
+            }
             Command::Select(kind, at) => {
                 self.terminal.select(kind, at);
                 self.mark_changed();
@@ -405,7 +440,7 @@ impl Worker {
 
     fn handle_event(&mut self, event: Event) {
         match event {
-            Event::Log(line) => self.publisher.log(line),
+            Event::Log(line) => self.publisher.connection_log(line),
             Event::Question(question, sender) => self.ask(question, sender),
             Event::DeviceEchoes(echoes) => {
                 self.device_echoes = Some(echoes);
@@ -416,9 +451,11 @@ impl Worker {
                     connection.idle_since = Instant::now();
                     connection.kept_alive_at = Some(connection.idle_since);
                 }
+                self.start_waiting_log();
                 self.publisher.status(Status::Open);
             }
             Event::Output(bytes) => {
+                self.start_waiting_log();
                 self.publisher.view.received.fetch_add(1, Ordering::Relaxed);
                 self.terminal.feed(&bytes, &mut self.replies);
                 if self.scroll_on_output {
@@ -428,7 +465,11 @@ impl Worker {
                 self.typed.interrupted();
                 self.mark_changed();
                 self.send_replies();
-                self.deliver(bytes.into());
+                let bytes: Arc<[u8]> = bytes.into();
+                if let Some(log) = &self.log {
+                    log.output(bytes.clone());
+                }
+                self.deliver(bytes);
             }
             Event::Closed(reason) => self.close(reason),
         }
@@ -470,6 +511,35 @@ impl Worker {
         }
     }
 
+    fn start_waiting_log(&mut self) {
+        if let Some(create) = self.waiting_log.take() {
+            // A log that this replaces finishes by itself.
+            self.log = Some(Log::start(create, self.terminal.plain_text()));
+        }
+    }
+
+    fn finish_log(&mut self) {
+        self.waiting_log = None;
+        if let Some(log) = &mut self.log {
+            log.finish();
+        }
+    }
+
+    fn log_changed(&mut self, status: Option<LogStatus>) {
+        match status {
+            Some(LogStatus::Writing(path)) => {
+                if self.log.as_ref().is_some_and(Log::is_running) {
+                    self.publisher.log(Some(LogStatus::Writing(path)));
+                }
+            }
+            Some(failed) => {
+                self.log = None;
+                self.publisher.log(Some(failed));
+            }
+            None => self.log = None,
+        }
+    }
+
     fn paste(&mut self, text: &str, delays: PasteDelays, bracketed: bool) {
         if self.connection.is_none() {
             self.publisher.view.pastes.fetch_sub(1, Ordering::Relaxed);
@@ -490,7 +560,8 @@ impl Worker {
         };
         let view = &self.publisher.view;
         if view.echoes.load(Ordering::Relaxed) {
-            self.typed.echo(&piece.bytes, &mut *self.terminal);
+            let log = self.log.as_ref();
+            self.typed.echo(&piece.bytes, &mut *self.terminal, log);
             self.mark_changed();
         }
         self.publisher.view.note_input();
@@ -618,6 +689,11 @@ impl Worker {
         self.asking = None;
         self.publisher.question(None);
         self.end_pastes();
+        self.finish_log();
+        // A failure stays, so that it is seen.
+        if let Some(LogStatus::Writing(_)) = self.publisher.view.log.load().as_deref() {
+            self.publisher.log(None);
+        }
         // The program can't finish its redraw any more, so show what it sent.
         self.release_held();
         self.publish();

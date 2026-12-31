@@ -14,6 +14,7 @@ use settings::{Backspace, Bell, CursorStyle, Settings, Terminal};
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{choice_button, hint, row, small_input};
+use crate::session_log;
 use crate::theme::TEXT_SIZE;
 use crate::workspace::TITLE_BAR_HEIGHT;
 
@@ -179,6 +180,21 @@ impl SettingsPanel {
             .collect();
         div().flex().gap_1().children(buttons)
     }
+
+    fn logs(&self, every_connection: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choices = [("When I start one", false), ("Every connection", true)];
+        let set = |settings: &mut Settings, every| settings.log.every_connection = every;
+        let choices = self.choices(&choices, every_connection, set, cx);
+        let open = small_button("open-log-folder", "Open folder")
+            .on_click(|_, _, cx| session_log::open_folder(cx));
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(choices)
+            .child(open)
+    }
 }
 
 impl Render for SettingsPanel {
@@ -204,6 +220,8 @@ impl Render for SettingsPanel {
         let set_backspace = |settings: &mut Settings, sends| settings.keys.backspace = sends;
         let sends = cx.global::<Preferences>().keys().backspace;
         let backspace = self.choices(&backspace, sends, set_backspace, cx);
+        let logs = cx.global::<Preferences>().log().every_connection;
+        let logs = self.logs(logs, cx);
         let theme = cx.theme();
         let error = (self.font_error.clone()).map(|error| {
             let error = div().text_color(theme.danger).child(error);
@@ -234,6 +252,7 @@ impl Render for SettingsPanel {
             .child(row("Cursor", cx).child(cursors))
             .child(row("Bell", cx).child(bells))
             .child(row("Backspace", cx).child(backspace))
+            .child(row("Session log", cx).child(logs))
             .child(
                 div()
                     .flex()

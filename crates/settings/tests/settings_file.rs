@@ -24,6 +24,7 @@ fn settings_survive_a_restart_and_are_readable() {
         settings.terminal.font = "Consolas".into();
         settings.terminal.font_size = 15.;
         settings.terminal.cursor = CursorStyle::Bar;
+        settings.log.every_connection = true;
         settings.terminal.colors.red = Some(Color { r: 255, g: 0, b: 1 });
     });
     let read = SettingsFile::at(file.path().into()).read().unwrap();
@@ -35,6 +36,7 @@ fn settings_survive_a_restart_and_are_readable() {
         "font = \"Consolas\"",
         "font_size = 15.0",
         "cursor = \"bar\"",
+        "every_connection = true",
         "red = \"#ff0001\"",
     ] {
         assert!(text.lines().any(|found| found == line), "{line}\n{text}");

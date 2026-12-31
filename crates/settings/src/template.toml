@@ -47,3 +47,8 @@
 # line_delay_ms = 0
 # serial_character_delay_ms = 0
 # serial_line_delay_ms = 50       # Many consoles need a moment after each line
+
+[log]
+# every_connection = false        # Otherwise, right-click a tab to start a log
+# folder = ""                     # Empty means "Sabot logs" in your home folder. On Windows, use
+#                                 # single quotes: 'D:\Logs'
