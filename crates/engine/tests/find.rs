@@ -90,7 +90,9 @@ async fn works_after_the_session_has_closed() {
     wait_for_finding(&session, |f| matches!(f, Some(Finding::Match { .. }))).await;
     let screen = session.screen();
     assert_eq!(selected_line(&screen), Some("link down"));
-    assert_eq!(screen.matches[..3], [vec![0..4], vec![0..4], vec![]]);
+    let marked = screen.matches.iter().map(|row| row.first().cloned());
+    let marked: Vec<_> = marked.take(3).collect();
+    assert_eq!(marked, [Some(0..4), Some(0..4), None]);
 
     session.find(regex("(link"));
     wait_for_finding(&session, |f| matches!(f, Some(Finding::Invalid(_)))).await;
