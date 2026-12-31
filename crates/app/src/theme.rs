@@ -1,10 +1,29 @@
-//! The one dark theme from docs/DESIGN.md. Task 1.10 makes themes a setting.
+//! The fonts and the one dark theme from docs/DESIGN.md.
 
-use engine::BaseColors;
+use std::borrow::Cow;
+
+use engine::{Appearance, CursorShape, Palette, Rgb};
 use gpui::{App, Hsla, Pixels, Rgba, px, rgb};
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+use settings::{Color, CursorStyle, Terminal};
+
+use crate::preferences::Preferences;
 
 pub const TEXT_SIZE: Pixels = px(12.);
+
+/// For keys, commands and logs outside the terminal.
+pub const FONT: &str = Terminal::DEFAULT_FONT;
+const INTERFACE_FONT: &str = "Inter";
+
+/// They ship with the app, so it looks the same everywhere.
+const FONT_FILES: [&[u8]; 6] = [
+    include_bytes!("../../../assets/fonts/Inter-Regular.otf"),
+    include_bytes!("../../../assets/fonts/Inter-SemiBold.otf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+];
 
 const BARS: u32 = 0x2b2f3c;
 const LINES: u32 = 0x3a3f50;
@@ -31,21 +50,59 @@ const fn hex(value: u32) -> Rgba {
 }
 
 /// What the current tab and an empty window are drawn on.
-pub fn terminal_background() -> Hsla {
-    let background = BaseColors::default().background;
-    rgb(u32::from_be_bytes([
-        0,
-        background.r,
-        background.g,
-        background.b,
-    ]))
-    .into()
+pub fn terminal_background(cx: &App) -> Hsla {
+    let Rgb { r, g, b } = appearance(cx.global::<Preferences>().terminal())
+        .palette
+        .background;
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+/// For text on [`terminal_background`]. The app's own color, unless it might not be readable there.
+pub fn text_on_terminal(cx: &App) -> Hsla {
+    let terminal = cx.global::<Preferences>().terminal();
+    if terminal.colors.background.is_none() {
+        return cx.theme().foreground;
+    }
+    let Rgb { r, g, b } = appearance(terminal).palette.foreground;
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+/// The theme's terminal colors, with the user's own on top.
+pub fn appearance(terminal: &Terminal) -> Appearance {
+    let theme = Palette::DARK;
+    let chosen = &terminal.colors;
+    let or =
+        |color: Option<Color>, theme: Rgb| color.map_or(theme, |Color { r, g, b }| Rgb { r, g, b });
+    let mut named = theme.named;
+    for (color, chosen) in named.iter_mut().zip(chosen.named()) {
+        *color = or(chosen, *color);
+    }
+    Appearance {
+        palette: Palette {
+            foreground: or(chosen.text, theme.foreground),
+            background: or(chosen.background, theme.background),
+            cursor: or(chosen.cursor, theme.cursor),
+            named,
+        },
+        cursor: match terminal.cursor {
+            CursorStyle::Block => CursorShape::Block,
+            CursorStyle::Underline => CursorShape::Underline,
+            CursorStyle::Bar => CursorShape::Bar,
+        },
+    }
 }
 
 pub fn init(cx: &mut App) {
+    // Without them, the system's fonts are used.
+    let fonts = FONT_FILES.map(Cow::Borrowed).into();
+    if let Err(error) = cx.text_system().add_fonts(fonts) {
+        eprintln!("could not load the fonts: {error:#}");
+    }
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         let color = |hex| Hsla::from(rgb(hex));
+        theme.font_family = INTERFACE_FONT.into();
+        theme.mono_font_family = FONT.into();
         theme.background = color(BARS);
         theme.foreground = color(TEXT);
         theme.muted_foreground = color(QUIET);
@@ -75,4 +132,57 @@ pub fn init(cx: &mut App) {
         theme.radius = px(3.);
         theme.shadow = false;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use settings::{Settings, SettingsFile, TEMPLATE};
+
+    use super::*;
+
+    /// As WCAG defines it: 1 is no difference and 21 is black on white.
+    fn contrast(a: Rgb, b: Rgb) -> f32 {
+        let brightness = |Rgb { r, g, b }: Rgb| {
+            let [r, g, b] = [r, g, b].map(|part| {
+                let part = f32::from(part) / 255.;
+                if part <= 0.04045 {
+                    part / 12.92
+                } else {
+                    ((part + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
+        (a / b).max(b / a)
+    }
+
+    #[test]
+    fn the_terminal_stands_out_and_its_colors_are_readable() {
+        let palette = Palette::DARK;
+        for bar in [BARS, MENU, BUTTON] {
+            let contrast = contrast(palette.background, Rgb::hex(bar));
+            assert!(contrast > 1.25, "{bar:06x}: {contrast}");
+        }
+        assert!(contrast(palette.background, palette.foreground) > 7.);
+        for (index, color) in palette.named.into_iter().enumerate().skip(1) {
+            // Bright black is for what should be easy to overlook.
+            let enough = if index == 8 { 3. } else { 4.5 };
+            let contrast = contrast(palette.background, color);
+            assert!(contrast > enough, "{index}: {contrast}");
+        }
+    }
+
+    /// Turning a line on in a new settings file changes nothing until its value is changed.
+    #[test]
+    fn the_settings_file_shows_the_colors_of_the_theme() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = SettingsFile::at(folder.path().join("settings.toml"));
+        let (_, colors) = TEMPLATE.split_once("[terminal.colors]").unwrap();
+        let on = format!("[terminal.colors]{}", colors.replace("# ", ""));
+        std::fs::write(file.path(), on).unwrap();
+        let settings = file.read().unwrap();
+        assert_ne!(settings, Settings::default());
+        assert_eq!(appearance(&settings.terminal), Appearance::default());
+    }
 }

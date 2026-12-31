@@ -15,8 +15,8 @@ use alacritty_terminal::term::{Config, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Processor};
 
 use crate::{
-    BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Rgb, Run, Screen, Scroll,
-    Size, Style, Terminal, Underline, palette,
+    Appearance, BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Palette, Rgb,
+    Run, Screen, Scroll, Size, Style, Terminal, Underline,
 };
 
 /// Everything a program can switch on and leave on when its connection drops.
@@ -29,6 +29,8 @@ pub(crate) struct Alacritty {
     parser: Processor,
     events: Events,
     title: Option<Arc<str>>,
+    history_lines: usize,
+    palette: Palette,
 }
 
 /// Collects what the terminal reports while it parses, in order.
@@ -62,16 +64,22 @@ impl Dimensions for Size {
 
 impl Alacritty {
     pub(crate) fn new(size: Size, history_lines: usize) -> Self {
-        let config = Config {
-            scrolling_history: history_lines,
-            ..Config::default()
-        };
+        let config = config(history_lines, CursorShape::default());
         let events = Events::default();
         Self {
             term: Term::new(config, &size, events.clone()),
             parser: Processor::new(),
             events,
             title: None,
+            history_lines,
+            palette: Palette::default(),
+        }
+    }
+
+    fn colors(&self) -> ScreenColors<'_> {
+        ScreenColors {
+            device: self.term.colors(),
+            palette: &self.palette,
         }
     }
 
@@ -80,7 +88,7 @@ impl Alacritty {
             match event {
                 Event::PtyWrite(text) => replies.extend_from_slice(text.as_bytes()),
                 Event::ColorRequest(index, answer) => {
-                    let Rgb { r, g, b } = color_at(self.term.colors(), index);
+                    let Rgb { r, g, b } = self.colors().at(index);
                     replies.extend_from_slice(answer(ansi::Rgb { r, g, b }).as_bytes());
                 }
                 Event::Title(title) => self.title = Some(title.into()),
@@ -146,13 +154,13 @@ impl Terminal for Alacritty {
     fn screen(&self) -> Screen {
         let grid = self.term.grid();
         let offset = grid.display_offset();
-        let colors = self.term.colors();
-        let base = base_colors(colors);
+        let colors = self.colors();
+        let base = colors.base();
         let mut lines = vec![String::with_capacity(grid.columns()); grid.screen_lines()];
         let mut runs = vec![Vec::new(); grid.screen_lines()];
         // Most cells look like the one before them, so the last answer is kept.
         let mut look = Look::of(&Cell::default());
-        let mut style = look.style(colors, &base);
+        let mut style = look.style(&colors, &base);
         for cell in grid.display_iter() {
             let Some(point) = point_to_viewport(offset, cell.point) else {
                 continue;
@@ -165,7 +173,7 @@ impl Terminal for Alacritty {
             let cell_look = Look::of(&cell);
             if cell_look != look {
                 look = cell_look;
-                style = look.style(colors, &base);
+                style = look.style(&colors, &base);
             }
 
             let line = &mut lines[point.line];
@@ -217,6 +225,14 @@ impl Terminal for Alacritty {
             modes: modes(*self.term.mode()),
             title: self.title.clone(),
         }
+    }
+
+    fn set_appearance(&mut self, appearance: Appearance) {
+        self.palette = appearance.palette;
+        let config = config(self.history_lines, appearance.cursor);
+        self.term.set_options(config);
+        // It reports the title again, which hasn't changed.
+        self.events.0.take();
     }
 
     fn start_over(&mut self) {
@@ -319,21 +335,19 @@ impl Look {
         }
     }
 
-    fn style(self, colors: &Colors, base: &BaseColors) -> Style {
+    fn style(self, colors: &ScreenColors, base: &BaseColors) -> Style {
         let has = |flag| self.flags.contains(flag);
         let mut foreground = match self.foreground {
             // Bold also brightens the first eight colors, as in xterm. Older devices and programs
             // use it as the only way to reach the bright ones.
             Color::Named(name) if has(Flags::BOLD) && (name as usize) < 8 => {
-                color_at(colors, name as usize + 8)
+                colors.at(name as usize + 8)
             }
-            Color::Indexed(index @ 0..8) if has(Flags::BOLD) => {
-                color_at(colors, usize::from(index) + 8)
-            }
-            color => resolve(colors, color),
+            Color::Indexed(index @ 0..8) if has(Flags::BOLD) => colors.at(usize::from(index) + 8),
+            color => colors.resolve(color),
         };
         let mut background = (self.background != Color::Named(NamedColor::Background))
-            .then(|| resolve(colors, self.background));
+            .then(|| colors.resolve(self.background));
         if has(Flags::DIM) {
             foreground = mix(foreground, background.unwrap_or(base.background));
         }
@@ -341,6 +355,23 @@ impl Look {
             let text = background.unwrap_or(base.background);
             background = Some(foreground);
             foreground = text;
+        }
+        // The named colors are bright, so that they can be read as text. As a background, they
+        // can hide text that programs expect to stand out, such as white on red. The same color
+        // twice is hidden on purpose, and exact colors are left alone.
+        let named = |color| matches!(color, Color::Named(_) | Color::Indexed(0..16));
+        if let Some(background) = background
+            && self.foreground != self.background
+            && named(self.foreground)
+            && named(self.background)
+            && contrast(foreground, background) < 3.
+        {
+            let (dark, light) = (colors.palette.named[0], colors.palette.named[15]);
+            foreground = if contrast(dark, background) > contrast(light, background) {
+                dark
+            } else {
+                light
+            };
         }
         let underline = [
             (Flags::UNDERLINE, Underline::Single),
@@ -359,7 +390,7 @@ impl Look {
             underline: underline
                 .into_iter()
                 .find_map(|(flag, kind)| has(flag).then_some(kind)),
-            underline_color: self.underline.map(|color| resolve(colors, color)),
+            underline_color: self.underline.map(|color| colors.resolve(color)),
         }
     }
 }
@@ -370,36 +401,70 @@ impl Style {
     }
 }
 
-fn resolve(colors: &Colors, color: Color) -> Rgb {
-    match color {
-        Color::Named(name) => color_at(colors, name as usize),
-        Color::Indexed(index) => color_at(colors, index.into()),
-        Color::Spec(ansi::Rgb { r, g, b }) => Rgb { r, g, b },
+/// The device's own choices, and the palette for everything else.
+struct ScreenColors<'a> {
+    device: &'a Colors,
+    palette: &'a Palette,
+}
+
+impl ScreenColors<'_> {
+    fn resolve(&self, color: Color) -> Rgb {
+        match color {
+            Color::Named(name) => self.at(name as usize),
+            Color::Indexed(index) => self.at(index.into()),
+            Color::Spec(ansi::Rgb { r, g, b }) => Rgb { r, g, b },
+        }
+    }
+
+    /// Looks up a color by alacritty_terminal's numbering.
+    fn at(&self, index: usize) -> Rgb {
+        if let Some(ansi::Rgb { r, g, b }) = self.device[index] {
+            return Rgb { r, g, b };
+        }
+        const BACKGROUND: usize = NamedColor::Background as usize;
+        const CURSOR: usize = NamedColor::Cursor as usize;
+        match index {
+            0..=255 => self.palette.indexed(index as u8),
+            BACKGROUND => self.palette.background,
+            CURSOR => self.palette.cursor,
+            // The dim colors are never stored in a cell. We dim when we draw.
+            _ => self.palette.foreground,
+        }
+    }
+
+    fn base(&self) -> BaseColors {
+        BaseColors {
+            foreground: self.at(NamedColor::Foreground as usize),
+            background: self.at(NamedColor::Background as usize),
+            cursor: self.at(NamedColor::Cursor as usize),
+        }
     }
 }
 
-/// Looks up a color by alacritty_terminal's numbering: the device's own choice, or the default.
-fn color_at(colors: &Colors, index: usize) -> Rgb {
-    if let Some(ansi::Rgb { r, g, b }) = colors[index] {
-        return Rgb { r, g, b };
-    }
-    const BACKGROUND: usize = NamedColor::Background as usize;
-    const CURSOR: usize = NamedColor::Cursor as usize;
-    match index {
-        0..=255 => palette::indexed(index as u8),
-        BACKGROUND => palette::BACKGROUND,
-        CURSOR => palette::CURSOR,
-        // The dim colors are never stored in a cell. We dim when we draw.
-        _ => palette::FOREGROUND,
+fn config(history_lines: usize, cursor: CursorShape) -> Config {
+    Config {
+        scrolling_history: history_lines,
+        default_cursor_style: ansi::CursorStyle {
+            shape: match cursor {
+                CursorShape::Block => ansi::CursorShape::Block,
+                CursorShape::Underline => ansi::CursorShape::Underline,
+                CursorShape::Bar => ansi::CursorShape::Beam,
+            },
+            blinking: false,
+        },
+        ..Config::default()
     }
 }
 
-fn base_colors(colors: &Colors) -> BaseColors {
-    BaseColors {
-        foreground: color_at(colors, NamedColor::Foreground as usize),
-        background: color_at(colors, NamedColor::Background as usize),
-        cursor: color_at(colors, NamedColor::Cursor as usize),
-    }
+/// How well one color stands out from another, from 1 to 21. Close to how WCAG defines it, but
+/// quicker, because this runs while drawing.
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let brightness = |Rgb { r, g, b }: Rgb| {
+        let [r, g, b] = [r, g, b].map(|part| (f32::from(part) / 255.).powi(2));
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (a, b) = (brightness(a), brightness(b));
+    a.max(b) / a.min(b)
 }
 
 /// A third of the way from `color` to `towards`.

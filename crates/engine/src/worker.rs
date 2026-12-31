@@ -10,8 +10,8 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::echo::{LocalEcho, Typed};
 use crate::{
-    Answer, CloseReason, Event, IdleText, Input, Link, OUTPUT_QUEUE, PendingQuestion, Question,
-    Screen, Scroll, Size, Status, Terminal, Transport, View, WindowSize,
+    Answer, Appearance, CloseReason, Event, IdleText, Input, Link, OUTPUT_QUEUE, PendingQuestion,
+    Question, Screen, Scroll, Size, Status, Terminal, Transport, View, WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -27,6 +27,7 @@ type Subscriber = mpsc::Sender<Arc<[u8]>>;
 pub(crate) enum Command {
     Resize(Size),
     Scroll(Scroll),
+    SetAppearance(Appearance),
     Subscribe(Subscriber),
     Answer(u64, Answer),
     SetLocalEcho(LocalEcho),
@@ -283,6 +284,10 @@ impl Worker {
             }
             Command::Scroll(scroll) => {
                 self.terminal.scroll(scroll);
+                self.mark_changed();
+            }
+            Command::SetAppearance(appearance) => {
+                self.terminal.set_appearance(appearance);
                 self.mark_changed();
             }
             // Without a connection there is no output to come, so the subscription ends here.

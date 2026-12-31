@@ -456,7 +456,7 @@ fn unescape(text: &str) -> Result<String, String> {
     Ok(result)
 }
 
-fn choice_button(
+pub fn choice_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     chosen: bool,
@@ -477,13 +477,13 @@ fn choice_button(
         })
 }
 
-fn row(label: &'static str, cx: &App) -> Div {
+pub fn row(label: &'static str, cx: &App) -> Div {
     let quiet = cx.theme().muted_foreground;
     let label = div().w(px(84.)).flex_none().text_color(quiet).child(label);
     div().flex().items_center().gap_2().child(label)
 }
 
-fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .min_w_0()
         .text_size(px(11.))
@@ -491,7 +491,7 @@ fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn small_input(input: &Entity<InputState>, label: &'static str) -> Input {
+pub fn small_input(input: &Entity<InputState>, label: &'static str) -> Input {
     Input::new(input)
         .xsmall()
         .h(px(24.))

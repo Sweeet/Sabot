@@ -25,7 +25,7 @@
 
 cursor Some(Cursor { column: 43, row: 14, shape: Block, wide: false })
 
-00| 0+8 f47174 bold; 8+1 b4bbdc; 9+10 b4bbdc Single; 19+1 b4bbdc; 20+7 171822/b4bbdc; 27+1 b4bbdc; 28+6 ff8700; 34+46 b4bbdc;
+00| 0+8 ff9aac bold; 8+1 b4bbdc; 9+10 b4bbdc Single; 19+1 b4bbdc; 20+7 171822/b4bbdc; 27+1 b4bbdc; 28+6 ff8700; 34+46 b4bbdc;
 01| 0+80 b4bbdc;
 02| 0+80 b4bbdc;
 03| 0+80 b4bbdc;
@@ -36,16 +36,16 @@ cursor Some(Cursor { column: 43, row: 14, shape: Block, wide: false })
 08| 0+80 b4bbdc;
 09| 0+80 b4bbdc;
 10| 0+80 b4bbdc;
-11| 0+40 b4bbdc; 40+40 3fae5a;
-12| 0+40 b4bbdc; 40+1 3fae5a; 41+39 b4bbdc;
-13| 0+40 b4bbdc; 40+1 3fae5a; 41+39 b4bbdc;
-14| 0+40 b4bbdc; 40+1 3fae5a; 41+39 b4bbdc;
-15| 0+40 b4bbdc; 40+1 3fae5a;
-16| 0+40 b4bbdc; 40+1 3fae5a;
-17| 0+40 b4bbdc; 40+1 3fae5a;
-18| 0+40 b4bbdc; 40+1 3fae5a;
-19| 0+40 b4bbdc; 40+1 3fae5a;
-20| 0+40 b4bbdc; 40+1 3fae5a;
-21| 0+40 b4bbdc; 40+1 3fae5a;
-22| 0+40 b4bbdc; 40+1 3fae5a;
-23| 0+7 000000/3fae5a; 7+7 ffffff/3f82e0 bold; 14+66 000000/3fae5a;
+11| 0+40 b4bbdc; 40+40 73daca;
+12| 0+40 b4bbdc; 40+1 73daca; 41+39 b4bbdc;
+13| 0+40 b4bbdc; 40+1 73daca; 41+39 b4bbdc;
+14| 0+40 b4bbdc; 40+1 73daca; 41+39 b4bbdc;
+15| 0+40 b4bbdc; 40+1 73daca;
+16| 0+40 b4bbdc; 40+1 73daca;
+17| 0+40 b4bbdc; 40+1 73daca;
+18| 0+40 b4bbdc; 40+1 73daca;
+19| 0+40 b4bbdc; 40+1 73daca;
+20| 0+40 b4bbdc; 40+1 73daca;
+21| 0+40 b4bbdc; 40+1 73daca;
+22| 0+40 b4bbdc; 40+1 73daca;
+23| 0+7 0f1017/73daca; 7+7 0f1017/7aa2f7 bold; 14+66 0f1017/73daca;

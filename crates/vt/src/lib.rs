@@ -7,6 +7,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use palette::{Appearance, Palette};
+
 /// Lines of history per terminal. Each one is stored at full width, so at 200 columns a full
 /// history takes about 620 MB (decision 15).
 pub const HISTORY_LINES: usize = 128_000;
@@ -139,9 +141,9 @@ pub struct BaseColors {
 impl Default for BaseColors {
     fn default() -> Self {
         Self {
-            foreground: palette::FOREGROUND,
-            background: palette::BACKGROUND,
-            cursor: palette::CURSOR,
+            foreground: Palette::DARK.foreground,
+            background: Palette::DARK.background,
+            cursor: Palette::DARK.cursor,
         }
     }
 }
@@ -189,6 +191,10 @@ pub trait Terminal {
     fn resize(&mut self, size: Size);
     fn scroll(&mut self, scroll: Scroll);
     fn screen(&self) -> Screen;
+
+    /// Changes how the terminal looks, including what is already on the screen and in the history.
+    /// What the device asked for stays.
+    fn set_appearance(&mut self, _appearance: Appearance) {}
 
     /// Gets ready for another device: undoes what the last one switched on, such as the alternate
     /// screen and mouse reports, and starts a new line. The text and the history stay.

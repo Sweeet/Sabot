@@ -1,0 +1,33 @@
+# Sabot settings
+#
+# Lines that start with # are off, and show the default. Remove the # to change one.
+# Save the file and go back to Sabot to see the change.
+
+[terminal]
+# font = "JetBrains Mono"
+# font_size = 13
+# line_height = 1.5       # As a multiple of the font size
+# cursor = "block"        # "block", "underline" or "bar"
+
+[terminal.colors]
+# background = "#171822"
+# text = "#b4bbdc"
+# cursor = "#c0caf5"
+
+# black = "#0f1017"
+# red = "#f7768e"
+# green = "#73daca"
+# yellow = "#e0af68"
+# blue = "#7aa2f7"
+# magenta = "#bb8fe8"
+# cyan = "#6cc7ec"
+# white = "#b4bbdc"
+
+# bright_black = "#6b7394"
+# bright_red = "#ff9aac"
+# bright_green = "#a5ebdf"
+# bright_yellow = "#f2cc8f"
+# bright_blue = "#a3c0ff"
+# bright_magenta = "#d3b2f5"
+# bright_cyan = "#a0dff8"
+# bright_white = "#e6eaf8"

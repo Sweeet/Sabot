@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use engine::{
-    Cursor, CursorShape, Rgb, Run, Screen, Scroll, Session, Size as GridSize, Status, Style,
-    Underline,
+    Appearance, Cursor, CursorShape, Rgb, Run, Screen, Scroll, Session, Size as GridSize, Status,
+    Style, Underline,
 };
 use gpui::{
     App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Font,
@@ -20,21 +20,16 @@ use gpui::{
 
 use crate::boxes::{self, Shape};
 use crate::keys::{self, MouseAction};
+use crate::preferences::Preferences;
 use crate::scrollbar::Scrollbar;
+use crate::theme;
 
 /// For key bindings.
 const CONTEXT: &str = "Terminal";
-/// Fonts that come with each system. Task 1.10 makes the font a setting.
-pub const FONT: &str = if cfg!(windows) {
-    "Consolas"
-} else if cfg!(target_os = "macos") {
-    "Menlo"
-} else {
-    "DejaVu Sans Mono"
-};
-const FONT_SIZE: Pixels = px(14.);
-const PADDING: Pixels = px(4.);
-/// Always kept free, so that the text doesn't move when the scroll bar appears.
+const SIDE_PADDING: Pixels = px(8.);
+const TOP_PADDING: Pixels = px(6.);
+/// Always kept free, so that the text doesn't move when the scroll bar appears. It is the padding
+/// on the right too.
 const SCROLLBAR_WIDTH: Pixels = px(12.);
 /// Lines that the systems report for one notch of the wheel, unless the user changed it.
 const LINES_PER_NOTCH: usize = 3;
@@ -57,7 +52,11 @@ pub fn init(cx: &mut App) {
 pub struct TerminalView {
     session: Session,
     focus: FocusHandle,
-    font: Font,
+    look: Look,
+    /// Steps that the text is larger than in the settings.
+    zoom: i32,
+    /// The room it had when it was last drawn.
+    area: Option<gpui::Size<Pixels>>,
     /// The size last asked for. The screen follows a moment later.
     grid: GridSize,
     /// Text that an input method is still composing.
@@ -68,6 +67,39 @@ pub struct TerminalView {
     wheel: f32,
     /// While the scroll bar's handle is dragged: how far below its top it was grabbed.
     dragging_handle: Option<Pixels>,
+}
+
+/// How text is drawn.
+#[derive(Clone, PartialEq)]
+struct Look {
+    font: Font,
+    size: Pixels,
+    /// As a multiple of the size.
+    line_height: f32,
+    appearance: Appearance,
+}
+
+impl Look {
+    fn new(zoom: i32, cx: &App) -> Self {
+        let preferences = cx.global::<Preferences>();
+        let terminal = preferences.terminal();
+        let size = (terminal.font_size + zoom as f32).clamp(
+            settings::Terminal::SMALLEST_FONT,
+            settings::Terminal::LARGEST_FONT,
+        );
+        Self {
+            font: Font {
+                // A ligature would draw several cells as one.
+                features: FontFeatures(Arc::new(
+                    ["calt", "liga", "clig"].map(|tag| (tag.into(), 0)).into(),
+                )),
+                ..font(preferences.terminal_font())
+            },
+            size: px(size),
+            line_height: terminal.line_height,
+            appearance: theme::appearance(terminal),
+        }
+    }
 }
 
 /// Where the cells are. Cells are a whole number of device pixels, so they line up exactly.
@@ -83,23 +115,28 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(font: &Font, bounds: Bounds<Pixels>, window: &Window) -> Self {
-        let zero = shape("0", font, window);
+    fn new(look: &Look, bounds: Bounds<Pixels>, window: &Window) -> Self {
+        let zero = shape("0", &look.font, look.size, window);
         let scale = window.scale_factor();
         let whole = |length: Pixels| px((f32::from(length) * scale).round().max(1.) / scale);
-        let cell = size(whole(zero.width), whole(zero.ascent + zero.descent));
-        let cells = |length: Pixels, cell: Pixels| ((length - PADDING * 2.) / cell).max(0.) as u16;
+        let cell = size(whole(zero.width), whole(look.size * look.line_height));
+        let cells = |length: Pixels, cell: Pixels| (length / cell).max(0.) as u16;
+        // The font's own height, in the middle of the line.
+        let above = (cell.height - zero.ascent - zero.descent) / 2.;
         let scrollbar = Bounds::from_corners(
             point(bounds.right() - SCROLLBAR_WIDTH, bounds.top()),
             bounds.bottom_right(),
         );
         Self {
-            origin: window.pixel_snap_point(bounds.origin + point(PADDING, PADDING)),
+            origin: window.pixel_snap_point(bounds.origin + point(SIDE_PADDING, TOP_PADDING)),
             cell,
-            baseline: whole(zero.ascent),
+            baseline: whole((above + zero.ascent).max(px(0.))),
             grid: GridSize {
-                columns: cells(bounds.size.width - SCROLLBAR_WIDTH, cell.width),
-                rows: cells(bounds.size.height, cell.height),
+                columns: cells(
+                    bounds.size.width - SIDE_PADDING - SCROLLBAR_WIDTH,
+                    cell.width,
+                ),
+                rows: cells(bounds.size.height - TOP_PADDING * 2., cell.height),
             },
             scrollbar,
         }
@@ -135,22 +172,12 @@ impl Layout {
 }
 
 /// The terminal size that fits an area, so a program starts with the right one.
-pub fn grid_size(area: gpui::Size<Pixels>, window: &Window) -> GridSize {
+pub fn grid_size(area: gpui::Size<Pixels>, window: &Window, cx: &App) -> GridSize {
     let bounds = Bounds::new(Point::default(), area);
-    Layout::new(&terminal_font(), bounds, window).grid
+    Layout::new(&Look::new(0, cx), bounds, window).grid
 }
 
-fn terminal_font() -> Font {
-    Font {
-        // A ligature would draw several cells as one.
-        features: FontFeatures(Arc::new(
-            ["calt", "liga", "clig"].map(|tag| (tag.into(), 0)).into(),
-        )),
-        ..font(FONT)
-    }
-}
-
-fn shape(text: &str, font: &Font, window: &Window) -> Arc<LineLayout> {
+fn shape(text: &str, font: &Font, size: Pixels, window: &Window) -> Arc<LineLayout> {
     let run = TextRun {
         len: text.len(),
         font: font.clone(),
@@ -162,7 +189,7 @@ fn shape(text: &str, font: &Font, window: &Window) -> Arc<LineLayout> {
     // The text system keeps the layouts of the last frame, so unchanged text is only looked up.
     window
         .text_system()
-        .layout_line(SharedString::new(text), FONT_SIZE, &[run], None)
+        .layout_line(SharedString::new(text), size, &[run], None)
 }
 
 fn color(Rgb { r, g, b }: Rgb) -> Hsla {
@@ -197,12 +224,18 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<Preferences>(|this, cx| this.update_look(cx))
+            .detach();
+        let look = Look::new(0, cx);
+        session.set_appearance(look.appearance);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
             session,
             focus,
-            font: terminal_font(),
+            look,
+            zoom: 0,
+            area: None,
             grid,
             composing: None,
             mouse: None,
@@ -211,8 +244,37 @@ impl TerminalView {
         }
     }
 
+    #[cfg(test)]
     pub fn grid(&self) -> GridSize {
         self.grid
+    }
+
+    /// What a new terminal in the same place would have room for.
+    pub fn unzoomed_grid(&self, window: &Window, cx: &App) -> GridSize {
+        (self.area).map_or(self.grid, |area| grid_size(area, window, cx))
+    }
+
+    /// Makes the text larger or smaller by this many steps, or resets it.
+    pub fn zoom(&mut self, steps: Option<i32>, cx: &mut Context<Self>) {
+        let size = |zoom| Look::new(zoom, cx).size;
+        let zoom = steps.map_or(0, |steps| self.zoom + steps);
+        // At the smallest and largest size, more steps would have to be taken back one by one.
+        if steps.is_none() || size(zoom) != size(self.zoom) {
+            self.zoom = zoom;
+            self.update_look(cx);
+        }
+    }
+
+    fn update_look(&mut self, cx: &mut Context<Self>) {
+        let look = Look::new(self.zoom, cx);
+        if look == self.look {
+            return;
+        }
+        if look.appearance != self.look.appearance {
+            self.session.set_appearance(look.appearance);
+        }
+        self.look = look;
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -326,7 +388,7 @@ impl TerminalView {
         }
     }
 
-    fn wheel(&mut self, event: &ScrollEvent, layout: &Layout) {
+    fn wheel(&mut self, event: &ScrollEvent, layout: &Layout, cx: &mut Context<Self>) {
         self.wheel += match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => pixels.y / layout.cell.height,
@@ -337,6 +399,11 @@ impl TerminalView {
         self.wheel = self.wheel.fract();
         let lines = lines as i32;
         if lines == 0 {
+            return;
+        }
+
+        if event.modifiers == Modifiers::secondary_key(cx) {
+            self.zoom(Some(lines.signum()), cx);
             return;
         }
 
@@ -376,7 +443,7 @@ impl Render for TerminalView {
         let measured = view.clone();
         let background = color(screen.colors.background);
         let painting = Painting {
-            font: self.font.clone(),
+            look: self.look.clone(),
             composing: self.composing.clone(),
             active: window.is_window_active() && self.focus.is_focused(window),
             dragging: self.dragging_handle.is_some(),
@@ -394,7 +461,8 @@ impl Render for TerminalView {
                 canvas(
                     move |bounds, window, cx| {
                         measured.update(cx, |this, _| {
-                            let layout = Layout::new(&this.font, bounds, window);
+                            let layout = Layout::new(&this.look, bounds, window);
+                            this.area = Some(bounds.size);
                             this.resize(layout.grid);
                             layout
                         })
@@ -467,7 +535,7 @@ fn listen_to_mouse(
     });
     window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx: &mut App| {
         if phase.bubble() && bounds.contains(&event.position) {
-            view.update(cx, |this, _| this.wheel(event, &layout));
+            view.update(cx, |this, cx| this.wheel(event, &layout, cx));
         }
     });
 }
@@ -475,7 +543,7 @@ fn listen_to_mouse(
 /// One frame of the terminal.
 struct Painting {
     screen: Arc<Screen>,
-    font: Font,
+    look: Look,
     composing: Option<String>,
     /// The window has the keyboard.
     active: bool,
@@ -559,10 +627,10 @@ impl Painting {
             } else {
                 FontStyle::Normal
             },
-            ..self.font.clone()
+            ..self.look.font.clone()
         };
         if run.cluster {
-            paint_glyphs(text, &font, color, position, layout, window);
+            paint_glyphs(text, &font, self.look.size, color, position, layout, window);
             return;
         }
 
@@ -574,7 +642,15 @@ impl Painting {
             let ascii = rest.bytes().take_while(u8::is_ascii).count();
             let (piece, after) = rest.split_at(ascii.max(first.len_utf8()));
             if !paint_box(first, color, position, layout, window) && !piece.trim().is_empty() {
-                paint_glyphs(piece, &font, color, position, layout, window);
+                paint_glyphs(
+                    piece,
+                    &font,
+                    self.look.size,
+                    color,
+                    position,
+                    layout,
+                    window,
+                );
             }
             position.x += layout.cell.width * piece.chars().count();
             rest = after;
@@ -588,7 +664,7 @@ impl Painting {
         let background = color(self.screen.colors.background);
 
         if let Some(text) = &self.composing {
-            let shaped = shape(text, &self.font, window);
+            let shaped = shape(text, &self.look.font, self.look.size, window);
             cells.size.width = shaped.width.max(cells.size.width);
             window.paint_quad(fill(cells, color_of_cursor));
             let position = cells.origin;
@@ -637,12 +713,13 @@ impl Painting {
 fn paint_glyphs(
     text: &str,
     font: &Font,
+    size: Pixels,
     color: Hsla,
     position: Point<Pixels>,
     layout: &Layout,
     window: &mut Window,
 ) {
-    let shaped = shape(text, font, window);
+    let shaped = shape(text, font, size, window);
     let cell_width = text.is_ascii().then_some(layout.cell.width);
     paint_layout(&shaped, color, position, layout, cell_width, window);
 }
@@ -840,7 +917,7 @@ impl EntityInputHandler for TerminalView {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let cursor = self.session.screen().cursor?;
-        let layout = Layout::new(&self.font, bounds, window);
+        let layout = Layout::new(&self.look, bounds, window);
         Some(layout.cells(cursor.column, cursor.row, 1))
     }
 
@@ -890,7 +967,7 @@ mod tests {
             // Ours are on top. They must be keys that devices have no use for.
             crate::workspace::init(cx);
             let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
-            assert_eq!(ours.len(), 4, "{ours:?}");
+            assert_eq!(ours.len(), 9, "{ours:?}");
         });
     }
 }

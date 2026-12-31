@@ -1,0 +1,230 @@
+//! The settings that people change often. The settings file has the rest.
+
+use gpui::{
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
+};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InputEvent, InputState},
+};
+use settings::{CursorStyle, Terminal};
+
+use crate::panel::small_button;
+use crate::preferences::{self, Preferences};
+use crate::quick_connect::{choice_button, hint, row, small_input};
+use crate::theme::TEXT_SIZE;
+use crate::workspace::TITLE_BAR_HEIGHT;
+
+/// Common fonts with letters of equal width. The ones that are installed are offered.
+const FONTS: [&str; 14] = [
+    Terminal::DEFAULT_FONT,
+    "Cascadia Mono",
+    "Consolas",
+    "Courier New",
+    "DejaVu Sans Mono",
+    "Fira Mono",
+    "Hack",
+    "IBM Plex Mono",
+    "Liberation Mono",
+    "Lucida Console",
+    "Menlo",
+    "Monaco",
+    "SF Mono",
+    "Source Code Pro",
+];
+
+pub struct Dismiss;
+
+pub struct SettingsPanel {
+    focus: FocusHandle,
+    font: Entity<InputState>,
+    /// Empty until they are listed.
+    installed: Vec<String>,
+    font_error: Option<SharedString>,
+    _changes: [Subscription; 2],
+}
+
+impl EventEmitter<Dismiss> for SettingsPanel {}
+
+impl SettingsPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.global::<Preferences>().terminal().font.clone();
+        let font = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let typed = cx.subscribe(&font, |this, _, event, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.use_typed_font(cx),
+            InputEvent::Change => {
+                this.font_error = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        let changed = cx.observe_global::<Preferences>(|_, cx| cx.notify());
+        cx.spawn(async move |this, cx| {
+            let installed = preferences::installed_fonts(cx).await;
+            // This fails when the panel has closed.
+            let _ = this.update(cx, |this, cx| {
+                this.installed = installed;
+                cx.notify();
+            });
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            focus,
+            font,
+            installed: vec![],
+            font_error: None,
+            _changes: [typed, changed],
+        }
+    }
+
+    fn use_typed_font(&mut self, cx: &mut Context<Self>) {
+        let typed = self.font.read(cx).value().trim().to_owned();
+        if typed == cx.global::<Preferences>().terminal().font {
+            return;
+        }
+        let same = |font: &&String| font.to_lowercase() == typed.to_lowercase();
+        match self.installed.iter().find(same) {
+            Some(font) => preferences::change_font(font.clone(), cx),
+            None => {
+                self.font_error = Some(format!("\"{typed}\" is not installed.").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            cx.emit(Dismiss);
+            cx.stop_propagation();
+        }
+    }
+
+    fn mouse_down_outside(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The title bar moves the window, and its button closes this by itself.
+        if event.position.y > TITLE_BAR_HEIGHT {
+            cx.emit(Dismiss);
+        }
+    }
+
+    fn fonts(&self, chosen: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let offered = FONTS.into_iter().filter(|font| {
+            *font == Terminal::DEFAULT_FONT || self.installed.iter().any(|name| name == font)
+        });
+        let buttons: Vec<_> = offered
+            .map(|font| {
+                let click = cx.listener(move |this, _, window, cx| {
+                    this.font_error = None;
+                    (this.font).update(cx, |input, cx| input.set_value(font, window, cx));
+                    preferences::change_font(font.into(), cx);
+                });
+                choice_button(font, font, font == chosen, cx).on_click(click)
+            })
+            .collect();
+        div().min_w_0().flex().flex_wrap().gap_1().children(buttons)
+    }
+
+    fn size(&self, size: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let step = |id, label, name: &'static str, step: f32| {
+            small_button(id, label)
+                .accessibility_label(name)
+                .on_click(move |_, _, cx| {
+                    let change = move |settings: &mut settings::Settings| {
+                        let size = &mut settings.terminal.font_size;
+                        *size =
+                            (*size + step).clamp(Terminal::SMALLEST_FONT, Terminal::LARGEST_FONT);
+                    };
+                    preferences::change(change, cx);
+                })
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(step("smaller", "−", "Smaller text", -1.))
+            .child(div().w(px(26.)).text_center().child(size.to_string()))
+            .child(step("larger", "+", "Larger text", 1.))
+            .child(hint(
+                if cfg!(target_os = "macos") {
+                    "⌘+ and ⌘− zoom one tab"
+                } else {
+                    "Ctrl+Plus and Ctrl+Minus zoom one tab"
+                },
+                cx,
+            ))
+    }
+
+    fn cursors(&self, chosen: CursorStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let buttons = [
+            ("Block", CursorStyle::Block),
+            ("Underline", CursorStyle::Underline),
+            ("Bar", CursorStyle::Bar),
+        ]
+        .map(|(label, cursor)| {
+            choice_button(label, label, cursor == chosen, cx).on_click(move |_, _, cx| {
+                preferences::change(move |settings| settings.terminal.cursor = cursor, cx);
+            })
+        });
+        div().flex().gap_1().children(buttons)
+    }
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = cx.global::<Preferences>().terminal().clone();
+        let fonts = self.fonts(&terminal.font, cx);
+        let size = self.size(terminal.font_size, cx);
+        let cursors = self.cursors(terminal.cursor, cx);
+        let theme = cx.theme();
+        let error = (self.font_error.clone()).map(|error| {
+            let error = div().text_color(theme.danger).child(error);
+            row("", cx).child(error)
+        });
+        div()
+            .track_focus(&self.focus)
+            .occlude()
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down_out(cx.listener(Self::mouse_down_outside))
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(theme.popover)
+            .text_color(theme.foreground)
+            .text_size(TEXT_SIZE)
+            .border_1()
+            .border_t_0()
+            .border_color(theme.window_border)
+            .rounded_b(px(4.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Terminal"))
+            .child(row("Font", cx).child(small_input(&self.font, "Font")))
+            .children(error)
+            .child(row("", cx).child(fonts))
+            .child(row("Text size", cx).child(size))
+            .child(row("Cursor", cx).child(cursors))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.window_border)
+                    .child(hint("Colors and line height are in the settings file.", cx))
+                    .child(
+                        small_button("open-settings-file", "Open settings file")
+                            .on_click(|_, _, cx| preferences::open_file(cx)),
+                    ),
+            )
+    }
+}

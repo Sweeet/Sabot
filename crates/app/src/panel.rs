@@ -6,8 +6,7 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
 
-use crate::terminal_view::FONT;
-use crate::theme::TEXT_SIZE;
+use crate::theme::{FONT, TEXT_SIZE};
 
 /// A strip without a heading.
 pub fn strip(cx: &App) -> Div {

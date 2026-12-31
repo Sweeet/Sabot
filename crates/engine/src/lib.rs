@@ -25,8 +25,8 @@ pub use transport::{
     Telnet, TelnetAddress, Transport, WindowSize, installed_shells, serial_ports,
 };
 pub use vt::{
-    BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents, Rgb, Run,
-    Screen, Scroll, Size, Style, Terminal, Underline, create_terminal,
+    Appearance, BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents,
+    Palette, Rgb, Run, Screen, Scroll, Size, Style, Terminal, Underline, create_terminal,
 };
 
 use worker::{Command, Worker};
@@ -247,6 +247,11 @@ impl Session {
     /// Whether what is typed now is shown by us instead of the device.
     pub fn echoes_locally(&self) -> bool {
         self.view.echoes.load(Ordering::Relaxed)
+    }
+
+    /// Changes the colors and the cursor, also of what is already on the screen.
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.command(Command::SetAppearance(appearance));
     }
 
     pub fn resize(&self, size: Size) {

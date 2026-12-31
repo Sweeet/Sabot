@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 
 use crate::panel::{key_line, panel, small_button};
-use crate::terminal_view::FONT;
+use crate::theme::FONT;
 
 /// The user allowed old algorithms, which a new connection to the same device needs too.
 pub struct OldAlgorithmsAllowed;

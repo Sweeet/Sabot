@@ -1,7 +1,10 @@
 //! The terminal behind our interface. These use no alacritty_terminal types, so they would also
 //! check a replacement.
 
-use vt::{Cursor, CursorShape, Rgb, Scroll, Size, Style, Terminal, Underline, create_terminal};
+use vt::{
+    Appearance, Cursor, CursorShape, Palette, Rgb, Scroll, Size, Style, Terminal, Underline,
+    create_terminal,
+};
 
 const SIZE: Size = Size {
     columns: 20,
@@ -258,6 +261,54 @@ fn answers_color_questions_in_order() {
     );
     feed(&mut *terminal, "\x1b]111\x07");
     assert_eq!(terminal.screen().colors.background, Rgb::hex(0x171822));
+}
+
+#[test]
+fn text_can_be_read_on_every_named_color() {
+    let colors = |output: &str| {
+        let style = terminal(output).screen().runs[0][0].style;
+        (style.foreground, style.background)
+    };
+    let dark = Palette::DARK;
+    let [black, red, _, _, _, _, _, white, ..] = dark.named;
+    for output in ["\x1b[41mx", "\x1b[37;41mx", "\x1b[7;31;47mx"] {
+        assert_eq!(colors(output).0, black, "{output:?}");
+    }
+    assert_eq!(colors("\x1b[47mx"), (black, Some(white)));
+    // What is meant to be hidden, or chosen exactly, stays.
+    assert_eq!(colors("\x1b[31;41mx"), (red, Some(red)));
+    let exact = "\x1b[38;2;200;200;200;41mx";
+    assert_eq!(colors(exact).0, Rgb::hex(0xc8c8c8));
+}
+
+#[test]
+fn colors_change_while_it_runs_and_the_devices_own_stay() {
+    let (red, new_red, white) = (Rgb::hex(0xf7768e), Rgb::hex(0xff0000), Rgb::hex(0xffffff));
+    // The device picks its own green and bar cursor, and names the window.
+    let output = "\x1b]4;2;#010203\x07\x1b]0;router\x07\x1b[31mred\x1b[32mgreen\x1b[6 q";
+    let mut terminal = terminal(output);
+    let colors = |terminal: &dyn Terminal| {
+        let screen = terminal.screen();
+        let runs = screen.runs[0].iter().map(|run| run.style.foreground);
+        (runs.collect::<Vec<_>>(), screen.colors.background)
+    };
+    let green = Rgb::hex(0x010203);
+    let dark = Palette::DARK;
+    assert_eq!(colors(&*terminal), (vec![red, green], dark.background));
+
+    let mut palette = dark;
+    palette.background = white;
+    palette.named[1] = new_red;
+    palette.named[2] = new_red;
+    let cursor = CursorShape::Underline;
+    terminal.set_appearance(Appearance { palette, cursor });
+    assert_eq!(colors(&*terminal), (vec![new_red, green], white));
+    let screen = terminal.screen();
+    assert_eq!(screen.title.as_deref(), Some("router"));
+    assert_eq!(screen.cursor.unwrap().shape, CursorShape::Bar);
+    // Programs that end put back the user's own cursor.
+    feed(&mut *terminal, "\x1b[0 q");
+    assert_eq!(terminal.screen().cursor.unwrap().shape, cursor);
 }
 
 #[test]

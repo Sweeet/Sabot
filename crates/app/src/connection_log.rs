@@ -9,7 +9,7 @@ use gpui::{
 use gpui_kit::component::ActiveTheme as _;
 
 use crate::panel::small_button;
-use crate::terminal_view::FONT;
+use crate::theme::FONT;
 
 /// Tall enough for a whole login, and the terminal above it stays visible.
 const MAX_HEIGHT: f32 = 260.;

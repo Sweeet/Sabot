@@ -6,11 +6,13 @@ mod connection;
 mod connection_log;
 mod keys;
 mod panel;
+mod preferences;
 mod question_form;
 mod quick_connect;
 mod scrollbar;
 mod serial;
 mod session_view;
+mod settings_panel;
 mod smoke;
 #[cfg(test)]
 mod speed;
@@ -56,7 +58,11 @@ fn main() -> ExitCode {
             theme::init(cx);
             terminal_view::init(cx);
             workspace::init(cx);
-            open_main_window(connection, smoke_test, cx);
+            cx.spawn(async move |cx| {
+                preferences::load(cx).await;
+                cx.update(|cx| open_main_window(connection, smoke_test, cx));
+            })
+            .detach();
         });
 
     if smoke_test {

@@ -1,7 +1,17 @@
-//! Where settings are kept. Task 1.10 adds the settings files themselves.
+//! Where settings are kept, and the settings file.
+//!
+//! Everything here can wait for the disk, so never call it on the UI thread.
+
+mod color;
+mod file;
 
 use std::env;
 use std::path::PathBuf;
+
+use serde::{Deserialize, Deserializer, Serialize, de};
+
+pub use color::{Color, Colors};
+pub use file::{SettingsFile, TEMPLATE};
 
 const FOLDER: &str = "sabot";
 
@@ -21,4 +31,78 @@ pub fn folder() -> Option<PathBuf> {
 fn absolute(variable: &str) -> Option<PathBuf> {
     let path = PathBuf::from(env::var_os(variable)?);
     path.is_absolute().then_some(path)
+}
+
+/// Everything in the settings file, with one table for each topic. A setting that the file leaves
+/// out has its default. Add new ones to [`TEMPLATE`] too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub terminal: Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Terminal {
+    pub font: String,
+    /// In pixels, before display scaling.
+    #[serde(deserialize_with = "font_size")]
+    pub font_size: f32,
+    /// As a multiple of the font size.
+    #[serde(deserialize_with = "line_height")]
+    pub line_height: f32,
+    pub cursor: CursorStyle,
+    pub colors: Colors,
+}
+
+impl Terminal {
+    /// Ships with the app, so it is always there.
+    pub const DEFAULT_FONT: &str = "JetBrains Mono";
+    pub const SMALLEST_FONT: f32 = 6.;
+    pub const LARGEST_FONT: f32 = 72.;
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            font: Self::DEFAULT_FONT.into(),
+            font_size: 13.,
+            line_height: 1.5,
+            cursor: CursorStyle::default(),
+            colors: Colors::default(),
+        }
+    }
+}
+
+/// Until the device asks for another one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorStyle {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+}
+
+fn font_size<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {
+    let (smallest, largest) = (Terminal::SMALLEST_FONT, Terminal::LARGEST_FONT);
+    number(value, "font_size", smallest, largest)
+}
+
+fn line_height<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {
+    number(value, "line_height", 1., 3.)
+}
+
+fn number<'de, D: Deserializer<'de>>(
+    value: D,
+    name: &str,
+    smallest: f32,
+    largest: f32,
+) -> Result<f32, D::Error> {
+    let value = f32::deserialize(value)?;
+    if (smallest..=largest).contains(&value) {
+        return Ok(value);
+    }
+    let message = format!("{name} must be a number from {smallest} to {largest}");
+    Err(de::Error::custom(message))
 }

@@ -19,7 +19,8 @@ use crate::connection::Connection;
 use crate::connection_log;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
-use crate::terminal_view::{FONT, TerminalView};
+use crate::terminal_view::TerminalView;
+use crate::theme::FONT;
 
 pub struct SessionView {
     connection: Connection,
@@ -115,6 +116,11 @@ impl SessionView {
         self.seen > 0
     }
 
+    #[cfg(test)]
+    pub fn rows(&self, cx: &App) -> u16 {
+        self.terminal.read(cx).grid().rows
+    }
+
     /// For the window's title.
     pub fn title(&self) -> String {
         match &self.title {
@@ -124,8 +130,13 @@ impl SessionView {
     }
 
     /// The size that another terminal in the same place should start with.
-    pub fn grid(&self, cx: &App) -> Size {
-        self.terminal.read(cx).grid()
+    pub fn grid(&self, window: &Window, cx: &App) -> Size {
+        self.terminal.read(cx).unzoomed_grid(window, cx)
+    }
+
+    /// Makes the text larger or smaller by this many steps, or resets it.
+    pub fn zoom(&self, steps: Option<i32>, cx: &mut App) {
+        (self.terminal).update(cx, |terminal, cx| terminal.zoom(steps, cx));
     }
 
     /// Its tab was shown.

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use engine::{Event, Link, Session, Transport, create_terminal};
 use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
+use crate::preferences::Preferences;
 use crate::terminal_view::{TerminalView, grid_size};
 
 struct FakeDevice(mpsc::Sender<Link>);
@@ -24,6 +25,7 @@ impl Transport for FakeDevice {
 fn speed_of_drawing() {
     let (sender, times) = mpsc::channel();
     gpui_platform::application().run(move |cx| {
+        cx.set_global(Preferences::default());
         let bounds = Bounds::centered(None, size(px(1000.), px(650.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -32,7 +34,7 @@ fn speed_of_drawing() {
         cx.spawn(async move |cx| {
             let (device, link) = mpsc::channel();
             let opening = cx.open_window(options, move |window, cx| {
-                let grid = grid_size(window.viewport_size(), window);
+                let grid = grid_size(window.viewport_size(), window, cx);
                 let session =
                     Session::open(FakeDevice(device), grid, create_terminal).expect("a session");
                 cx.new(|cx| TerminalView::new(session, grid, window, cx))

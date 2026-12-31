@@ -16,8 +16,11 @@ use gpui_kit::component::{
 };
 
 use crate::connection::Connection;
+use crate::panel::{small_button, strip};
+use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
 use crate::session_view::{SessionView, TabStatus};
+use crate::settings_panel::{Dismiss, SettingsPanel};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 
@@ -30,7 +33,16 @@ const MAX_TAB_WIDTH: Pixels = px(220.);
 
 actions!(
     workspace,
-    [OpenQuickConnect, CloseTab, NextTab, PreviousTab]
+    [
+        OpenQuickConnect,
+        OpenSettings,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom
+    ]
 );
 
 /// Shift is there because devices use Ctrl+K and Ctrl+W themselves. Nothing uses Ctrl+Tab.
@@ -51,10 +63,34 @@ const QUICK_CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
     "Ctrl+Shift+K"
 };
 
+const SETTINGS_LABEL: &str = if cfg!(target_os = "macos") {
+    "⌘,"
+} else {
+    "Ctrl+,"
+};
+
+/// Cmd on macOS and Ctrl elsewhere, with a key such as `-0`.
+macro_rules! main_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd", $key)
+        } else {
+            concat!("ctrl", $key)
+        }
+    };
+}
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(QUICK_CONNECT_KEYS, OpenQuickConnect, Some(CONTEXT)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(CONTEXT)),
+        KeyBinding::new(main_key!("-,"), OpenSettings, Some(CONTEXT)),
+        // Plus is on the same key as = on many keyboards. Ctrl+Shift+Minus stays with the device,
+        // where it often means undo.
+        KeyBinding::new(main_key!("-="), ZoomIn, Some(CONTEXT)),
+        KeyBinding::new(main_key!("-+"), ZoomIn, Some(CONTEXT)),
+        KeyBinding::new(main_key!("--"), ZoomOut, Some(CONTEXT)),
+        KeyBinding::new(main_key!("-0"), ResetZoom, Some(CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(CONTEXT)),
     ]);
@@ -79,6 +115,8 @@ pub struct Workspace {
     /// Always one of the tabs, if there are any.
     active: usize,
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
+    /// Never open together with Quick Connect.
+    settings: Option<(Entity<SettingsPanel>, Subscription)>,
     tab_scroll: ScrollHandle,
     /// Has the keyboard when nothing else does, so that shortcuts work.
     focus: FocusHandle,
@@ -98,8 +136,8 @@ impl Render for DraggedTab {
             .px_3()
             .py_1()
             .text_size(TEXT_SIZE)
-            .text_color(cx.theme().foreground)
-            .bg(theme::terminal_background())
+            .text_color(theme::text_on_terminal(cx))
+            .bg(theme::terminal_background(cx))
             .border_1()
             .border_color(cx.theme().border)
             .child(self.name.clone())
@@ -110,10 +148,20 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        cx.observe_global::<Preferences>(|_, cx| cx.notify())
+            .detach();
+        // The user may come back from changing the settings file in an editor.
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                preferences::reload(cx);
+            }
+        })
+        .detach();
         Self {
             tabs: vec![],
             active: 0,
             quick_connect: None,
+            settings: None,
             tab_scroll: ScrollHandle::new(),
             focus,
             window_title: String::new(),
@@ -133,11 +181,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let grid = match self.active_view() {
-            Some(view) => view.read(cx).grid(cx),
+            Some(view) => view.read(cx).grid(window, cx),
             None => {
                 let mut area = window.viewport_size();
                 area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
-                grid_size(area, window)
+                grid_size(area, window, cx)
             }
         };
         self.hide_active(window, cx);
@@ -172,6 +220,7 @@ impl Workspace {
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.active && index < self.tabs.len() {
             self.quick_connect = None;
+            self.settings = None;
             self.hide_active(window, cx);
             self.active = index;
             self.show_active(window, cx);
@@ -219,6 +268,7 @@ impl Workspace {
             self.close_quick_connect(window, cx);
             return;
         }
+        self.settings = None;
         self.hide_active(window, cx);
         let form = cx.new(|cx| QuickConnect::new(window, cx));
         let events = cx.subscribe_in(&form, window, |this, form, event, window, cx| match event {
@@ -237,6 +287,44 @@ impl Workspace {
     fn close_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_connect = None;
         self.show_active(window, cx);
+    }
+
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+            return;
+        }
+        self.quick_connect = None;
+        self.hide_active(window, cx);
+        let panel = cx.new(|cx| SettingsPanel::new(window, cx));
+        let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
+            this.close_settings(window, cx);
+        });
+        self.settings = Some((panel, dismissed));
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.show_active(window, cx);
+    }
+
+    fn zoom(&self, steps: Option<i32>, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            view.clone().update(cx, |view, cx| view.zoom(steps, cx));
+        }
+    }
+
+    /// Something is wrong with the settings.
+    fn problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let problem = cx.global::<Preferences>().problem()?.clone();
+        let open = small_button("open-settings-file", "Open settings file")
+            .on_click(|_, _, cx| preferences::open_file(cx));
+        let dismiss = small_button("dismiss", "Dismiss")
+            .on_click(|_, _, cx| preferences::dismiss_problem(cx));
+        let text = div().flex_1().min_w_0().child(problem);
+        let row = div().flex().items_center().gap_2();
+        Some(keeps_the_keyboard(strip(cx)).child(row.child(text).child(open).child(dismiss)))
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -269,13 +357,25 @@ impl Workspace {
             // The title bar must not take the press for moving the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
+        let settings = Button::new("settings")
+            .icon(Icon::new(IconName::Settings).size(px(14.)))
+            .ghost()
+            .size(px(22.))
+            .tab_stop(false)
+            .tooltip(format!("Settings ({SETTINGS_LABEL})"))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
+        // The title bar must not take the press for moving the window.
+        let settings = div()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(settings);
         let bar = TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
             .bg(cx.theme().background)
             .text_size(TEXT_SIZE)
             .child(div().flex_1().text_color(quiet).child("Sabot"))
             .child(search)
-            .child(div().flex_1());
+            .child(div().flex_1().flex().justify_end().pr_1().child(settings));
         keeps_the_keyboard(div().flex_none().child(bar))
     }
 
@@ -294,7 +394,11 @@ impl Workspace {
             name: name.clone(),
         };
         let close = Button::new(("close-tab", index))
-            .icon(Icon::new(IconName::Close).size(px(12.)))
+            .icon(
+                Icon::new(IconName::Close)
+                    .size(px(12.))
+                    .when(active, |icon| icon.text_color(theme::text_on_terminal(cx))),
+            )
             .ghost()
             .size(px(18.))
             .tab_stop(false)
@@ -322,10 +426,14 @@ impl Workspace {
             .pr_1()
             .border_r_1()
             .border_color(cx.theme().border)
-            .text_color(if stands_out { text } else { quiet })
+            .text_color(match (active, stands_out) {
+                (true, _) => theme::text_on_terminal(cx),
+                (false, true) => text,
+                (false, false) => quiet,
+            })
             .map(|tab| {
                 if active {
-                    tab.bg(theme::terminal_background()).child(
+                    tab.bg(theme::terminal_background(cx)).child(
                         div()
                             .absolute()
                             .top_0()
@@ -401,7 +509,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(theme::text_on_terminal(cx).opacity(0.7))
             .child("Nothing is open")
             .child(format!("{QUICK_CONNECT_LABEL} opens Quick Connect"))
             .into_any_element()
@@ -468,7 +576,9 @@ impl Render for Workspace {
             None if self.quick_connect.is_some() => div().into_any_element(),
             None => self.nothing_open(cx),
         };
-        let quick_connect = self.quick_connect.as_ref().map(|(form, _)| {
+        let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
+        let panel = (self.settings.as_ref()).map(|(panel, _)| panel.clone().into_any_element());
+        let overlay = form.or(panel).map(|overlay| {
             div()
                 .absolute()
                 .top_0()
@@ -476,7 +586,7 @@ impl Render for Workspace {
                 .w_full()
                 .flex()
                 .justify_center()
-                .child(form.clone())
+                .child(overlay)
         });
         div()
             .key_context(CONTEXT)
@@ -490,6 +600,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenQuickConnect, window, cx| {
                 this.toggle_quick_connect(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.toggle_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1), cx)))
+            .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close(this.active, window, cx);
             }))
@@ -512,11 +628,12 @@ impl Render for Workspace {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .bg(theme::terminal_background())
+                            .bg(theme::terminal_background(cx))
                             .child(content),
                     )
-                    .children(quick_connect),
+                    .children(overlay),
             )
+            .children(self.problem(cx))
     }
 }
 
@@ -535,6 +652,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
+            cx.set_global(Preferences::default());
             theme::init(cx);
             crate::terminal_view::init(cx);
             init(cx);
@@ -648,6 +766,46 @@ mod tests {
         cx.dispatch_action(CloseTab);
         cx.dispatch_action(OpenQuickConnect);
         assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some()));
+    }
+
+    #[gpui::test]
+    fn zoom_changes_one_tab_and_the_settings_change_all(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let _devices: Vec<_> = (0..2).map(|_| connect(&workspace, cx)).collect();
+        let rows = |tab: usize, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.select(tab, window, cx)
+            });
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.tabs[tab].view.read(cx).rows(cx)
+            })
+        };
+        let normal = rows(1, cx);
+        assert_eq!(rows(0, cx), normal);
+        for _ in 0..100 {
+            cx.simulate_keystrokes(main_key!("-="));
+        }
+        // One step back from the largest size has to show at once.
+        let largest = rows(0, cx);
+        cx.simulate_keystrokes(main_key!("--"));
+        assert!(largest <= rows(0, cx) && rows(0, cx) < normal);
+        assert_eq!(rows(1, cx), normal);
+
+        // A new tab isn't zoomed, and starts at the size it will have.
+        rows(0, cx);
+        let _device = connect(&workspace, cx);
+        let first =
+            workspace.read_with(cx, |workspace, cx| workspace.tabs[2].view.read(cx).rows(cx));
+        assert_eq!((first, rows(2, cx)), (normal, normal));
+
+        rows(0, cx);
+        cx.simulate_keystrokes(main_key!("-0"));
+        assert_eq!(rows(0, cx), normal);
+        cx.update(|_, cx| preferences::change(|settings| settings.terminal.font_size = 26., cx));
+        for tab in 0..3 {
+            assert!(rows(tab, cx) < normal);
+        }
     }
 
     #[gpui::test]
