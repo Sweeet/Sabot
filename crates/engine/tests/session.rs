@@ -369,3 +369,39 @@ async fn new_output_can_be_noticed() {
     wait_for_screen(&session, |screen| screen.lines[0] == "hello").await;
     assert_eq!(session.received(), 1);
 }
+
+#[tokio::test]
+async fn the_bell_is_counted() {
+    let (session, link) = open().await;
+    print(&link, "a\x07\x07").await;
+    wait_for_screen(&session, |screen| screen.lines[0] == "a").await;
+    assert_eq!(session.bells(), 1);
+    // Also when it comes in a redraw that is held back.
+    print(&link, "\x1b[?2026hb\x07\x1b[?2026l").await;
+    wait_for_screen(&session, |screen| screen.lines[0] == "ab").await;
+    assert_eq!(session.bells(), 2);
+}
+
+#[tokio::test]
+async fn new_output_can_go_back_to_the_newest_line() {
+    let (session, link) = open().await;
+    print(&link, "line\r\n".repeat(100)).await;
+    wait_for_screen(&session, |screen| screen.history_lines > 0).await;
+    session.scroll(Scroll::Top);
+    print(&link, "one").await;
+    wait_for_screen(&session, |s| s.scroll_offset == s.history_lines).await;
+    assert_eq!(session.received(), 2);
+
+    session.set_scroll_on_output(true);
+    print(&link, "two").await;
+    wait_for_screen(&session, |s| s.lines.last().unwrap() == "onetwo").await;
+}
+
+#[tokio::test]
+async fn the_device_can_ask_who_the_terminal_is() {
+    let (session, mut link) = open().await;
+    session.set_answerback("me");
+    print(&link, "\x05").await;
+    let answer = within_limit("the answer", link.input.recv()).await;
+    assert_eq!(answer, Some(Input::Bytes(b"me".into())));
+}

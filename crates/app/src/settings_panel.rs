@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     input::{InputEvent, InputState},
 };
-use settings::{CursorStyle, Terminal};
+use settings::{Backspace, Bell, CursorStyle, Settings, Terminal};
 
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
@@ -137,7 +137,7 @@ impl SettingsPanel {
             small_button(id, label)
                 .accessibility_label(name)
                 .on_click(move |_, _, cx| {
-                    let change = move |settings: &mut settings::Settings| {
+                    let change = move |settings: &mut Settings| {
                         let size = &mut settings.terminal.font_size;
                         *size =
                             (*size + step).clamp(Terminal::SMALLEST_FONT, Terminal::LARGEST_FONT);
@@ -162,17 +162,21 @@ impl SettingsPanel {
             ))
     }
 
-    fn cursors(&self, chosen: CursorStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let buttons = [
-            ("Block", CursorStyle::Block),
-            ("Underline", CursorStyle::Underline),
-            ("Bar", CursorStyle::Bar),
-        ]
-        .map(|(label, cursor)| {
-            choice_button(label, label, cursor == chosen, cx).on_click(move |_, _, cx| {
-                preferences::change(move |settings| settings.terminal.cursor = cursor, cx);
+    /// Buttons to choose one of a few.
+    fn choices<T: Copy + PartialEq + Send + 'static>(
+        &self,
+        choices: &[(&'static str, T)],
+        chosen: T,
+        set: fn(&mut Settings, T),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<T> {
+        let buttons: Vec<_> = (choices.iter())
+            .map(|&(label, choice)| {
+                choice_button(label, label, choice == chosen, cx).on_click(move |_, _, cx| {
+                    preferences::change(move |settings| set(settings, choice), cx);
+                })
             })
-        });
+            .collect();
         div().flex().gap_1().children(buttons)
     }
 }
@@ -182,7 +186,24 @@ impl Render for SettingsPanel {
         let terminal = cx.global::<Preferences>().terminal().clone();
         let fonts = self.fonts(&terminal.font, cx);
         let size = self.size(terminal.font_size, cx);
-        let cursors = self.cursors(terminal.cursor, cx);
+        let cursors = [
+            ("Block", CursorStyle::Block),
+            ("Underline", CursorStyle::Underline),
+            ("Bar", CursorStyle::Bar),
+        ];
+        let set_cursor = |settings: &mut Settings, cursor| settings.terminal.cursor = cursor;
+        let cursors = self.choices(&cursors, terminal.cursor, set_cursor, cx);
+        let bells = [
+            ("Off", Bell::Off),
+            ("Flash", Bell::Flash),
+            ("Sound", Bell::Sound),
+        ];
+        let set_bell = |settings: &mut Settings, bell| settings.terminal.bell = bell;
+        let bells = self.choices(&bells, terminal.bell, set_bell, cx);
+        let backspace = [("Delete", Backspace::Delete), ("Ctrl+H", Backspace::CtrlH)];
+        let set_backspace = |settings: &mut Settings, sends| settings.keys.backspace = sends;
+        let sends = cx.global::<Preferences>().keys().backspace;
+        let backspace = self.choices(&backspace, sends, set_backspace, cx);
         let theme = cx.theme();
         let error = (self.font_error.clone()).map(|error| {
             let error = div().text_color(theme.danger).child(error);
@@ -211,6 +232,8 @@ impl Render for SettingsPanel {
             .child(row("", cx).child(fonts))
             .child(row("Text size", cx).child(size))
             .child(row("Cursor", cx).child(cursors))
+            .child(row("Bell", cx).child(bells))
+            .child(row("Backspace", cx).child(backspace))
             .child(
                 div()
                     .flex()
@@ -220,7 +243,7 @@ impl Render for SettingsPanel {
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.window_border)
-                    .child(hint("Colors, line height and paste are in the file.", cx))
+                    .child(hint("Colors, paste and more are in the file.", cx))
                     .child(
                         small_button("open-settings-file", "Open settings file")
                             .on_click(|_, _, cx| preferences::open_file(cx)),

@@ -1,7 +1,7 @@
 //! The user's settings while the app runs. The file is only ever touched in the background.
 
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
-use settings::{Paste, Settings, SettingsFile, Terminal};
+use settings::{Keys, Paste, Settings, SettingsFile, Terminal};
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -216,6 +216,10 @@ impl Preferences {
 
     pub fn terminal(&self) -> &Terminal {
         &self.settings.terminal
+    }
+
+    pub fn keys(&self) -> &Keys {
+        &self.settings.keys
     }
 
     pub fn paste(&self) -> &Paste {

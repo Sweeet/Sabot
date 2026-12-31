@@ -24,7 +24,7 @@ use crate::dial::{self, log};
 use crate::known_hosts::{SavedKeys, Verdict};
 use crate::{
     Answer, CloseReason, Event, Input, KeyInfo, KnownHosts, Link, LoginPrompts, MAX_OUTPUT, Prompt,
-    Question, Secret, SshAddress, Transport, WindowSize, runtime,
+    Question, Secret, SshAddress, TerminalName, Transport, WindowSize, runtime,
 };
 use algorithms::{Missing, Offer, Remedy};
 use keys::Keys;
@@ -34,7 +34,6 @@ use tied::Tied;
 pub use algorithms::{AlgorithmKind, AlgorithmLists, OldAlgorithm, SshSettings};
 pub use keys::{Agent, LoginKey};
 
-const TERMINAL: &str = "xterm-256color";
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The wait for a yes or no to a login. The device may be asking a server or a phone first.
@@ -58,6 +57,7 @@ pub struct Ssh {
     pub settings: SshSettings,
     /// Asked for keys if the settings say so.
     pub agents: Vec<Agent>,
+    pub terminal: TerminalName,
 }
 
 impl Transport for Ssh {
@@ -103,7 +103,7 @@ impl Ssh {
             connection = self.log_in(&events) => connection?,
             () = session_closed(&mut closing) => return Ok(CloseReason::Requested),
         };
-        run_shell(connection, events, input, size).await
+        run_shell(connection, &self.terminal.0, events, input, size).await
     }
 
     async fn log_in(&self, events: &mpsc::Sender<Event>) -> Result<Connection> {
@@ -818,6 +818,7 @@ impl Client {
 
 async fn run_shell(
     connection: Connection,
+    terminal: &str,
     events: mpsc::Sender<Event>,
     mut input: mpsc::UnboundedReceiver<Input>,
     mut size: watch::Receiver<WindowSize>,
@@ -830,7 +831,7 @@ async fn run_shell(
         let WindowSize { columns, rows } = *size.borrow_and_update();
         let (columns, rows) = (columns.into(), rows.into());
         channel
-            .request_pty(true, TERMINAL, columns, rows, 0, 0, &[])
+            .request_pty(true, terminal, columns, rows, 0, 0, &[])
             .await?;
         channel.request_shell(true).await?;
         Ok::<_, russh::Error>(channel)

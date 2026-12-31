@@ -14,7 +14,7 @@ use common::*;
 use engine::{
     Agent, AlgorithmKind, Answer, CloseReason, HostKeyChange, KnownHosts, LoginKey, LoginPrompts,
     NotAsked, OldAlgorithm, PendingQuestion, Question, Session, Size, Ssh, SshAddress, SshSettings,
-    Status, create_terminal,
+    Status, TerminalName, create_terminal,
 };
 use russh::keys::agent::client::AgentClient;
 use russh::keys::agent::{Constraint, server};
@@ -61,6 +61,7 @@ impl Computer {
             known_hosts: self.hosts.clone(),
             settings: self.settings.clone(),
             agents: self.agents.clone(),
+            terminal: TerminalName("vt220".into()),
         };
         Session::open(ssh, SIZE, create_terminal).unwrap()
     }
@@ -190,6 +191,7 @@ async fn a_new_device_is_asked_about_once_and_a_wrong_password_can_be_corrected(
 
     wait_for_status(&session, |status| *status == Status::Open).await;
     wait_for_line(&session, "ready 80x24").await;
+    assert_eq!(device.seen.borrow().terminal, "vt220");
     let lines = &session.screen().lines;
     assert_eq!(lines[0].trim_end(), "Authorized");
     // Its control characters are gone, so the terminal answers nothing.

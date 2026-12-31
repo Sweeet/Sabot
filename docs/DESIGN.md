@@ -55,6 +55,11 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel.
 - **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds.
 
+## Bell
+
+- **Flash:** the text color at 20% over that terminal for 120 ms. It is the default, because a sound disturbs other people.
+- At most one ring every half second, flash or sound.
+
 ## Button bar
 
 ![A button that opens a list, and the menu that switches button sets](images/button-bar.png)

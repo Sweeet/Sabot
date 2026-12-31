@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use engine::{
     Agent, Enter, IdleText, KnownHosts, LocalEcho, LocalShell, LoginKey, Serial, SerialSettings,
-    Session, ShellNamed, Size, Ssh, SshAddress, SshSettings, Telnet, TelnetAddress, Transport,
-    create_terminal,
+    Session, ShellNamed, Size, Ssh, SshAddress, SshSettings, Telnet, TelnetAddress, TerminalName,
+    Transport, create_terminal,
 };
 
 use crate::serial;
@@ -17,6 +17,8 @@ pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
        app [--smoke-test] telnet host[:port] [echo|noecho] [crlf]
        app [--smoke-test] serial PORT [BAUD] [8N1] [none|hardware|software]";
 
+// There is one of these for each tab, so its size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Connection {
     LocalShell(LocalShell),
@@ -73,6 +75,7 @@ impl Settings {
                     known_hosts: known_hosts()?,
                     settings: self.ssh.clone(),
                     agents: Agent::on_this_computer(),
+                    terminal: TerminalName::default(),
                 }))
             }
             Protocol::Telnet => {
@@ -83,6 +86,7 @@ impl Settings {
                 let telnet = Telnet {
                     address,
                     enter: self.enter,
+                    terminal: TerminalName::default(),
                 };
                 Ok(Connection::Telnet(telnet, self.local_echo))
             }
@@ -153,6 +157,21 @@ impl Connection {
         }
     }
 
+    /// For the next time it is opened. Programs in a local shell are told what this terminal
+    /// really is, and a serial port can't tell anyone.
+    pub fn set_terminal_name(&mut self, name: &str) {
+        match self {
+            Self::Ssh(Ssh { terminal, .. }) | Self::Telnet(Telnet { terminal, .. }, _) => {
+                *terminal = TerminalName(name.into());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::LocalShell(_) | Self::ShellNamed(_))
+    }
+
     pub fn is_serial(&self) -> bool {
         matches!(self, Self::Serial(_))
     }
@@ -216,6 +235,7 @@ fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, S
         known_hosts: known_hosts()?,
         settings,
         agents: Agent::on_this_computer(),
+        terminal: TerminalName::default(),
     }))
 }
 
@@ -242,6 +262,7 @@ fn telnet_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection
             .parse()
             .map_err(|error| format!("{address}: {error}"))?,
         enter: Enter::default(),
+        terminal: TerminalName::default(),
     };
     let mut echo = LocalEcho::default();
     for arg in args {

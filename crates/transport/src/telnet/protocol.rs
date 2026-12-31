@@ -5,7 +5,7 @@
 
 use std::ops::Index;
 
-use crate::WindowSize;
+use crate::{TerminalName, WindowSize};
 
 const SE: u8 = 240;
 const NO_OPERATION: u8 = 241;
@@ -28,7 +28,6 @@ const WE_CAN: [u8; 4] = [BINARY, GO_AHEAD, TERMINAL_TYPE, WINDOW_SIZE];
 /// Options the device may use.
 const DEVICE_MAY: [u8; 3] = [BINARY, ECHO, GO_AHEAD];
 
-const TERMINAL: &[u8] = b"xterm-256color";
 const IS: u8 = 0;
 const SEND: u8 = 1;
 
@@ -78,6 +77,7 @@ enum State {
 
 pub(super) struct Protocol {
     enter: Enter,
+    terminal: TerminalName,
     size: WindowSize,
     state: State,
     /// The device has sent a Telnet command, so it knows the protocol.
@@ -92,9 +92,10 @@ pub(super) struct Protocol {
 }
 
 impl Protocol {
-    pub fn new(enter: Enter, size: WindowSize) -> Self {
+    pub fn new(enter: Enter, terminal: TerminalName, size: WindowSize) -> Self {
         Self {
             enter,
+            terminal,
             size,
             state: State::Text,
             negotiated: false,
@@ -197,7 +198,7 @@ impl Protocol {
     fn message(&mut self, message: &[u8]) {
         if message == [TERMINAL_TYPE, SEND] && self.ours[TERMINAL_TYPE] {
             self.outgoing.extend([IAC, SB, TERMINAL_TYPE, IS]);
-            self.outgoing.extend(TERMINAL);
+            self.outgoing.extend(self.terminal.0.bytes());
             self.outgoing.extend([IAC, SE]);
         }
     }
@@ -301,7 +302,7 @@ mod tests {
     };
 
     fn protocol() -> Protocol {
-        Protocol::new(Enter::default(), SIZE)
+        Protocol::new(Enter::default(), TerminalName("vt220".into()), SIZE)
     }
 
     fn sent(protocol: &mut Protocol) -> Vec<u8> {
@@ -326,7 +327,7 @@ mod tests {
 
     #[test]
     fn enter_can_add_a_line_feed() {
-        let mut protocol = Protocol::new(Enter::WithLineFeed, SIZE);
+        let mut protocol = Protocol::new(Enter::WithLineFeed, TerminalName::default(), SIZE);
         protocol.send(b"a\rb\r\nc\n");
         assert_eq!(sent(&mut protocol), b"a\r\nb\r\nc\n");
     }
@@ -393,7 +394,7 @@ mod tests {
             TERMINAL_TYPE,
             IS,
         ];
-        answer.extend(TERMINAL);
+        answer.extend(b"vt220");
         answer.extend([IAC, SE]);
         answer
     }

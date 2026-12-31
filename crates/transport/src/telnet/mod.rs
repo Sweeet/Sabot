@@ -9,7 +9,8 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 
 use crate::{
-    CloseReason, Event, Input, Link, MAX_OUTPUT, Sent, TelnetAddress, Transport, dial, runtime,
+    CloseReason, Event, Input, Link, MAX_OUTPUT, Sent, TelnetAddress, TerminalName, Transport,
+    dial, runtime,
 };
 pub use protocol::Enter;
 use protocol::Protocol;
@@ -23,6 +24,7 @@ const MAX_OUTGOING: usize = 64 * 1024;
 pub struct Telnet {
     pub address: TelnetAddress,
     pub enter: Enter,
+    pub terminal: TerminalName,
 }
 
 impl Transport for Telnet {
@@ -55,7 +57,7 @@ impl Telnet {
             () = session_closed => return CloseReason::Requested,
         };
         match stream {
-            Ok(stream) => talk(stream, self.enter, link).await,
+            Ok(stream) => talk(stream, self, link).await,
             Err(error) => CloseReason::Failed(error),
         }
     }
@@ -63,7 +65,7 @@ impl Telnet {
 
 /// One loop in which nothing waits for anything else: a device that doesn't read can't hold up
 /// its output, and a session that is behind with output can't hold up keys.
-async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
+async fn talk(mut stream: TcpStream, telnet: Telnet, link: Link) -> CloseReason {
     let Link {
         events,
         mut input,
@@ -73,7 +75,7 @@ async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
     let _ = socket2::SockRef::from(&stream).set_out_of_band_inline(true);
     let (reader, mut writer) = stream.split();
 
-    let mut protocol = Protocol::new(enter, *size.borrow_and_update());
+    let mut protocol = Protocol::new(telnet.enter, telnet.terminal, *size.borrow_and_update());
     let mut buffer = vec![0; MAX_OUTPUT];
     let mut waiting = VecDeque::from([Event::Log("Connected".into()), Event::Opened]);
     let mut echoes = None;
