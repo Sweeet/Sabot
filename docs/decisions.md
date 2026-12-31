@@ -99,3 +99,13 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The tab strip is our own small one,** not GPUI Kit's dock yet. Splits (2.9) and the movable layout (3.8) bring in the dock, and each session is already a view that can move into it.
 - **The sidebar, status bar and menus wait** for the tasks that give them something to hold.
 - **Icons are Lucide,** from GPUI Kit's asset package. The installers (3.10) have to ship its ISC and MIT notices.
+
+**25. How key login works (2026-12-31).** Choices made while building task 1.2, beyond the M1 spec:
+
+- **A passphrase has its own question,** worded by the app. A device can ask for anything during a login, so its questions must not look like a request for the passphrase.
+- **A key that doesn't work leads on to the password,** with the reason beside it, instead of ending the login. If the device takes only keys, the reason ends it.
+- **`~/.ssh` isn't searched for keys.** A key is used if it is in an agent or chosen for the connection.
+- **On Windows, both agents are asked,** the OpenSSH one first. Pageant gets a thread of its own, because older versions block the caller while they wait for their user.
+- **For a device that doesn't say which RSA signatures it takes,** we try SHA-256, and then SHA-1 only if old algorithms are allowed.
+- **Certificates in an agent are skipped.** Only plain keys are used.
+- **Passphrases are not kept.** Reconnecting asks again until credentials can be saved (task 2.4). An agent avoids that.

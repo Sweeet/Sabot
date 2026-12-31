@@ -8,8 +8,11 @@ use std::time::Duration;
 use russh::client::GexParams;
 use russh::kex::dh::groups::{DH_GROUP1, DH_GROUP14, DhGroup};
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData, RsaKeypair};
-use russh::keys::{Algorithm, EcdsaCurve, PrivateKey};
-use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Response, Session};
+use russh::keys::{Algorithm, EcdsaCurve, PrivateKey, PublicKey};
+use russh::server::{
+    Auth, ChannelOpenHandle, Config, Handler, Msg, PublicKeyOffer, Response, Session,
+    VerifiedPublicKey,
+};
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -22,8 +25,12 @@ pub const CODE: &str = "123456";
 pub struct Device {
     pub keys: Vec<PrivateKey>,
     pub methods: Vec<MethodKind>,
+    /// The keys that let a user in.
+    pub accepts: Vec<PublicKey>,
+    /// Hangs up after this many refused keys.
+    pub patience: usize,
     pub banner: Option<&'static str>,
-    /// After its questions are answered, it also wants the password.
+    /// After its questions are answered or it has seen a key, it also wants the password.
     pub two_steps: bool,
     /// Lets everyone in, and leaves any login to the terminal, as TL1 devices do.
     pub no_login: bool,
@@ -39,6 +46,8 @@ impl Default for Device {
         Self {
             keys: vec![ed25519(1)],
             methods: vec![MethodKind::Password],
+            accepts: vec![],
+            patience: usize::MAX,
             banner: None,
             two_steps: false,
             no_login: false,
@@ -106,6 +115,7 @@ impl Device {
                     device: self.clone(),
                     seen: sender.clone(),
                     answered: false,
+                    refused_keys: 0,
                     size: Mutex::default(),
                 };
                 let (config, sender) = (config.clone(), sender.clone());
@@ -126,6 +136,7 @@ struct Login {
     seen: Arc<watch::Sender<Seen>>,
     /// The first step of two is done.
     answered: bool,
+    refused_keys: usize,
     size: Mutex<(u32, u32)>,
 }
 
@@ -176,6 +187,39 @@ impl Handler for Login {
             return Ok(Auth::Accept);
         }
         Ok(self.refuse())
+    }
+
+    async fn auth_publickey_offered(
+        &mut self,
+        user: &str,
+        offer: PublicKeyOffer<'_>,
+    ) -> Result<Auth, Self::Error> {
+        self.note(format!("offer {}", offer.algorithm));
+        let known = |key: &PublicKey| key.key_data() == offer.public_key.key_data();
+        if user == USER && self.device.accepts.iter().any(known) {
+            return Ok(Auth::Accept);
+        }
+        self.refused_keys += 1;
+        if self.refused_keys >= self.device.patience {
+            return Err(russh::Error::Disconnect);
+        }
+        Ok(self.refuse())
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        _: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        self.note(format!("signed {}", key.algorithm));
+        if self.device.two_steps {
+            self.answered = true;
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::Password][..])),
+                partial_success: true,
+            });
+        }
+        Ok(Auth::Accept)
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {

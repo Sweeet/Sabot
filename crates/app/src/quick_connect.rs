@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use engine::{
-    DataBits, Enter, FlowControl, IdleText, InstalledShell, LocalEcho, Parity, SerialPort,
-    ShellNamed, StopBits, installed_shells, serial_ports,
+    DataBits, Enter, FlowControl, IdleText, InstalledShell, LocalEcho, LoginKey, Parity,
+    SerialPort, ShellNamed, StopBits, installed_shells, serial_ports,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -19,7 +19,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
 };
 
-use crate::connection::{Connection, Protocol, Settings};
+use crate::connection::{Connection, Protocol, Settings, typed_path};
 use crate::panel::small_button;
 use crate::theme::TEXT_SIZE;
 
@@ -28,14 +28,23 @@ pub enum QuickConnectEvent {
     Dismiss,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyChoice {
+    Agent,
+    File,
+    None,
+}
+
 pub struct QuickConnect {
     focus: FocusHandle,
     /// What the buttons and boxes choose. The text fields are read when connecting.
     settings: Settings,
+    key: KeyChoice,
     send_idle_text: bool,
     address: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
+    key_file: Entity<InputState>,
     baud_rate: Entity<InputState>,
     idle_text: Entity<InputState>,
     idle_minutes: Entity<InputState>,
@@ -63,6 +72,7 @@ impl QuickConnect {
         let address = field("", "");
         let port = field("", "");
         let user = field("Optional", "");
+        let key_file = field("OpenSSH or PPK file", "");
         let baud_rate = field("", &baud_rate);
         let idle_text = field("", "\\r");
         let idle_minutes = field("", "5");
@@ -70,6 +80,7 @@ impl QuickConnect {
             &address,
             &port,
             &user,
+            &key_file,
             &baud_rate,
             &idle_text,
             &idle_minutes,
@@ -101,10 +112,12 @@ impl QuickConnect {
         let mut form = Self {
             focus: cx.focus_handle(),
             settings,
+            key: KeyChoice::Agent,
             send_idle_text: false,
             address,
             port,
             user,
+            key_file,
             baud_rate,
             idle_text,
             idle_minutes,
@@ -178,6 +191,16 @@ impl QuickConnect {
             settings.port = Some(port.ok_or("The port is a number from 1 to 65535.")?);
         }
         settings.user = filled(&self.user);
+        settings.ssh.key = match self.key {
+            KeyChoice::Agent => LoginKey::Agent,
+            KeyChoice::None => LoginKey::None,
+            // The field is hidden for other protocols.
+            KeyChoice::File if settings.protocol != Protocol::Ssh => LoginKey::default(),
+            KeyChoice::File => {
+                let file = filled(&self.key_file).ok_or("Choose the key file.")?;
+                LoginKey::File(typed_path(&file))
+            }
+        };
         if self.send_idle_text {
             let minutes = text(&self.idle_minutes).parse().ok();
             let minutes: u64 = minutes
@@ -192,6 +215,36 @@ impl QuickConnect {
         }
         let connection = settings.connect_to(&text(&self.address))?;
         Ok((connection, settings.idle_text))
+    }
+
+    fn browse_for_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // The outer error means that the window is closing.
+            let Ok(chosen) = chosen.await else {
+                return;
+            };
+            // This fails when the form has closed.
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.first() {
+                        let path = path.to_string_lossy().into_owned();
+                        (this.key_file).update(cx, |input, cx| input.set_value(path, window, cx));
+                        this.error = None;
+                        cx.notify();
+                    }
+                }
+                Ok(None) => {}
+                // Some Linux desktops have none.
+                Err(_) => this.fail("No file picker opened. Type the path instead.".into(), cx),
+            });
+        })
+        .detach();
     }
 
     fn open_shell(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -248,6 +301,41 @@ impl QuickConnect {
                 this.settings.ssh.old_algorithms = *checked;
                 cx.notify();
             }));
+        let keys = [
+            ("From agent", KeyChoice::Agent),
+            ("File", KeyChoice::File),
+            ("None", KeyChoice::None),
+        ];
+        let choose = |this: &mut Self, key, window: &mut Window, cx: &mut Context<Self>| {
+            this.key = key;
+            this.error = None;
+            if key == KeyChoice::File {
+                (this.key_file).update(cx, |input, cx| input.focus(window, cx));
+            }
+        };
+        let keys = self.choice("key", &keys, self.key, choose, cx);
+        let key_detail = match self.key {
+            KeyChoice::File => {
+                row("", cx)
+                    .child(small_input(&self.key_file, "Key file"))
+                    .child(small_button("browse", "Browse").on_click(
+                        cx.listener(|this, _, window, cx| this.browse_for_key(window, cx)),
+                    ))
+            }
+            KeyChoice::Agent => row("", cx).child(hint(
+                if cfg!(windows) {
+                    "Tries the keys in Pageant and the Windows OpenSSH agent, then asks for a \
+                     password."
+                } else {
+                    "Tries the keys in your SSH agent, then asks for a password."
+                },
+                cx,
+            )),
+            KeyChoice::None => row("", cx).child(hint(
+                "For devices that only take a password, or that hang up after a few wrong keys.",
+                cx,
+            )),
+        };
         vec![
             row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
             row("User name", cx).child(small_input(&self.user, "User name")),
@@ -255,6 +343,8 @@ impl QuickConnect {
                 "If empty, you are asked. Some devices accept any name.",
                 cx,
             )),
+            row("Key", cx).child(keys),
+            key_detail,
             row("", cx).child(old_algorithms),
         ]
     }
@@ -520,7 +610,13 @@ impl Render for QuickConnect {
             .on_click(cx.listener(|this, _, _, cx| this.connect(cx)));
         let theme = cx.theme();
         let error = (self.error.clone())
-            .map(|error| div().flex_1().text_color(theme.danger).child(error))
+            .map(|error| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme.danger)
+                    .child(error)
+            })
             .unwrap_or_else(|| div().flex_1());
         div()
             .id("quick-connect")

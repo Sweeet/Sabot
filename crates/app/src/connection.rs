@@ -1,11 +1,11 @@
 //! What a session connects to. A new protocol is one more variant here.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use engine::{
-    Enter, IdleText, KnownHosts, LocalEcho, LocalShell, Serial, SerialSettings, Session,
-    ShellNamed, Size, Ssh, SshAddress, SshSettings, Telnet, TelnetAddress, Transport,
+    Agent, Enter, IdleText, KnownHosts, LocalEcho, LocalShell, LoginKey, Serial, SerialSettings,
+    Session, ShellNamed, Size, Ssh, SshAddress, SshSettings, Telnet, TelnetAddress, Transport,
     create_terminal,
 };
 
@@ -13,7 +13,7 @@ use crate::serial;
 
 pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
        app [--smoke-test] shell [name]
-       app [--smoke-test] ssh [user@]host[:port] [old]
+       app [--smoke-test] ssh [user@]host[:port] [old] [nokey | key FILE]
        app [--smoke-test] telnet host[:port] [echo|noecho] [crlf]
        app [--smoke-test] serial PORT [BAUD] [8N1] [none|hardware|software]";
 
@@ -72,6 +72,7 @@ impl Settings {
                     address,
                     known_hosts: known_hosts()?,
                     settings: self.ssh.clone(),
+                    agents: Agent::on_this_computer(),
                 }))
             }
             Protocol::Telnet => {
@@ -103,23 +104,7 @@ impl Connection {
         let mut args = args.into_iter();
         let mut program = args.next();
         if program.as_deref() == Some("ssh") {
-            let address = args.next().ok_or(USAGE)?;
-            let old_algorithms = match (args.next().as_deref(), args.next()) {
-                (None, _) => false,
-                (Some("old"), None) => true,
-                _ => return Err(USAGE.into()),
-            };
-            let address: SshAddress = address
-                .parse()
-                .map_err(|error| format!("{address}: {error}"))?;
-            return Ok(Self::Ssh(Ssh {
-                address,
-                known_hosts: known_hosts()?,
-                settings: SshSettings {
-                    old_algorithms,
-                    ..SshSettings::default()
-                },
-            }));
+            return ssh_from_args(args);
         }
         if program.as_deref() == Some("telnet") {
             return telnet_from_args(args);
@@ -204,6 +189,46 @@ impl Connection {
     }
 }
 
+/// The address, then `old` and one choice of key, in any order.
+fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, String> {
+    let address = args.next().ok_or(USAGE)?;
+    let address: SshAddress = address
+        .parse()
+        .map_err(|error| format!("{address}: {error}"))?;
+    let mut settings = SshSettings::default();
+    while let Some(arg) = args.next() {
+        let key_chosen = settings.key != LoginKey::default();
+        match arg.as_str() {
+            "old" if !settings.old_algorithms => settings.old_algorithms = true,
+            "nokey" if !key_chosen => settings.key = LoginKey::None,
+            "key" if !key_chosen => {
+                settings.key = LoginKey::File(typed_path(&args.next().ok_or(USAGE)?));
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(Connection::Ssh(Ssh {
+        address,
+        known_hosts: known_hosts()?,
+        settings,
+        agents: Agent::on_this_computer(),
+    }))
+}
+
+/// A path as people type or copy it: with `~` for the home folder, or in the quotes that Windows
+/// adds to a copied path.
+pub fn typed_path(text: &str) -> PathBuf {
+    let text = text.trim();
+    let text = (text.strip_prefix('"'))
+        .and_then(|text| text.strip_suffix('"'))
+        .unwrap_or(text);
+    let in_home = (text.strip_prefix("~/")).or_else(|| text.strip_prefix("~\\"));
+    match (in_home, std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => text.into(),
+    }
+}
+
 /// The address, then `echo` or `noecho` and `crlf` in any order. A device that negotiates needs
 /// neither of the first two.
 fn telnet_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, String> {
@@ -285,6 +310,33 @@ mod tests {
         for line in ["ssh", "ssh device new", "ssh device old old"] {
             assert!(parse(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn reads_which_key_to_use() {
+        for (line, key) in [
+            ("ssh device", LoginKey::Agent),
+            ("ssh device nokey", LoginKey::None),
+            ("ssh device key a.ppk old", LoginKey::File("a.ppk".into())),
+        ] {
+            let Ok(Connection::Ssh(ssh)) = parse(line) else {
+                panic!("{line} was not understood");
+            };
+            assert_eq!(ssh.settings.key, key, "{line}");
+        }
+        for line in ["ssh device key", "ssh device nokey key a"] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn paths_can_be_pasted() {
+        assert_eq!(
+            typed_path(" \"C:\\my keys\\a.ppk\" "),
+            Path::new("C:\\my keys\\a.ppk")
+        );
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(typed_path("~/.ssh/id"), home.join(".ssh/id"));
     }
 
     #[test]

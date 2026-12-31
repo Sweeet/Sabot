@@ -45,7 +45,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | Task | What to build | Features | Done when | Status |
 | --- | --- | --- | --- | --- |
 | 1.1 | SSH login with password and prompts, and host key checks | SSH-01, 03, 09, 14 | Login works, and a changed host key stops the connection | Needs Joe |
-| 1.2 | SSH keys and agent | SSH-04, 05, 15 | Login works with an OpenSSH key, a PPK key and an agent | To do |
+| 1.2 | SSH keys and agent | SSH-04, 05, 15 | Login works with an OpenSSH key, a PPK key and an agent | Built |
 | 1.3 | Old algorithms per session, with a connection log | SSH-10, 11, 26 · APP-13 | A login to an old device works, and a failed login says why | Needs Joe |
 | 1.4 | Telnet on any port, IPv6, local echo | PROT-01, 10 · TERM-20 | A TL1 login works on a port that doesn’t echo | Needs Joe |
 | 1.5 | Serial and send break | PROT-03 · EDIT-13 | A console cable session works, and break reaches the device | Needs Joe |

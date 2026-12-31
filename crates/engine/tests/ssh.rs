@@ -5,17 +5,20 @@ mod common;
 mod ssh_server;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::*;
 use engine::{
-    AlgorithmKind, Answer, CloseReason, HostKeyChange, KnownHosts, LoginPrompts, NotAsked,
-    OldAlgorithm, PendingQuestion, Question, Session, Size, Ssh, SshAddress, SshSettings, Status,
-    create_terminal,
+    Agent, AlgorithmKind, Answer, CloseReason, HostKeyChange, KnownHosts, LoginKey, LoginPrompts,
+    NotAsked, OldAlgorithm, PendingQuestion, Question, Session, Size, Ssh, SshAddress, SshSettings,
+    Status, create_terminal,
 };
-use russh::keys::{Algorithm, PrivateKey};
+use russh::keys::agent::client::AgentClient;
+use russh::keys::agent::{Constraint, server};
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::{MethodKind, Preferred, cipher, kex, mac};
 use ssh_server::*;
 use tempfile::TempDir;
@@ -27,6 +30,7 @@ struct Computer {
     folder: TempDir,
     hosts: KnownHosts,
     settings: SshSettings,
+    agents: Vec<Agent>,
 }
 
 impl Computer {
@@ -41,6 +45,7 @@ impl Computer {
             folder,
             hosts,
             settings,
+            agents: vec![],
         }
     }
 
@@ -55,6 +60,7 @@ impl Computer {
             address,
             known_hosts: self.hosts.clone(),
             settings: self.settings.clone(),
+            agents: self.agents.clone(),
         };
         Session::open(ssh, SIZE, create_terminal).unwrap()
     }
@@ -391,14 +397,390 @@ async fn repeated_wrong_passwords_end_the_login() {
 #[tokio::test]
 async fn a_login_method_we_lack_is_named() {
     let device = Device {
-        methods: vec![MethodKind::PublicKey],
+        methods: vec![MethodKind::HostBased],
         ..Device::default()
     };
     let device = device.start().await;
     let computer = Computer::new();
     computer.trust(&device, &ed25519(1));
     let why = failure(&computer.connect(&device)).await;
-    assert!(why.contains("publickey"), "{why}");
+    assert!(why.contains("hostbased"), "{why}");
+}
+
+const PASSPHRASE: &str = "only for tests";
+
+fn test_key(name: &str) -> PathBuf {
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../transport/tests/keys");
+    keys.join(name)
+}
+
+/// The key of `openssh_ed25519` and `ed25519_v3.ppk`.
+fn public_ed25519() -> PublicKey {
+    let text = fs::read_to_string(test_key("openssh_ed25519.pub")).unwrap();
+    text.parse().unwrap()
+}
+
+fn public_rsa() -> PublicKey {
+    let key = russh::keys::load_secret_key(test_key("openssh_rsa_no_passphrase"), None);
+    key.unwrap().public_key().clone()
+}
+
+/// A device that takes these keys or the password.
+fn device_with_keys(accepts: Vec<PublicKey>) -> Device {
+    Device {
+        methods: vec![MethodKind::PublicKey, MethodKind::Password],
+        accepts,
+        ..Device::default()
+    }
+}
+
+/// Checks that the next question is about a passphrase, answers it, and returns whether the last
+/// one was wrong.
+async fn unlock(session: &Session, passphrase: &str) -> bool {
+    let asked = next_question(session).await;
+    let Question::Passphrase { wrong, .. } = asked.question else {
+        panic!("expected a passphrase, got {asked:?}");
+    };
+    give(session, &asked, Answer::Passphrase(passphrase.into())).await;
+    wrong
+}
+
+fn logins(device: &Running) -> Vec<String> {
+    device.seen.borrow().logins.clone()
+}
+
+#[tokio::test]
+async fn key_files_log_in_after_their_passphrase() {
+    for name in ["openssh_ed25519", "ed25519_v3.ppk"] {
+        let device = device_with_keys(vec![public_ed25519()]).start().await;
+        let mut computer = Computer::new();
+        computer.trust(&device, &ed25519(1));
+        computer.settings.key = LoginKey::File(test_key(name));
+        let session = computer.connect(&device);
+        assert!(!unlock(&session, "wrong").await);
+        assert!(unlock(&session, PASSPHRASE).await);
+        wait_for_line(&session, "ready").await;
+        let expected = ["none admin", "offer ssh-ed25519", "signed ssh-ed25519"];
+        assert_eq!(logins(&device), expected, "{name}");
+        let log = session.connection_log().join("\n");
+        assert!(log.contains(name) && !log.contains(PASSPHRASE), "{log}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_does_not_help_leads_to_the_password() {
+    for (file, accepted, notice) in [
+        ("openssh_rsa_no_passphrase", true, "did not accept the key"),
+        ("missing.ppk", true, "can't be read"),
+        ("openssh_rsa_no_passphrase", false, "does not accept keys"),
+    ] {
+        let mut device = device_with_keys(vec![public_ed25519()]);
+        if !accepted {
+            device.methods = vec![MethodKind::Password];
+        }
+        let device = device.start().await;
+        let mut computer = Computer::new();
+        computer.trust(&device, &ed25519(1));
+        computer.settings.key = LoginKey::File(test_key(file));
+        let session = computer.connect(&device);
+        let login = log_in(&session, &[PASSWORD]).await;
+        let shown = login.notice.unwrap();
+        assert!(shown.contains(notice) && shown.contains(file), "{shown}");
+        wait_for_line(&session, "ready").await;
+    }
+
+    let device = device_with_keys(vec![]).start().await;
+    let mut computer = Computer::new();
+    computer.trust(&device, &ed25519(1));
+    computer.settings.key = LoginKey::File(test_key("openssh_ed25519"));
+    let session = computer.connect(&device);
+    for _ in 0..3 {
+        unlock(&session, "wrong").await;
+    }
+    let login = log_in(&session, &[PASSWORD]).await;
+    assert!(login.notice.unwrap().contains("wrong 3 times"));
+    wait_for_line(&session, "ready").await;
+}
+
+#[tokio::test]
+async fn a_key_can_be_the_first_of_two_steps() {
+    let device = Device {
+        two_steps: true,
+        ..device_with_keys(vec![public_rsa()])
+    };
+    let device = device.start().await;
+    let mut computer = Computer::new();
+    computer.trust(&device, &ed25519(1));
+    computer.settings.key = LoginKey::File(test_key("rsa_v3_no_passphrase.ppk"));
+    let session = computer.connect(&device);
+    let login = log_in(&session, &[PASSWORD]).await;
+    assert!(login.notice.unwrap().contains("one more login step"));
+    wait_for_line(&session, "ready").await;
+    // The strongest that the device says it takes.
+    assert!(logins(&device).contains(&"signed rsa-sha2-512".into()));
+}
+
+#[tokio::test]
+async fn sha_1_signatures_and_dsa_keys_need_old_algorithms() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("dsa");
+    let key = dsa();
+    let text = key.to_openssh(Default::default()).unwrap();
+    fs::write(&file, text.as_bytes()).unwrap();
+    // This device says that it takes nothing better.
+    let sha_1 = Preferred {
+        key: vec![Algorithm::Ed25519, Algorithm::Rsa { hash: None }].into(),
+        ..Preferred::default()
+    };
+    for (file, public, preferred, signed) in [
+        (file, key.public_key().clone(), None, "signed ssh-dss"),
+        (
+            test_key("openssh_rsa_no_passphrase"),
+            public_rsa(),
+            Some(sha_1),
+            "signed ssh-rsa",
+        ),
+    ] {
+        for old in [false, true] {
+            let mut device = device_with_keys(vec![public.clone()]);
+            if let Some(preferred) = &preferred {
+                device.preferred = preferred.clone();
+            } else {
+                device.preferred.key = vec![Algorithm::Ed25519, Algorithm::Dsa].into();
+            }
+            let device = device.start().await;
+            let mut computer = Computer::new();
+            computer.trust(&device, &ed25519(1));
+            computer.settings.key = LoginKey::File(file.clone());
+            computer.settings.old_algorithms = old;
+            let session = computer.connect(&device);
+            if !old {
+                let login = log_in(&session, &[PASSWORD]).await;
+                assert!(login.notice.unwrap().contains("needs old algorithms"));
+            }
+            wait_for_line(&session, "ready").await;
+            assert_eq!(logins(&device).contains(&signed.into()), old, "{signed}");
+        }
+    }
+}
+
+/// An agent with these keys. It refuses to sign with the ones marked so.
+async fn agent(folder: &TempDir, keys: &[(&PrivateKey, bool)]) -> Agent {
+    #[derive(Clone)]
+    struct AskFirst;
+    impl server::Agent for AskFirst {
+        fn confirm(
+            self,
+            _: Arc<PrivateKey>,
+        ) -> Box<dyn Future<Output = (Self, bool)> + Unpin + Send> {
+            Box::new(std::future::ready((self, false)))
+        }
+    }
+
+    #[cfg(unix)]
+    let (place, mut client) = {
+        let path = folder.path().join("agent");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let connections = futures::stream::unfold(listener, |listener| async {
+            let connection = listener.accept().await.map(|(stream, _)| stream);
+            Some((connection, listener))
+        });
+        tokio::spawn(server::serve(Box::pin(connections), AskFirst));
+        let client = AgentClient::connect_uds(&path).await.unwrap();
+        (Agent::Socket(path), client)
+    };
+    #[cfg(windows)]
+    let (place, mut client) = {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let unique = folder.path().file_name().unwrap().to_str().unwrap();
+        let name = format!(r"\\.\pipe\test-agent-{unique}");
+        let first = ServerOptions::new().create(&name).unwrap();
+        let state = (first, name.clone());
+        // Each connection needs a pipe of its own, and the next one has to be there already.
+        let connections = futures::stream::unfold(state, |(pipe, name)| async {
+            let connected = pipe.connect().await;
+            let next = ServerOptions::new().create(&name).unwrap();
+            Some((connected.map(|()| pipe), (next, name)))
+        });
+        tokio::spawn(server::serve(Box::pin(connections), AskFirst));
+        let client = AgentClient::connect_named_pipe(&name).await.unwrap();
+        (Agent::Pipe(name), client)
+    };
+    for (key, refuses) in keys {
+        let constraints: &[_] = if *refuses {
+            &[Constraint::Confirm]
+        } else {
+            &[]
+        };
+        client.add_identity(key, constraints).await.unwrap();
+    }
+    place
+}
+
+#[tokio::test]
+async fn an_agent_logs_in_without_a_question() {
+    let rsa = russh::keys::load_secret_key(test_key("openssh_rsa_no_passphrase"), None).unwrap();
+    for (key, signed) in [(ed25519(7), "ssh-ed25519"), (rsa, "rsa-sha2-512")] {
+        let device = device_with_keys(vec![key.public_key().clone()])
+            .start()
+            .await;
+        let mut computer = Computer::new();
+        computer.trust(&device, &ed25519(1));
+        computer.agents =
+            vec![agent(&computer.folder, &[(&ed25519(8), false), (&key, false)]).await];
+        let session = computer.connect(&device);
+        wait_for_line(&session, "ready").await;
+        assert!(logins(&device).contains(&format!("signed {signed}")));
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_help_leads_to_the_password() {
+    let refused = ed25519(7);
+    let device = device_with_keys(vec![refused.public_key().clone()])
+        .start()
+        .await;
+    let mut computer = Computer::new();
+    computer.trust(&device, &ed25519(1));
+    computer.agents = vec![agent(&computer.folder, &[(&refused, true)]).await];
+    let session = computer.connect(&device);
+    log_in(&session, &[PASSWORD]).await;
+    wait_for_line(&session, "ready").await;
+    let log = session.connection_log().join("\n");
+    assert!(log.contains("The agent did not sign"), "{log}");
+
+    // Without a password to fall back on, the reason is what counts.
+    let mut device = device_with_keys(vec![]);
+    device.methods = vec![MethodKind::PublicKey];
+    let device = device.start().await;
+    computer.trust(&device, &ed25519(1));
+    let why = failure(&computer.connect(&device)).await;
+    assert!(why.contains("has no key for it"), "{why}");
+    computer.agents.clear();
+    let why = failure(&computer.connect(&device)).await;
+    assert!(why.contains("No SSH agent is running"), "{why}");
+}
+
+#[tokio::test]
+async fn a_device_that_hangs_up_after_a_few_keys_is_explained() {
+    let device = Device {
+        patience: 2,
+        ..device_with_keys(vec![])
+    };
+    let device = device.start().await;
+    let mut computer = Computer::new();
+    computer.trust(&device, &ed25519(1));
+    let keys = [ed25519(7), ed25519(8), ed25519(9)];
+    computer.agents = vec![agent(&computer.folder, &keys.each_ref().map(|key| (key, false))).await];
+    let why = failure(&computer.connect(&device)).await;
+    assert!(why.contains("refused a key already"), "{why}");
+
+    computer.settings.key = LoginKey::None;
+    let session = computer.connect(&device);
+    log_in(&session, &[PASSWORD]).await;
+    wait_for_line(&session, "ready").await;
+}
+
+/// The real thing, with the files that people have, and a real agent.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn openssh_takes_our_keys() {
+    use std::process::{Command, Stdio};
+
+    const SSHD: &str = "/usr/sbin/sshd";
+    let folder = tempfile::tempdir().unwrap();
+    let [host_key, authorized, private, socket] =
+        ["host_key", "authorized", "private", "agent"].map(|name| folder.path().join(name));
+    let sshd = |mode: &str| {
+        let mut sshd = Command::new(SSHD);
+        sshd.args([mode, "-f", "/dev/null", "-h"]).arg(&host_key);
+        let authorized = authorized.display();
+        for option in [
+            format!("AuthorizedKeysFile={authorized}"),
+            "StrictModes=no".into(),
+            "PasswordAuthentication=no".into(),
+            "KbdInteractiveAuthentication=no".into(),
+        ] {
+            sshd.args(["-o", &option]);
+        }
+        sshd
+    };
+    fs::write(
+        &host_key,
+        ed25519(1).to_openssh(Default::default()).unwrap(),
+    )
+    .unwrap();
+    let only_us = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    fs::set_permissions(&host_key, only_us).unwrap();
+    // As root, it also needs a folder that only its service makes.
+    if !sshd("-t").status().is_ok_and(|status| status.success()) {
+        assert!(std::env::var_os("CI").is_none(), "{SSHD} can't start");
+        eprintln!("skipped, because {SSHD} can't start");
+        return;
+    }
+    let keys = [public_ed25519(), public_rsa()].map(|key| key.to_openssh().unwrap() + "\n");
+    fs::write(&authorized, keys.concat()).unwrap();
+    let user = Command::new("id").arg("-un").output().unwrap().stdout;
+    let user = String::from_utf8(user).unwrap();
+
+    fs::copy(test_key("openssh_rsa_no_passphrase"), &private).unwrap();
+    let only_us = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    fs::set_permissions(&private, only_us).unwrap();
+    let mut agent = Command::new("ssh-agent")
+        .args(["-D", "-a"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    within_limit("the agent", async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let added = Command::new("ssh-add")
+        .arg(&private)
+        .env("SSH_AUTH_SOCK", &socket)
+        .status();
+    assert!(added.unwrap().success());
+
+    for (key, signed) in [
+        (LoginKey::File(test_key("ed25519_v3.ppk")), "ssh-ed25519"),
+        (LoginKey::File(test_key("rsa_v2.ppk")), "rsa-sha2-512"),
+        (LoginKey::Agent, "rsa-sha2-512"),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut computer = Computer::new();
+        computer.agents = vec![Agent::Socket(socket.clone())];
+        computer.settings.key = key.clone();
+        let session = computer.connect_to(format!("{}@{address}", user.trim()).parse().unwrap());
+        let (stream, _) = within_limit("a connection", listener.accept())
+            .await
+            .unwrap();
+        let stream = stream.into_std().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let output = stream.try_clone().unwrap();
+        let mut serving = sshd("-i")
+            .stdin(std::os::fd::OwnedFd::from(stream))
+            .stdout(std::os::fd::OwnedFd::from(output))
+            .spawn()
+            .unwrap();
+
+        let asked = next_question(&session).await;
+        give(&session, &asked, Answer::TrustKey { save: false }).await;
+        if key != LoginKey::Agent {
+            unlock(&session, PASSPHRASE).await;
+        }
+        wait_for_status(&session, |status| *status != Status::Connecting).await;
+        let log = session.connection_log().join("\n");
+        assert_eq!(*session.status(), Status::Open, "{log}");
+        assert!(log.contains(&format!("with {signed}")), "{log}");
+        session.close();
+        serving.wait().unwrap();
+    }
+    agent.kill().unwrap();
+    agent.wait().unwrap();
 }
 
 /// A device that offers nothing newer than this.

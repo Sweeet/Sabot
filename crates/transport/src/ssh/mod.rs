@@ -4,6 +4,7 @@
 //! here follow one connection from the first address to the end of the shell.
 
 mod algorithms;
+mod keys;
 mod overheard;
 mod tied;
 
@@ -26,10 +27,12 @@ use crate::{
     Question, Secret, SshAddress, Transport, WindowSize, runtime,
 };
 use algorithms::{Missing, Offer, Remedy};
+use keys::Keys;
 use overheard::Overheard;
 use tied::Tied;
 
 pub use algorithms::{AlgorithmKind, AlgorithmLists, OldAlgorithm, SshSettings};
+pub use keys::{Agent, LoginKey};
 
 const TERMINAL: &str = "xterm-256color";
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
@@ -53,6 +56,8 @@ pub struct Ssh {
     pub address: SshAddress,
     pub known_hosts: KnownHosts,
     pub settings: SshSettings,
+    /// Asked for keys if the settings say so.
+    pub agents: Vec<Agent>,
 }
 
 impl Transport for Ssh {
@@ -155,7 +160,8 @@ impl Ssh {
                 Remedy::None(missing) => return Err(failed(nothing_in_common(&missing))),
             }
         };
-        self.authenticate(&mut connection, events).await?;
+        self.authenticate(&mut connection, settings.old_algorithms, events)
+            .await?;
         Ok(connection)
     }
 
@@ -176,7 +182,7 @@ impl Ssh {
                 log(events, "Old algorithms were allowed".into()).await;
                 Ok(())
             }
-            Answer::TrustKey { .. } | Answer::Login(_) => Err(CloseReason::Requested),
+            _ => Err(CloseReason::Requested),
         }
     }
 
@@ -259,6 +265,7 @@ impl Ssh {
     async fn authenticate(
         &self,
         connection: &mut Connection,
+        old_algorithms: bool,
         events: &mpsc::Sender<Event>,
     ) -> Result<()> {
         let user = match &self.address.user {
@@ -285,13 +292,27 @@ impl Ssh {
             .to_string(),
             user,
             notice: None,
+            keys: Keys::new(
+                self.settings.key.clone(),
+                self.agents.clone(),
+                old_algorithms,
+            ),
             connection,
             events,
         };
 
         // Asks what the device accepts. Some let you straight in.
         let mut outcome = login.none().await?;
+        if let Outcome::Refused { methods, .. } = &outcome
+            && !methods.contains(&MethodKind::PublicKey)
+            && let Some(file) = login.keys.file()
+        {
+            login.notice = Some(format!(
+                "The device does not accept keys, so {file} is not used."
+            ));
+        }
         let mut tries_left = [
+            (MethodKind::PublicKey, 1),
             (MethodKind::KeyboardInteractive, TRIES),
             (MethodKind::Password, TRIES),
         ];
@@ -313,13 +334,17 @@ impl Ssh {
                 .iter_mut()
                 .find(|(method, left)| *left > 0 && methods.contains(method));
             let Some((method, left)) = usable else {
-                return Err(no_method_left(&methods));
+                return Err(no_method_left(&methods, &login.keys.trouble));
             };
             *left -= 1;
-            outcome = if *method == MethodKind::Password {
-                login.password().await?
-            } else {
-                match login.keyboard_interactive().await? {
+            outcome = match method {
+                MethodKind::PublicKey => {
+                    // All of them were tried, unless this is only one step of the login.
+                    *left = 0;
+                    login.keys(methods).await?
+                }
+                MethodKind::Password => login.password().await?,
+                _ => match login.keyboard_interactive().await? {
                     Some(outcome) => outcome,
                     // It asked nothing, so trying again won't help.
                     None => {
@@ -329,16 +354,22 @@ impl Ssh {
                             partial: false,
                         }
                     }
-                }
+                },
             };
         }
     }
 }
 
-fn no_method_left(methods: &MethodSet) -> CloseReason {
+/// `key_trouble` says why no key worked.
+fn no_method_left(methods: &MethodSet, key_trouble: &str) -> CloseReason {
     let usable = [MethodKind::KeyboardInteractive, MethodKind::Password];
     if methods.is_empty() || methods.iter().any(|method| usable.contains(method)) {
         return failed("The login failed. The device did not accept the user name or password.");
+    }
+    if methods.contains(&MethodKind::PublicKey) {
+        return failed(format!(
+            "The device only accepts logins with a key. {key_trouble}"
+        ));
     }
     let names: Vec<&str> = methods.iter().map(Into::into).collect();
     failed(format!(
@@ -369,6 +400,7 @@ struct Login<'a> {
     user: String,
     /// Shown with the next question.
     notice: Option<String>,
+    keys: Keys,
     connection: &'a mut Connection,
     events: &'a mpsc::Sender<Event>,
 }
@@ -469,9 +501,16 @@ impl Login<'_> {
             instructions,
             prompts,
         };
+        match self.ask_anything(Question::Login(login)).await? {
+            Answer::Login(texts) => Ok(texts),
+            _ => Err(CloseReason::Requested),
+        }
+    }
+
+    async fn ask_anything(&mut self, question: Question) -> Result<Answer> {
         // A device hangs up if the answer takes too long.
         tokio::select! {
-            answer = ask_login(self.events, login) => answer,
+            answer = ask(self.events, question) => answer,
             end = why_it_ended(&mut self.connection.ended) => Err(ended_early(end)),
         }
     }
@@ -522,7 +561,7 @@ async fn ask(events: &mpsc::Sender<Event>, question: Question) -> Result<Answer>
 async fn ask_login(events: &mpsc::Sender<Event>, login: LoginPrompts) -> Result<Vec<Secret>> {
     match ask(events, Question::Login(login)).await? {
         Answer::Login(texts) => Ok(texts),
-        Answer::TrustKey { .. } | Answer::AllowOldAlgorithms => Err(CloseReason::Requested),
+        _ => Err(CloseReason::Requested),
     }
 }
 
@@ -758,9 +797,7 @@ impl Client {
         };
         let save = match ask(&self.events, question).await? {
             Answer::TrustKey { save } => save,
-            Answer::Login(_) | Answer::AllowOldAlgorithms => {
-                return Err(CloseReason::Requested);
-            }
+            _ => return Err(CloseReason::Requested),
         };
         if !save {
             return Ok(());
