@@ -20,10 +20,10 @@ The PRD says what to build and why. Each milestone also gets a short spec that s
 
 1. Start a fresh session and name the task number.
 2. Claude Code reads the milestone spec, then builds and tests the task.
-3. Joe checks the “Done when” result by hand.
-4. Commit, set the task's Status, and clear the session.
+3. Commit, set the task's Status, and clear the session.
+4. The “Done when” result is checked by hand when it suits, and then the task is `Done`.
 
-**Status** is `To do`, `In progress`, `Needs Joe` (built, waiting for Joe's check), `Done` or `Dropped`.
+**Status** is `To do`, `In progress`, `Built` (it works and the automated checks pass), `Done` (also tried by hand) or `Dropped`. A built task holds nothing up. What is left to try is in [BETA_TESTS.md](BETA_TESTS.md).
 
 ## M0: Prove it
 
@@ -44,11 +44,11 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 
 | Task | What to build | Features | Done when | Status |
 | --- | --- | --- | --- | --- |
-| 1.1 | SSH login with password and prompts, and host key checks | SSH-01, 03, 09, 14 | Login works, and a changed host key stops the connection | Needs Joe |
+| 1.1 | SSH login with password and prompts, and host key checks | SSH-01, 03, 09, 14 | Login works, and a changed host key stops the connection | Built |
 | 1.2 | SSH keys and agent | SSH-04, 05, 15 | Login works with an OpenSSH key, a PPK key and an agent | To do |
-| 1.3 | Old algorithms per session, with a connection log | SSH-10, 11, 26 · APP-13 | A login to an old device works, and a failed login says why | Needs Joe |
-| 1.4 | Telnet on any port, IPv6, local echo | PROT-01, 10 · TERM-20 | A TL1 login works on a port that doesn’t echo | Needs Joe |
-| 1.5 | Serial and send break | PROT-03 · EDIT-13 | A console cable session works, and break reaches the device | Needs Joe |
+| 1.3 | Old algorithms per session, with a connection log | SSH-10, 11, 26 · APP-13 | A login to an old device works, and a failed login says why | Built |
+| 1.4 | Telnet on any port, IPv6, local echo | PROT-01, 10 · TERM-20 | A TL1 login works on a port that doesn’t echo | Built |
+| 1.5 | Serial and send break | PROT-03 · EDIT-13 | A console cable session works, and break reaches the device | Built |
 | 1.6 | Quick Connect with a choice of local shells, tabs with status, anti-idle | CONN-01, 16 · UI-01, 05 · PROT-05 | Command Prompt, PowerShell and WSL each open in a tab. Keeping ten tabs connected moved to beta test 401 | Done |
 | 1.7 | Copy, paste, paste preview and delays | EDIT-01, 02, 04, 05, 14 | A 500-line config pastes into a serial console with nothing lost | Built |
 | 1.8 | Find and clear | EDIT-07, 12 | A regex search covers 128,000 lines without freezing | To do |

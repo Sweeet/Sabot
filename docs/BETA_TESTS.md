@@ -4,7 +4,7 @@ Things only real gear, a real desktop or a long day of use can show. The automat
 
 - **Ready after** is the task in [BUILD_PLAN.md](BUILD_PLAN.md) that builds the feature. A test can go out once that task is in the release.
 - **Numbers never change,** so a report can say "test 104". New tests take the next free number in their section.
-- These don't replace Joe's own "Done when" check on each task.
+- They include the "Done when" checks of tasks marked `Built`, which nobody has tried by hand yet.
 
 ## Most useful testers
 
