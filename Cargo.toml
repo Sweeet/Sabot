@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["ci/patched"]
 resolver = "3"
 members = ["crates/*"]
 
@@ -52,3 +53,6 @@ zeroize = "1.8"
 # Skipping debug info for dependencies makes builds faster and smaller.
 [profile.dev.package."*"]
 debug = false
+
+[patch.crates-io]
+gpui_platform_windows = { path = "ci/patched/win" }

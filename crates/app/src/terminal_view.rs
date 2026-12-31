@@ -140,13 +140,17 @@ pub fn grid_size(area: gpui::Size<Pixels>, window: &Window) -> GridSize {
     Layout::new(&terminal_font(), bounds, window).grid
 }
 
+fn try_size() -> Pixels {
+    std::env::var("TRY_SIZE").map_or(FONT_SIZE, |s| px(s.parse().unwrap()))
+}
+
 fn terminal_font() -> Font {
     Font {
         // A ligature would draw several cells as one.
         features: FontFeatures(Arc::new(
             ["calt", "liga", "clig"].map(|tag| (tag.into(), 0)).into(),
         )),
-        ..font(FONT)
+        ..font(std::env::var("TRY_FONT").unwrap_or(FONT.into()))
     }
 }
 
@@ -162,7 +166,7 @@ fn shape(text: &str, font: &Font, window: &Window) -> Arc<LineLayout> {
     // The text system keeps the layouts of the last frame, so unchanged text is only looked up.
     window
         .text_system()
-        .layout_line(SharedString::new(text), FONT_SIZE, &[run], None)
+        .layout_line(SharedString::new(text), try_size(), &[run], None)
 }
 
 fn color(Rgb { r, g, b }: Rgb) -> Hsla {

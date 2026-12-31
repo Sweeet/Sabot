@@ -54,6 +54,16 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::init(cx);
+            match std::env::var("TRY_TEXT").as_deref() {
+                Ok("gray") => cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale),
+                Ok("sub") => cx.set_text_rendering_mode(gpui::TextRenderingMode::Subpixel),
+                _ => {}
+            }
+            if let Ok(dir) = std::env::var("TRY_FONTS") {
+                let fonts = std::fs::read_dir(dir).unwrap();
+                let fonts = fonts.map(|f| std::fs::read(f.unwrap().path()).unwrap().into());
+                cx.text_system().add_fonts(fonts.collect()).unwrap();
+            }
             terminal_view::init(cx);
             workspace::init(cx);
             open_main_window(connection, smoke_test, cx);
