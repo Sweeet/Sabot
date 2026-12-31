@@ -1,12 +1,14 @@
 //! Our terminal interface and the engine adapter. Only this crate may name `alacritty_terminal` types.
 
 mod alacritty;
+mod find;
 mod palette;
 
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use find::{Direction, Found, InvalidPattern, Pattern};
 pub use palette::{Appearance, Palette};
 
 /// Lines of history per terminal. Each one is stored at full width, so at 200 columns a full
@@ -45,6 +47,16 @@ pub enum SelectionKind {
     Lines,
     /// The same columns of several lines.
     Block,
+}
+
+/// What to clear. The line with the cursor always stays, because the device doesn't know that
+/// anything was cleared and goes on typing there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clear {
+    /// Moves the lines above the cursor into the history.
+    Screen,
+    History,
+    Both,
 }
 
 /// Where the mouse is, for selecting.
@@ -94,6 +106,9 @@ pub struct Screen {
     pub title: Option<Arc<str>>,
     /// The selected columns of each visible row. No rows at all if nothing is selected.
     pub selection: Vec<Range<u16>>,
+    /// The columns of each visible row that match what is being looked for. No rows at all if
+    /// nothing is.
+    pub matches: Vec<Vec<Range<u16>>>,
 }
 
 impl Screen {
@@ -234,6 +249,28 @@ pub trait Terminal {
     fn selected_text(&self) -> Option<String> {
         None
     }
+
+    /// Marks everything that matches, and starts looking for the newest match that isn't below the
+    /// last one, or below what is in view. `None` ends finding, and leaves the last match selected.
+    fn find(&mut self, _pattern: Option<&Pattern>) -> Result<(), InvalidPattern> {
+        Ok(())
+    }
+
+    /// Starts looking for the next match from the selected one.
+    fn find_next(&mut self, _direction: Direction) {}
+
+    fn is_searching(&self) -> bool {
+        false
+    }
+
+    /// Goes on with the search until the time is up. Returns how it ended, once it has. A match is
+    /// then selected and in view.
+    fn go_on_searching(&mut self, _until: Instant) -> Option<Found> {
+        None
+    }
+
+    /// Does nothing on the alternate screen, which has no history and belongs to a program.
+    fn clear(&mut self, _what: Clear) {}
 
     /// Gets ready for another device: undoes what the last one switched on, such as the alternate
     /// screen and mouse reports, and starts a new line. The text and the history stay.

@@ -6,14 +6,15 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until};
 
 use crate::echo::{LocalEcho, Typed};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
-    Answer, Appearance, CloseReason, Event, IdleText, Input, Link, OUTPUT_QUEUE, PendingQuestion,
-    Place, Question, Screen, Scroll, SelectionKind, Sent, Size, Status, Terminal, Transport, View,
-    WindowSize,
+    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Found, IdleText, Input,
+    Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll, SelectionKind,
+    Sent, Size, Status, Terminal, Transport, View, WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -23,6 +24,12 @@ const FRAME: Duration = Duration::from_millis(8);
 
 /// Short enough for firewalls that drop a quiet connection after a few minutes.
 const KEEP_ALIVE: Duration = Duration::from_secs(60);
+
+/// How long to search before output and commands get their turn.
+const SEARCH_SLICE: Duration = Duration::from_millis(2);
+
+/// A search that is done sooner isn't announced, so that nothing flickers.
+const LONG_SEARCH: Duration = Duration::from_millis(300);
 
 type Subscriber = mpsc::Sender<Arc<[u8]>>;
 
@@ -47,6 +54,9 @@ pub(crate) enum Command {
     ExtendSelection(Place),
     ClearSelection,
     Copy(oneshot::Sender<Option<String>>),
+    Find(Option<Pattern>),
+    FindNext(Direction),
+    Clear(Clear),
     Connect(Box<dyn Transport>),
     Close,
 }
@@ -81,6 +91,11 @@ impl Publisher {
 
     fn paste(&self, pastes: &Pastes) {
         self.view.paste.store(pastes.progress().map(Arc::new));
+        self.changed.send_replace(());
+    }
+
+    fn finding(&self, finding: Option<Finding>) {
+        self.view.finding.store(finding.map(Arc::new));
         self.changed.send_replace(());
     }
 
@@ -126,6 +141,8 @@ pub(crate) struct Worker {
     typed: Typed,
     pastes: Pastes,
     pace: Pace,
+    /// When to say that the search is still going on.
+    announce_search_at: Option<Instant>,
     subscribers: Vec<Subscriber>,
     /// Subscribers that had no room for the latest output. No more is read until they take it.
     undelivered: Vec<(Subscriber, Arc<[u8]>)>,
@@ -169,6 +186,7 @@ impl Worker {
             typed: Typed::default(),
             pastes: Pastes::default(),
             pace: Pace::default(),
+            announce_search_at: None,
             subscribers,
             undelivered: Vec::new(),
             publisher,
@@ -256,6 +274,8 @@ impl Worker {
                 }
                 () = sleep_until(wake_at.unwrap_or_else(Instant::now)),
                     if wake_at.is_some() => {}
+                // Last, so that the search only waits when there is something else to do.
+                () = yield_now(), if self.terminal.is_searching() => {}
             }
             if self
                 .terminal
@@ -268,6 +288,7 @@ impl Worker {
                 self.paste_next();
             }
             self.send_if_quiet();
+            self.search();
             self.publish_if_due();
         }
         // Nobody is left to read this, but it records that the end was wanted.
@@ -362,6 +383,15 @@ impl Worker {
             Command::Copy(sender) => {
                 let _ = sender.send(self.terminal.selected_text());
             }
+            Command::Find(pattern) => self.find(pattern.as_ref()),
+            Command::FindNext(direction) => {
+                self.terminal.find_next(direction);
+                self.search_started();
+            }
+            Command::Clear(what) => {
+                self.terminal.clear(what);
+                self.mark_changed();
+            }
             Command::Connect(transport) => self.connect_again(transport),
             Command::Close => self.close(CloseReason::Requested),
         }
@@ -391,6 +421,42 @@ impl Worker {
                 self.deliver(bytes.into());
             }
             Event::Closed(reason) => self.close(reason),
+        }
+    }
+
+    fn find(&mut self, pattern: Option<&Pattern>) {
+        let ready = self.terminal.find(pattern);
+        self.search_started();
+        self.mark_changed();
+        match (pattern, ready) {
+            (None, _) => self.publisher.finding(None),
+            (_, Err(error)) => self.publisher.finding(Some(Finding::Invalid(error))),
+            // The last result stays until there is a new one.
+            (Some(_), Ok(())) => {}
+        }
+    }
+
+    fn search_started(&mut self) {
+        let searching = self.terminal.is_searching();
+        self.announce_search_at = searching.then(|| Instant::now() + LONG_SEARCH);
+    }
+
+    /// Goes on with a search for a moment, if there is one.
+    fn search(&mut self) {
+        if !self.terminal.is_searching() {
+            return;
+        }
+        let now = Instant::now();
+        let until = now + SEARCH_SLICE;
+        if let Some(found) = self.terminal.go_on_searching(until.into_std()) {
+            // The screen first, so that a reader that sees the result can also see the match.
+            self.publish();
+            self.publisher.finding(Some(match found {
+                Found::Match { wrapped } => Finding::Match { wrapped },
+                Found::Nothing => Finding::Nothing,
+            }));
+        } else if self.announce_search_at.take_if(|at| now >= *at).is_some() {
+            self.publisher.finding(Some(Finding::Searching));
         }
     }
 

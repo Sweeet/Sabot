@@ -2,9 +2,9 @@
 
 use std::io;
 
-use engine::IdleText;
+use engine::{Clear, IdleText};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity, FocusHandle, Hsla,
+    Anchor, AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, WindowDecorations, WindowOptions, actions, div, prelude::FluentBuilder as _, px,
@@ -12,6 +12,7 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
+    menu::DropdownMenu as _,
     tooltip::Tooltip,
 };
 
@@ -41,11 +42,15 @@ actions!(
         PreviousTab,
         ZoomIn,
         ZoomOut,
-        ResetZoom
+        ResetZoom,
+        Find,
+        ClearScreen,
+        ClearScrollback,
+        ClearBoth
     ]
 );
 
-/// Shift is there because devices use Ctrl+K and Ctrl+W themselves. Nothing uses Ctrl+Tab.
+/// Shift is there because devices use Ctrl+K, Ctrl+W, Ctrl+F and Ctrl+L themselves. Nothing uses Ctrl+Tab.
 const QUICK_CONNECT_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-k"
 } else {
@@ -55,6 +60,16 @@ const CLOSE_TAB_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-w"
 } else {
     "ctrl-shift-w"
+};
+const FIND_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-shift-f"
+};
+const CLEAR_SCREEN_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-l"
+} else {
+    "ctrl-shift-l"
 };
 /// As people read them.
 const QUICK_CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
@@ -91,6 +106,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(main_key!("-+"), ZoomIn, Some(CONTEXT)),
         KeyBinding::new(main_key!("--"), ZoomOut, Some(CONTEXT)),
         KeyBinding::new(main_key!("-0"), ResetZoom, Some(CONTEXT)),
+        KeyBinding::new(FIND_KEYS, Find, Some(CONTEXT)),
+        KeyBinding::new(CLEAR_SCREEN_KEYS, ClearScreen, Some(CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(CONTEXT)),
     ]);
@@ -315,6 +332,45 @@ impl Workspace {
         }
     }
 
+    fn find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Quick Connect and the settings cover the terminal, and have the keyboard.
+        if self.quick_connect.is_none()
+            && self.settings.is_none()
+            && let Some(view) = self.active_view()
+        {
+            view.clone()
+                .update(cx, |view, cx| view.open_find(window, cx));
+        }
+    }
+
+    fn clear(&self, what: Clear, cx: &App) {
+        if let Some(view) = self.active_view() {
+            view.read(cx).clear(what);
+        }
+    }
+
+    /// What can be done with the terminal in use.
+    fn terminal_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let workspace = cx.weak_entity();
+        Button::new("terminal-menu")
+            .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
+            .ghost()
+            .size(px(22.))
+            .tab_stop(false)
+            .tooltip("Find and clear")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let can_clear = workspace.upgrade().is_some_and(|workspace| {
+                    let view = workspace.read(cx).active_view();
+                    view.is_some_and(|view| view.read(cx).can_clear())
+                });
+                menu.menu("Find", Box::new(Find))
+                    .separator()
+                    .menu_with_disabled("Clear screen", Box::new(ClearScreen), !can_clear)
+                    .menu_with_disabled("Clear scrollback", Box::new(ClearScrollback), !can_clear)
+                    .menu_with_disabled("Clear both", Box::new(ClearBoth), !can_clear)
+            })
+    }
+
     /// Something is wrong with the settings.
     fn problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let problem = cx.global::<Preferences>().problem()?.clone();
@@ -499,6 +555,8 @@ impl Workspace {
                     .children(tabs),
             )
             .child(div().flex_none().px_1().child(add))
+            .child(div().flex_1())
+            .child(div().flex_none().px_1().child(self.terminal_menu(cx)))
     }
 
     fn nothing_open(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -606,6 +664,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1), cx)))
             .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.zoom(None, cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &ClearScreen, _, cx| this.clear(Clear::Screen, cx)))
+            .on_action(
+                cx.listener(|this, _: &ClearScrollback, _, cx| this.clear(Clear::History, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ClearBoth, _, cx| this.clear(Clear::Both, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close(this.active, window, cx);
             }))
@@ -958,5 +1022,109 @@ mod tests {
         expect(&mut device, "first\rsecond\r");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+    }
+
+    /// Waits for the screen of the tab in use.
+    #[track_caller]
+    fn wait_for_screen(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        matches: impl Fn(&engine::Screen) -> bool,
+    ) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let screen = workspace.read_with(cx, |workspace, cx| {
+                workspace.active_view().unwrap().read(cx).screen()
+            });
+            if matches(&screen) {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{:?}, {:?}",
+                screen.selection,
+                screen.matches
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn find_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        // Without a tab there is nothing to search.
+        cx.simulate_keystrokes(FIND_KEYS);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let text = "link up\r\nlink down\r\n";
+        print(&workspace, &mut device, text, "link up", cx);
+
+        // Which line has the current match, with both marked.
+        let current = |line: &'static str| {
+            move |screen: &engine::Screen| {
+                let row = screen.selection.iter().position(|row| !row.is_empty());
+                screen.matches.iter().flatten().count() == 2
+                    && row.is_some_and(|row| screen.lines[row] == line)
+            }
+        };
+        cx.simulate_keystrokes(FIND_KEYS);
+        cx.simulate_input("LINK");
+        wait_for_screen(&workspace, cx, current("link down"));
+        cx.simulate_keystrokes("enter");
+        wait_for_screen(&workspace, cx, current("link up"));
+        cx.simulate_keystrokes("shift-enter");
+        wait_for_screen(&workspace, cx, current("link down"));
+
+        // A click in the box isn't one in the terminal below it.
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let input = point(width - px(300.), first_cell().y);
+        cx.simulate_click(input, Modifiers::none());
+        cx.simulate_keystrokes("enter");
+        wait_for_screen(&workspace, cx, current("link up"));
+
+        // The match stays selected, to copy it.
+        cx.simulate_keystrokes("escape");
+        wait_for_screen(&workspace, cx, |screen| {
+            screen.matches.is_empty() && !screen.selection.is_empty()
+        });
+        cx.simulate_input("k");
+        expect(&mut device, "k");
+
+        // The next search starts with the last text, which typing replaces.
+        cx.simulate_keystrokes(FIND_KEYS);
+        wait_for_screen(&workspace, cx, |s| s.matches.iter().flatten().count() == 2);
+        cx.simulate_input("down");
+        wait_for_screen(&workspace, cx, |s| s.matches.iter().flatten().count() == 1);
+    }
+
+    #[gpui::test]
+    fn clearing_works_from_the_menu_and_by_key(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let text = "one\r\ntwo\r\n$ ";
+        print(&workspace, &mut device, text, "one", cx);
+        cx.simulate_keystrokes(CLEAR_SCREEN_KEYS);
+        wait_for_screen(&workspace, cx, |s| {
+            s.lines[0] == "$" && s.history_lines >= 2
+        });
+
+        // The third item is "Clear scrollback".
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let menu = point(width - px(15.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.);
+        cx.simulate_click(menu, Modifiers::none());
+        cx.simulate_keystrokes("down down down enter");
+        wait_for_screen(&workspace, cx, |s| {
+            s.lines[0] == "$" && s.history_lines == 0
+        });
+        cx.simulate_input("k");
+        expect(&mut device, "k");
+
+        // Finding from the menu leaves the keyboard in the box.
+        cx.simulate_click(menu, Modifiers::none());
+        cx.simulate_keystrokes("down enter");
+        cx.simulate_input("$");
+        wait_for_screen(&workspace, cx, |s| s.matches.iter().flatten().count() == 1);
     }
 }

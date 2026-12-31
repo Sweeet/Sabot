@@ -5,7 +5,8 @@ use std::io;
 use std::sync::Arc;
 
 use engine::{
-    CloseReason, HostKeyChange, IdleText, PasteDelays, PasteProgress, Session, Size, Status,
+    Clear, CloseReason, HostKeyChange, IdleText, PasteDelays, PasteProgress, Pattern, Session,
+    Size, Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
@@ -19,6 +20,7 @@ use gpui_kit::component::{
 
 use crate::connection::Connection;
 use crate::connection_log;
+use crate::find::{FindBar, FindClosed};
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent};
 use crate::preferences::Preferences;
@@ -34,7 +36,9 @@ pub struct SessionView {
     log: Arc<Vec<Arc<str>>>,
     form: Option<Entity<QuestionForm>>,
     paste_form: Option<Entity<PasteForm>>,
-    /// The ones last used in this tab.
+    find: Option<Entity<FindBar>>,
+    /// What was looked for last.
+    pattern: Pattern,
     /// Chosen in the preview for this tab. Otherwise the settings have them.
     paste_delays: Option<PasteDelays>,
     pasting: Option<Arc<PasteProgress>>,
@@ -105,6 +109,8 @@ impl SessionView {
             _follow: Self::follow(&session, window, cx),
             paste_delays: None,
             paste_form: None,
+            find: None,
+            pattern: Pattern::default(),
             pasting: None,
             connection,
             session,
@@ -183,6 +189,36 @@ impl SessionView {
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
         (self.terminal).update(cx, |terminal, cx| terminal.focus(window, cx));
+    }
+
+    /// Opens the box for finding text, or goes back to it.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.focus(window, cx));
+            return;
+        }
+        let (session, pattern) = (self.session.clone(), self.pattern.clone());
+        let find = cx.new(|cx| FindBar::new(session, pattern, window, cx));
+        // It lives as long as the box.
+        cx.subscribe_in(&find, window, |this, find, _: &FindClosed, window, cx| {
+            this.pattern = find.read(cx).pattern().clone();
+            this.find = None;
+            this.session.find(None);
+            this.focus_terminal(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.find = Some(find);
+        cx.notify();
+    }
+
+    pub fn clear(&self, what: Clear) {
+        self.session.clear(what);
+    }
+
+    /// A full-screen program has no history, and wouldn't know that its screen is gone.
+    pub fn can_clear(&self) -> bool {
+        !self.session.screen().modes.alternate_screen
     }
 
     /// Sends one line at once, and shows several first.
@@ -492,14 +528,17 @@ impl Render for SessionView {
         // At the top, because the newest lines are at the bottom.
         let pasting = (self.pasting.as_ref())
             .and_then(|pasting| paste::progress(pasting, &self.session, cx))
-            .map(|pasting| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .right(px(12.))
-                    .occlude()
-                    .child(pasting)
-            });
+            .map(|pasting| div().occlude().child(pasting));
+        let find = (self.find.clone()).map(|find| div().occlude().child(find));
+        let corner = div()
+            .absolute()
+            .top_0()
+            .right(px(12.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .children(find)
+            .children(pasting);
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
         div()
@@ -508,7 +547,7 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
-            .children(pasting)
+            .child(corner)
             .children(strip.map(|strip| {
                 if closed {
                     strip.flex_none().max_h(relative(0.6))

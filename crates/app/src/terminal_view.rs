@@ -12,8 +12,8 @@ use engine::{
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Font, FontFeatures, FontStyle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, LineLayout, Modifiers,
+    EventEmitter, FocusHandle, Font, FontFeatures, FontStyle, FontWeight, Hitbox, HitboxBehavior,
+    Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, LineLayout, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, ParentElement as _,
     PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, Task,
     TextRun, UTF16Selection, UnderlineStyle, Window, black, canvas, div, fill, font, outline,
@@ -650,17 +650,17 @@ impl Render for TerminalView {
                             let layout = Layout::new(&this.look, bounds, window);
                             this.area = Some(bounds.size);
                             this.resize(layout.grid);
-                            layout
+                            (layout, window.insert_hitbox(bounds, HitboxBehavior::Normal))
                         })
                     },
-                    move |bounds, layout, window, cx| {
+                    move |bounds, (layout, hitbox), window, cx| {
                         painting.paint(&layout, window);
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, view.clone()),
                             cx,
                         );
-                        listen_to_mouse(view, bounds, layout, window);
+                        listen_to_mouse(view, hitbox, layout, window);
                     },
                 )
                 .size_full(),
@@ -677,14 +677,15 @@ struct MousePosition {
 
 fn listen_to_mouse(
     view: Entity<TerminalView>,
-    bounds: Bounds<Pixels>,
+    hitbox: Hitbox,
     layout: Layout,
     window: &mut Window,
 ) {
     window.on_mouse_event({
-        let view = view.clone();
-        move |event: &MouseDownEvent, phase, _, cx: &mut App| {
-            if phase.bubble() && bounds.contains(&event.position) {
+        let (view, hitbox) = (view.clone(), hitbox.clone());
+        move |event: &MouseDownEvent, phase, window, cx: &mut App| {
+            // Not on something that covers the terminal, such as the box for finding text.
+            if phase.bubble() && hitbox.is_hovered(window) {
                 let action = MouseAction::Press(event.button);
                 let event = MousePosition {
                     position: event.position,
@@ -711,11 +712,9 @@ fn listen_to_mouse(
         }
     });
     window.on_mouse_event({
-        let view = view.clone();
-        move |event: &MouseMoveEvent, phase, _, cx: &mut App| {
-            if phase.bubble()
-                && (bounds.contains(&event.position) || event.pressed_button.is_some())
-            {
+        let (view, hitbox) = (view.clone(), hitbox.clone());
+        move |event: &MouseMoveEvent, phase, window, cx: &mut App| {
+            if phase.bubble() && (hitbox.is_hovered(window) || event.pressed_button.is_some()) {
                 let action = MouseAction::Move(event.pressed_button);
                 let event = MousePosition {
                     position: event.position,
@@ -726,8 +725,8 @@ fn listen_to_mouse(
             }
         }
     });
-    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx: &mut App| {
-        if phase.bubble() && bounds.contains(&event.position) {
+    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx: &mut App| {
+        if phase.bubble() && hitbox.should_handle_scroll(window) {
             view.update(cx, |this, cx| this.wheel(event, &layout, cx));
         }
     });
@@ -758,11 +757,26 @@ impl Painting {
             }
         });
         window.paint_layer(|window| {
-            for (row, columns) in self.screen.selection.iter().enumerate() {
-                if !columns.is_empty() {
-                    let count = columns.end - columns.start;
-                    let cells = layout.cells(columns.start, row as u16, count);
-                    window.paint_quad(fill(cells, self.selected));
+            let mut mark = |row: usize, columns: &Range<u16>, color: Hsla, border: Pixels| {
+                let count = columns.end - columns.start;
+                let cells = layout.cells(columns.start, row as u16, count);
+                let quad = fill(cells, color);
+                window.paint_quad(quad.border_widths(border).border_color(theme::YELLOW));
+            };
+            let selection = &self.screen.selection;
+            for (row, matches) in self.screen.matches.iter().enumerate() {
+                for columns in matches {
+                    // The match that was found last is selected too.
+                    let current = selection.get(row) == Some(columns);
+                    let (strength, border) = if current { (0.35, 1.) } else { (0.2, 0.) };
+                    let yellow = Hsla::from(theme::YELLOW);
+                    mark(row, columns, yellow.opacity(strength), px(border));
+                }
+            }
+            for (row, columns) in selection.iter().enumerate() {
+                let found = (self.screen.matches.get(row)).is_some_and(|m| m.contains(columns));
+                if !columns.is_empty() && !found {
+                    mark(row, columns, self.selected, px(0.));
                 }
             }
         });
@@ -1178,7 +1192,7 @@ mod tests {
             // Ours are on top. They must be keys that devices have no use for.
             crate::workspace::init(cx);
             let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
-            assert_eq!(ours.len(), 9, "{ours:?}");
+            assert_eq!(ours.len(), 11, "{ours:?}");
         });
     }
 }

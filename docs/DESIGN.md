@@ -48,12 +48,22 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - The current tab always shows its close button. Others show it while the mouse is over them. Middle click closes too.
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
 - **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
+- **The "..." menu** at the right end has Find and the three ways to clear, for the terminal in use.
 
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
 - **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel.
 - **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds.
+
+## Find
+
+A small box in the top right corner of the terminal, away from the newest lines. It has the text, "Match case", "Regular expression", older, newer and close.
+
+- Every match in view is yellow at 20%. The current one is stronger and has a yellow outline, so that color isn't the only difference.
+- A line below says when there is no match, when the regex is wrong, or when the search continued from the other end. Otherwise the box is one row.
+- A match under the box or near the bottom edge is scrolled to the middle. Otherwise the view stays where it is.
+- Opening it again in the same tab starts with the last text, selected, so that typing replaces it.
 
 ## Button bar
 

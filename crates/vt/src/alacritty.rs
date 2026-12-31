@@ -16,9 +16,11 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Processor};
 
+use crate::find::Finder;
 use crate::{
-    Appearance, BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Palette, Place,
-    Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline,
+    Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, InvalidPattern, Modes,
+    MouseEncoding, MouseEvents, Palette, Pattern, Place, Rgb, Run, Screen, Scroll, SelectionKind,
+    Size, Style, Terminal, Underline,
 };
 
 /// Everything a program can switch on and leave on when its connection drops.
@@ -33,6 +35,8 @@ pub(crate) struct Alacritty {
     title: Option<Arc<str>>,
     history_lines: usize,
     palette: Palette,
+    /// While something is being looked for.
+    finder: Option<Finder>,
 }
 
 /// Collects what the terminal reports while it parses, in order.
@@ -75,7 +79,63 @@ impl Alacritty {
             title: None,
             history_lines,
             palette: Palette::default(),
+            finder: None,
         }
+    }
+
+    fn is_alternate(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    fn restart_search(&mut self) {
+        if let Some(finder) = &mut self.finder {
+            finder.restart(&self.term);
+        }
+    }
+
+    /// Scrolls so that the start of the selection can be seen, with some lines around it.
+    fn show_selection(&mut self) {
+        let selection = self.term.selection.as_ref();
+        let Some(range) = selection.and_then(|selection| selection.to_range(&self.term)) else {
+            return;
+        };
+        let rows = self.term.screen_lines() as i32;
+        // Enough that the box for finding text, in the top corner, doesn't cover it.
+        let around = 3.min(rows / 4);
+        let line = range.start.line.0;
+        let row = line + self.term.grid().display_offset() as i32;
+        // The newest lines have nothing below them.
+        let lowest = if line >= rows - around {
+            rows
+        } else {
+            rows - around
+        };
+        if row < around || row >= lowest {
+            self.scroll(Scroll::To((rows / 2 - line).max(0) as usize));
+        }
+    }
+
+    /// Moves the lines above the cursor's line into the history, and drops what is below it.
+    fn clear_screen(&mut self) {
+        let wraps = |line: Line, term: &Term<Events>| {
+            let last = &term.grid()[line][term.last_column()];
+            last.flags.contains(Flags::WRAPLINE)
+        };
+        let rows = self.term.screen_lines() as i32;
+        let cursor = self.term.grid().cursor.point.line;
+        let (mut first, mut last) = (cursor, cursor);
+        while first > 0 && wraps(first - 1, &self.term) {
+            first -= 1;
+        }
+        while last < rows - 1 && wraps(last, &self.term) {
+            last += 1;
+        }
+        let grid = self.term.grid_mut();
+        if last < rows - 1 {
+            grid.reset_region(last + 1..);
+        }
+        grid.scroll_up(&(Line(0)..Line(rows)), first.0 as usize);
+        grid.cursor.point.line -= first;
     }
 
     fn colors(&self) -> ScreenColors<'_> {
@@ -178,12 +238,17 @@ impl Alacritty {
 
 impl Terminal for Alacritty {
     fn feed(&mut self, bytes: &[u8], replies: &mut Vec<u8>) {
+        let was_alternate = self.is_alternate();
         self.parser.advance(&mut self.term, bytes);
+        if self.is_alternate() != was_alternate {
+            self.restart_search();
+        }
         self.handle_events(replies);
     }
 
     fn resize(&mut self, size: Size) {
         self.term.resize(size);
+        self.restart_search();
     }
 
     fn scroll(&mut self, scroll: Scroll) {
@@ -275,6 +340,9 @@ impl Terminal for Alacritty {
             modes: modes(*self.term.mode()),
             title: self.title.clone(),
             selection: self.selection(),
+            matches: (self.finder.as_ref())
+                .map(|finder| finder.in_view(&self.term))
+                .unwrap_or_default(),
         }
     }
 
@@ -328,10 +396,51 @@ impl Terminal for Alacritty {
         Some(text)
     }
 
+    fn find(&mut self, pattern: Option<&Pattern>) -> Result<(), InvalidPattern> {
+        self.finder = None;
+        if let Some(pattern) = pattern {
+            let mut finder = Finder::new(pattern)?;
+            finder.start(None, &self.term);
+            self.finder = Some(finder);
+        }
+        Ok(())
+    }
+
+    fn find_next(&mut self, direction: Direction) {
+        if let Some(finder) = &mut self.finder {
+            finder.start(Some(direction), &self.term);
+        }
+    }
+
+    fn is_searching(&self) -> bool {
+        self.finder.as_ref().is_some_and(Finder::is_searching)
+    }
+
+    fn go_on_searching(&mut self, until: Instant) -> Option<Found> {
+        let found = self.finder.as_mut()?.go_on(until, &mut self.term)?;
+        self.show_selection();
+        Some(found)
+    }
+
+    fn clear(&mut self, what: Clear) {
+        if self.is_alternate() {
+            return;
+        }
+        if what != Clear::History {
+            self.clear_screen();
+        }
+        if what != Clear::Screen {
+            self.term.grid_mut().clear_history();
+        }
+        self.term.selection = None;
+        self.term.scroll_display(grid::Scroll::Bottom);
+        self.restart_search();
+    }
+
     fn start_over(&mut self) {
         // The last output can have ended in the middle of an escape sequence.
         self.parser = Processor::new();
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+        if self.is_alternate() {
             self.term.swap_alt();
         }
         // Setting the margins moves the cursor.
@@ -342,6 +451,7 @@ impl Terminal for Alacritty {
             self.echo_enter();
         }
         self.term.scroll_display(grid::Scroll::Bottom);
+        self.restart_search();
         self.events.0.take();
         self.title = None;
     }
@@ -399,7 +509,11 @@ impl Terminal for Alacritty {
 
     fn release_held(&mut self, replies: &mut Vec<u8>) {
         if self.held_until().is_some() {
+            let was_alternate = self.is_alternate();
             self.parser.stop_sync(&mut self.term);
+            if self.is_alternate() != was_alternate {
+                self.restart_search();
+            }
             self.handle_events(replies);
         }
     }

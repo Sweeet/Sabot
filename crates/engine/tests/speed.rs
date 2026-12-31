@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use bench::{check, colored, fastest, limit, plain};
 use common::*;
-use engine::{Event, HISTORY_LINES, Input, Link, MAX_OUTPUT, Session, Size, create_terminal};
+use engine::{
+    Event, Finding, HISTORY_LINES, Input, Link, MAX_OUTPUT, Pattern, Session, Size, create_terminal,
+};
 
 const LARGE: Size = Size {
     columns: 200,
@@ -117,4 +119,60 @@ async fn speed_of_typing() {
 
     assert!(echo < LIMIT, "a key and its echo took {echo:?}");
     assert!(key < LIMIT, "a key during a flood took {key:?}");
+}
+
+/// A regex that matches nothing has to look at the whole history.
+#[tokio::test]
+#[ignore = "speed check"]
+async fn speed_of_finding() {
+    // A piece of the search and waiting for the next frame.
+    const LIMIT: Duration = Duration::from_millis(20);
+
+    let (session, link) = open().await;
+    let text = plain(200, 8_000);
+    for _ in 0..=HISTORY_LINES / 8_000 {
+        show(&session, &link, &text, "full").await;
+    }
+    assert_eq!(session.screen().history_lines, HISTORY_LINES);
+    let find = || {
+        session.find(Some(Pattern {
+            text: r"(up,|down) +MTU \d{9}".into(),
+            regex: true,
+            match_case: false,
+        }));
+    };
+    let nothing = || session.finding().as_deref() == Some(&Finding::Nothing);
+    let mut changes = session.changes();
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        session.find(None);
+        while session.finding().is_some() {
+            changes.changed().await;
+        }
+        let started = Instant::now();
+        find();
+        while !nothing() {
+            changes.changed().await;
+        }
+        best = best.min(started.elapsed());
+    }
+    check("finding in a full history", best, limit(85., 32.));
+
+    // Output still gets to the screen meanwhile.
+    let mut echoes = Vec::new();
+    for typed in 1..=30 {
+        session.find(None);
+        while session.finding().is_some() {
+            changes.changed().await;
+        }
+        find();
+        let started = Instant::now();
+        print(&link, "x").await;
+        wait_for_screen(&session, |s| s.lines.last().unwrap().len() == typed).await;
+        echoes.push(started.elapsed());
+        assert!(!nothing(), "the search was over before the echo");
+    }
+    let echo = median(echoes);
+    println!("an echo during a search: {echo:.2?} of {LIMIT:.2?} allowed");
+    assert!(echo < LIMIT, "an echo during a search took {echo:?}");
 }

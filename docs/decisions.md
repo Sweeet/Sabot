@@ -127,3 +127,13 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Zoom is for one tab and isn't saved.** The size for every tab is a setting.
 - **Text on a named color turns black or white if it would be hard to read,** because the theme's bright red would otherwise hide white text. Exact colors, and text made invisible on purpose, stay as the device asked.
 - **There is no theme setting yet,** because there is one theme.
+
+**28. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
+
+- **We search with the `regex` crate instead of alacritty_terminal's own search.** Ours can stop after 2 ms and go on later, gives error messages that people can read, and has no patterns that make it take forever. It only needs the text of a line, so it would work with another terminal engine too.
+- **Enter goes up, to older matches,** because the newest output is at the bottom and that is where people start.
+- **The current match is the selection.** It can be copied, and alacritty_terminal already keeps a selection in place while lines scroll.
+- **Upper and lower case are the same unless "Match case" is on.** Guessing from the text would surprise people.
+- **Clearing the screen keeps the cursor's line and moves the rest into the history,** so nothing is lost by accident. Only "Clear scrollback" and "Clear both" delete anything.
+- **Clear screen has a key and the other two don't,** because they can't be undone.
+- **A small "..." menu in the tab bar** holds these until there are real menus.

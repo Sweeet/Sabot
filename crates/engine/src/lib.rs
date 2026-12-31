@@ -28,9 +28,9 @@ pub use transport::{
     serial_ports,
 };
 pub use vt::{
-    Appearance, BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents,
-    Palette, Place, Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline,
-    create_terminal,
+    Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES,
+    InvalidPattern, Modes, MouseEncoding, MouseEvents, Palette, Pattern, Place, Rgb, Run, Screen,
+    Scroll, SelectionKind, Size, Style, Terminal, Underline, create_terminal,
 };
 
 use paste::{PIECE, Paste};
@@ -86,6 +86,20 @@ pub struct IdleText {
     pub text: Vec<u8>,
 }
 
+/// How the latest search is going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finding {
+    /// Only said when it takes long enough to notice.
+    Searching,
+    /// The match is selected and in view.
+    Match {
+        /// The search went past one end of the history and on from the other.
+        wrapped: bool,
+    },
+    Nothing,
+    Invalid(InvalidPattern),
+}
+
 /// A handle to one session. Clones share the session, and dropping the last one closes it.
 #[derive(Clone)]
 pub struct Session {
@@ -101,6 +115,7 @@ struct View {
     question: ArcSwapOption<PendingQuestion>,
     log: ArcSwap<Vec<Arc<str>>>,
     paste: ArcSwapOption<PasteProgress>,
+    finding: ArcSwapOption<Finding>,
     /// Pastes that the worker hasn't finished, including ones it hasn't heard of yet.
     pastes: AtomicUsize,
     echoes: AtomicBool,
@@ -168,6 +183,7 @@ impl Session {
             question: ArcSwapOption::empty(),
             log: ArcSwap::default(),
             paste: ArcSwapOption::empty(),
+            finding: ArcSwapOption::empty(),
             pastes: AtomicUsize::new(0),
             echoes: AtomicBool::new(false),
             input: ArcSwap::from_pointee(input),
@@ -280,6 +296,30 @@ impl Session {
         let (sender, text) = oneshot::channel();
         self.command(Command::Copy(sender));
         async move { text.await.ok().flatten() }
+    }
+
+    /// Marks everything that matches in [`Screen::matches`] and looks for the newest match, from
+    /// the last one or else from the bottom of the view. The whole history is searched while
+    /// output and typing go on. `None` ends finding, and leaves the last match selected.
+    ///
+    /// [`Session::finding`] says how it went.
+    pub fn find(&self, pattern: Option<Pattern>) {
+        self.command(Command::Find(pattern));
+    }
+
+    /// Looks for the next match, and goes on from the other end of the history if it has to.
+    pub fn find_next(&self, direction: Direction) {
+        self.command(Command::FindNext(direction));
+    }
+
+    /// How the latest search went. `None` until the first one has ended.
+    pub fn finding(&self) -> Option<Arc<Finding>> {
+        self.view.finding.load_full()
+    }
+
+    /// Clears what is shown here. The device isn't told.
+    pub fn clear(&self, what: Clear) {
+        self.command(Command::Clear(what));
     }
 
     /// Connects again after the session has closed. The screen and the history stay, and the new

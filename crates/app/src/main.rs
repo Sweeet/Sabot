@@ -4,6 +4,7 @@
 mod boxes;
 mod connection;
 mod connection_log;
+mod find;
 mod keys;
 mod panel;
 mod paste;
