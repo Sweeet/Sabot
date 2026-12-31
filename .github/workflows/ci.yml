@@ -71,6 +71,13 @@ jobs:
       - name: Speed checks
         run: cargo test --workspace --locked --release speed -- --ignored --test-threads=1 --nocapture
       - run: cargo build -p app --locked --release
+      # Without this in the app, Windows stretches the window like a picture on a scaled screen.
+      - name: The app handles display scaling itself
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path target/release/app.exe -Pattern PerMonitorV2 -Quiet)) {
+            throw 'app.exe has no Windows manifest'
+          }
       - name: Save the app as a download
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
