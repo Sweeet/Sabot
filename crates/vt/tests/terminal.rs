@@ -318,3 +318,32 @@ fn typed_text_does_not_break_an_escape_sequence() {
     assert_eq!(screen.lines[0], "abred");
     assert_eq!(screen.runs[0].len(), 2);
 }
+
+/// A dropped connection can leave behind whatever the last program switched on.
+#[test]
+fn starting_over_keeps_the_text_and_resets_the_rest() {
+    let mut terminal = terminal(&format!("{}\r\n$ vim", numbered_lines(10)));
+    let left_on = "\x1b]0;vim\x07\x1b[?1049h\x1b[?1;25l\x1b[?1;1003;1004;1006h\x1b[4;20h\x1b[2;3r\
+                   \x1b[31m\x1b(0\x1b]11;#ffffff\x07~\x1b[";
+    feed(&mut *terminal, left_on);
+    terminal.start_over();
+    let screen = terminal.screen();
+    assert_eq!(screen.modes, create_terminal(SIZE).screen().modes);
+    assert_eq!(screen.colors, create_terminal(SIZE).screen().colors);
+    assert_eq!(screen.title, None);
+    assert_eq!(screen.lines, ["line 8", "line 9", "$ vim", ""]);
+    assert_eq!(screen.history_lines, 8);
+    assert_eq!(
+        (screen.cursor.unwrap().column, screen.cursor.unwrap().row),
+        (0, 3)
+    );
+
+    feed(&mut *terminal, "login:\r\nq");
+    let screen = terminal.screen();
+    assert_eq!(screen.lines, ["line 9", "$ vim", "login:", "q"]);
+    assert_eq!(screen.runs[3][0].style, create_style());
+}
+
+fn create_style() -> Style {
+    terminal("q").screen().runs[0][0].style
+}

@@ -190,6 +190,10 @@ pub trait Terminal {
     fn scroll(&mut self, scroll: Scroll);
     fn screen(&self) -> Screen;
 
+    /// Gets ready for another device: undoes what the last one switched on, such as the alternate
+    /// screen and mouse reports, and starts a new line. The text and the history stay.
+    fn start_over(&mut self) {}
+
     /// The text on the cursor's line, up to the cursor. Scrolling doesn't change it.
     fn text_before_cursor(&self) -> String {
         String::new()

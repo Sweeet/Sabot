@@ -6,6 +6,8 @@ mod ssh_server;
 
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use common::*;
 use engine::{
@@ -16,7 +18,8 @@ use russh::MethodKind;
 use russh::kex;
 use ssh_server::*;
 use tempfile::TempDir;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 
 /// The app's side: a settings folder of its own, so the real one is never touched.
 struct Computer {
@@ -453,4 +456,47 @@ async fn typing_and_closing_work_during_a_flood() {
     within_limit("Ctrl+C", typed).await.unwrap();
     session.close();
     wait_until_hung_up(&mut device).await;
+}
+
+/// A firewall that only sees encrypted bytes notices the keepalives, and the session stays open.
+#[tokio::test]
+async fn an_idle_connection_is_kept_alive() {
+    let device = Device::default().start().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let firewall = listener.local_addr().unwrap();
+    let passed = Arc::new(AtomicUsize::new(0));
+    tokio::spawn({
+        let passed = passed.clone();
+        async move {
+            let (near, _) = listener.accept().await.unwrap();
+            let far = TcpStream::connect(device.address).await.unwrap();
+            let (mut near_reader, mut near_writer) = near.into_split();
+            let (mut far_reader, mut far_writer) = far.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut far_reader, &mut near_writer).await });
+            let mut buffer = [0; 4096];
+            while let Ok(count @ 1..) = near_reader.read(&mut buffer).await {
+                passed.fetch_add(count, Ordering::Relaxed);
+                far_writer.write_all(&buffer[..count]).await.unwrap();
+            }
+        }
+    });
+
+    let computer = Computer::new();
+    let session = computer.connect_to(format!("{USER}@{firewall}").parse().unwrap());
+    let asked = next_question(&session).await;
+    give(&session, &asked, Answer::TrustKey { save: false }).await;
+    log_in(&session, &[PASSWORD]).await;
+    wait_for_line(&session, "ready").await;
+    let quiet = Duration::from_millis(300);
+    tokio::time::sleep(quiet).await;
+    let before = passed.load(Ordering::Relaxed);
+    tokio::time::sleep(quiet).await;
+    assert_eq!(passed.load(Ordering::Relaxed), before);
+
+    session.set_keep_alive(Some(Duration::from_millis(20)));
+    tokio::time::sleep(quiet).await;
+    assert!(passed.load(Ordering::Relaxed) > before);
+    assert_eq!(*session.status(), Status::Open);
+    session.send("still here").unwrap();
+    wait_for_line(&session, "still here").await;
 }

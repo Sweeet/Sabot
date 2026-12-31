@@ -10,14 +10,17 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::echo::{LocalEcho, Typed};
 use crate::{
-    Answer, CloseReason, Event, Input, PendingQuestion, Question, Screen, Scroll, Size, Status,
-    Terminal, View, WindowSize,
+    Answer, CloseReason, Event, IdleText, Input, Link, OUTPUT_QUEUE, PendingQuestion, Question,
+    Screen, Scroll, Size, Status, Terminal, Transport, View, WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
 /// The first change after a quiet moment is published at once. A later one waits on a timer, which
 /// Windows can fire up to about 16 ms late.
 const FRAME: Duration = Duration::from_millis(8);
+
+/// Short enough for firewalls that drop a quiet connection after a few minutes.
+const KEEP_ALIVE: Duration = Duration::from_secs(60);
 
 type Subscriber = mpsc::Sender<Arc<[u8]>>;
 
@@ -29,6 +32,9 @@ pub(crate) enum Command {
     SetLocalEcho(LocalEcho),
     /// Something typed, to show it.
     Echo(Vec<u8>),
+    SetKeepAlive(Option<Duration>),
+    SetIdleText(Option<IdleText>),
+    Connect(Box<dyn Transport>),
     Close,
 }
 
@@ -60,6 +66,10 @@ impl Publisher {
         self.changed.send_replace(());
     }
 
+    fn clear_log(&self) {
+        self.view.log.store(Arc::default());
+    }
+
     fn echoes(&self, echoes: bool) {
         self.view.echoes.store(echoes, Ordering::Relaxed);
         self.changed.send_replace(());
@@ -83,6 +93,7 @@ impl Drop for Publisher {
 
 pub(crate) struct Worker {
     terminal: Box<dyn Terminal>,
+    size: Size,
     commands: mpsc::UnboundedReceiver<Command>,
     /// `None` once the connection is closed.
     connection: Option<Connection>,
@@ -99,6 +110,8 @@ pub(crate) struct Worker {
     /// Subscribers that had no room for the latest output. No more is read until they take it.
     undelivered: Vec<(Subscriber, Arc<[u8]>)>,
     publisher: Publisher,
+    keep_alive: Option<Duration>,
+    idle_text: Option<IdleText>,
     /// When the oldest change that isn't published yet was made.
     changed_at: Option<Instant>,
     published_at: Instant,
@@ -106,29 +119,28 @@ pub(crate) struct Worker {
 
 struct Connection {
     events: mpsc::Receiver<Event>,
-    input: mpsc::UnboundedSender<Input>,
+    input: Arc<mpsc::UnboundedSender<Input>>,
     /// Dropping this asks the transport to close.
     size: watch::Sender<WindowSize>,
+    /// When the last "do nothing" message went out. `None` until the device is ready.
+    kept_alive_at: Option<Instant>,
+    /// When the idle text was last sent, or the device was ready.
+    idle_since: Instant,
 }
 
 impl Worker {
     pub(crate) fn new(
         terminal: Box<dyn Terminal>,
+        size: Size,
         commands: mpsc::UnboundedReceiver<Command>,
-        events: mpsc::Receiver<Event>,
-        input: mpsc::UnboundedSender<Input>,
-        size: watch::Sender<WindowSize>,
         subscribers: Vec<Subscriber>,
         publisher: Publisher,
     ) -> Self {
         Self {
             terminal,
+            size,
             commands,
-            connection: Some(Connection {
-                events,
-                input,
-                size,
-            }),
+            connection: None,
             replies: Vec::new(),
             asking: None,
             questions: 0,
@@ -138,9 +150,49 @@ impl Worker {
             subscribers,
             undelivered: Vec::new(),
             publisher,
+            keep_alive: Some(KEEP_ALIVE),
+            idle_text: None,
             changed_at: None,
             published_at: Instant::now(),
         }
+    }
+
+    /// `input` is the other end of what the readers' handles send to.
+    pub(crate) fn connect(
+        &mut self,
+        transport: Box<dyn Transport>,
+        input: mpsc::UnboundedReceiver<Input>,
+    ) {
+        let (link_events, events) = mpsc::channel(OUTPUT_QUEUE);
+        let (size, link_size) = watch::channel(window_size(self.size));
+        self.connection = Some(Connection {
+            events,
+            input: self.publisher.view.input.load_full(),
+            size,
+            kept_alive_at: None,
+            idle_since: Instant::now(),
+        });
+        transport.start(Link {
+            events: link_events,
+            input,
+            size: link_size,
+        });
+    }
+
+    fn connect_again(&mut self, transport: Box<dyn Transport>) {
+        if self.connection.is_some() {
+            return;
+        }
+        self.terminal.start_over();
+        self.typed = Typed::default();
+        self.device_echoes = None;
+        self.update_echo();
+        self.publisher.clear_log();
+        self.publish();
+        let (input, link_input) = mpsc::unbounded_channel();
+        self.publisher.view.input.store(Arc::new(input));
+        self.publisher.status(Status::Connecting);
+        self.connect(transport, link_input);
     }
 
     /// Runs until every handle to the session is dropped.
@@ -149,7 +201,12 @@ impl Worker {
         loop {
             let next_frame = self.changed_at.map(|_| self.published_at + FRAME);
             let held_until = self.terminal.held_until().map(Instant::from_std);
-            let wake_at = next_frame.into_iter().chain(held_until).min();
+            let quiet = [self.next_keep_alive(), self.next_idle_text()];
+            let wake_at = [next_frame, held_until]
+                .into_iter()
+                .chain(quiet)
+                .flatten()
+                .min();
             // Commands come first, so scrolling and closing never wait behind output.
             tokio::select! {
                 biased;
@@ -182,6 +239,7 @@ impl Worker {
             {
                 self.release_held();
             }
+            self.send_if_quiet();
             self.publish_if_due();
         }
         // Nobody is left to read this, but it records that the end was wanted.
@@ -208,6 +266,7 @@ impl Worker {
     fn handle_command(&mut self, command: Command) {
         match command {
             Command::Resize(size) => {
+                self.size = size;
                 self.terminal.resize(size);
                 if let Some(connection) = &self.connection {
                     connection.size.send_replace(window_size(size));
@@ -240,6 +299,9 @@ impl Worker {
                     self.mark_changed();
                 }
             }
+            Command::SetKeepAlive(every) => self.keep_alive = every,
+            Command::SetIdleText(idle) => self.idle_text = idle,
+            Command::Connect(transport) => self.connect_again(transport),
             Command::Close => self.close(CloseReason::Requested),
         }
     }
@@ -252,8 +314,15 @@ impl Worker {
                 self.device_echoes = Some(echoes);
                 self.update_echo();
             }
-            Event::Opened => self.publisher.status(Status::Open),
+            Event::Opened => {
+                if let Some(connection) = &mut self.connection {
+                    connection.idle_since = Instant::now();
+                    connection.kept_alive_at = Some(connection.idle_since);
+                }
+                self.publisher.status(Status::Open);
+            }
             Event::Output(bytes) => {
+                self.publisher.view.received.fetch_add(1, Ordering::Relaxed);
                 self.terminal.feed(&bytes, &mut self.replies);
                 self.typed.interrupted();
                 self.mark_changed();
@@ -261,6 +330,36 @@ impl Worker {
                 self.deliver(bytes.into());
             }
             Event::Closed(reason) => self.close(reason),
+        }
+    }
+
+    fn next_keep_alive(&self) -> Option<Instant> {
+        Some(self.connection.as_ref()?.kept_alive_at? + self.keep_alive?)
+    }
+
+    fn next_idle_text(&self) -> Option<Instant> {
+        let connection = self.connection.as_ref()?;
+        connection.kept_alive_at?;
+        let typed_at = Instant::from_std(self.publisher.view.last_input());
+        Some(connection.idle_since.max(typed_at) + self.idle_text.as_ref()?.after)
+    }
+
+    fn send_if_quiet(&mut self) {
+        let now = Instant::now();
+        let is_due = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+        let keep_alive = is_due(self.next_keep_alive());
+        let idle = is_due(self.next_idle_text());
+        let Some(connection) = &mut self.connection else {
+            return;
+        };
+        // These fail only when the device has gone, and then the session is about to close.
+        if keep_alive {
+            connection.kept_alive_at = Some(now);
+            let _ = connection.input.send(Input::KeepAlive);
+        }
+        if idle && let Some(idle) = &self.idle_text {
+            connection.idle_since = now;
+            let _ = connection.input.send(Input::Bytes(idle.text.clone()));
         }
     }
 

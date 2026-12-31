@@ -291,6 +291,8 @@ async fn run(
                 Some(Input::Bytes(bytes)) => writing = bytes,
                 // Ports accept bytes long before they are sent, and a break would overtake them.
                 Some(Input::Break) => break_change = Some((sent_at + ADAPTER_DELAY, true)),
+                // A cable has nothing in between that could drop it.
+                Some(Input::KeepAlive) => {}
                 None => break,
             },
             permit = events.reserve(), if room.is_none() => match permit {

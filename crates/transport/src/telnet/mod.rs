@@ -95,6 +95,7 @@ async fn talk(mut stream: TcpStream, enter: Enter, link: Link) -> CloseReason {
             next = input.recv(), if has_input && has_room => match next {
                 Some(Input::Bytes(bytes)) => protocol.send(&bytes),
                 Some(Input::Break) => protocol.send_break(),
+                Some(Input::KeepAlive) => protocol.send_no_operation(),
                 None => has_input = false,
             },
             written = writer.write(&protocol.outgoing), if !protocol.outgoing.is_empty() => {

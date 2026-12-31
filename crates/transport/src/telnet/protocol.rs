@@ -8,6 +8,7 @@ use std::ops::Index;
 use crate::WindowSize;
 
 const SE: u8 = 240;
+const NO_OPERATION: u8 = 241;
 const BREAK: u8 = 243;
 const SB: u8 = 250;
 const WILL: u8 = 251;
@@ -244,6 +245,13 @@ impl Protocol {
         }
     }
 
+    /// Keeps the connection in use. Like a break, it is only for devices that know Telnet.
+    pub fn send_no_operation(&mut self) {
+        if self.negotiated {
+            self.outgoing.extend([IAC, NO_OPERATION]);
+        }
+    }
+
     fn push(&mut self, byte: u8) {
         self.outgoing.push(byte);
         if byte == IAC && self.negotiated {
@@ -309,6 +317,7 @@ mod tests {
             rows: 43,
         });
         protocol.send_break();
+        protocol.send_no_operation();
         protocol.send(b"RTRV-HDR:::1;\r\xff");
         assert_eq!(sent(&mut protocol), b"RTRV-HDR:::1;\r\xff");
         assert_eq!(protocol.device_echoes(), None);
@@ -320,6 +329,15 @@ mod tests {
         let mut protocol = Protocol::new(Enter::WithLineFeed, SIZE);
         protocol.send(b"a\rb\r\nc\n");
         assert_eq!(sent(&mut protocol), b"a\r\nb\r\nc\n");
+    }
+
+    #[test]
+    fn keepalives_need_a_device_that_knows_telnet() {
+        let mut protocol = protocol();
+        protocol.receive(&[IAC, WONT, ECHO]);
+        sent(&mut protocol);
+        protocol.send_no_operation();
+        assert_eq!(sent(&mut protocol), [IAC, NO_OPERATION]);
     }
 
     /// What a Cisco router sends first, and then what a login needs.

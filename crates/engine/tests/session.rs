@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::*;
 use engine::{
-    CloseReason, Event, Input, Link, Screen, Scroll, Session, SessionClosed, Size, Status,
-    Terminal, create_terminal,
+    CloseReason, Event, IdleText, Input, Link, Screen, Scroll, Session, SessionClosed, Size,
+    Status, Terminal, create_terminal,
 };
 
 async fn open() -> (Session, Link) {
@@ -272,4 +272,100 @@ async fn screens_are_skipped_during_a_flood() {
     let frames = started.elapsed().as_millis() as usize / 8;
     let copies = copies.load(Ordering::Relaxed);
     assert!(copies <= frames + 2, "{copies} screens in {frames} frames");
+}
+
+#[tokio::test]
+async fn a_closed_session_connects_again_below_its_history() {
+    let (session, link) = open().await;
+    print(&link, "one\r\n$ ").await;
+    link.events
+        .send(Event::Log("old step".into()))
+        .await
+        .unwrap();
+    // Nothing happens while it is connected.
+    session.connect_again(fake_device().0);
+    link.events
+        .send(Event::Closed(CloseReason::Ended))
+        .await
+        .unwrap();
+    wait_for_status(&session, |status| matches!(status, Status::Closed(_))).await;
+    session.resize(Size {
+        columns: 90,
+        rows: 24,
+    });
+
+    let (device, new_link) = fake_device();
+    session.connect_again(device);
+    let mut link = within_limit("the new link", new_link).await.unwrap();
+    assert_eq!(link.size.borrow().columns, 90);
+    wait_for_status(&session, |status| *status == Status::Connecting).await;
+    assert!(session.connection_log().is_empty());
+    link.events.send(Event::Opened).await.unwrap();
+    print(&link, "two").await;
+    wait_for_screen(&session, |screen| screen.lines[..3] == ["one", "$", "two"]).await;
+
+    session.send("x").unwrap();
+    let typed = within_limit("a key", link.input.recv()).await.unwrap();
+    assert_eq!(typed, Input::Bytes(b"x".into()));
+}
+
+#[tokio::test]
+async fn quiet_connections_are_kept_alive_once_open() {
+    let (device, link) = fake_device();
+    let session = Session::open(device, SIZE, create_terminal).unwrap();
+    session.set_keep_alive(Some(Duration::from_millis(20)));
+    let mut link = link.await.unwrap();
+    let wait = Duration::from_millis(100);
+    let early = tokio::time::timeout(wait, link.input.recv()).await;
+    assert!(early.is_err(), "sent before the device was ready");
+
+    link.events.send(Event::Opened).await.unwrap();
+    for _ in 0..3 {
+        let sent = within_limit("a keepalive", link.input.recv()).await;
+        assert_eq!(sent, Some(Input::KeepAlive));
+    }
+    assert_eq!(*session.status(), Status::Open);
+}
+
+#[tokio::test]
+async fn idle_text_waits_until_nothing_is_typed() {
+    let (session, mut link) = open().await;
+    let after = Duration::from_millis(300);
+    session.set_idle_text(Some(IdleText {
+        after,
+        text: b"\r".into(),
+    }));
+    for _ in 0..10 {
+        tokio::time::sleep(after / 6).await;
+        session.send("k").unwrap();
+    }
+    let last_key = std::time::Instant::now();
+    let mut keys = 0;
+    while link.input.try_recv() == Ok(Input::Bytes(b"k".into())) {
+        keys += 1;
+    }
+    assert_eq!(keys, 10);
+    let sent = within_limit("the idle text", link.input.recv()).await;
+    assert_eq!(sent, Some(Input::Bytes(b"\r".into())));
+    assert!(last_key.elapsed() >= after - Duration::from_millis(50));
+
+    session.set_idle_text(None);
+    let quiet = tokio::time::timeout(after * 2, link.input.recv()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+}
+
+#[tokio::test]
+async fn new_output_can_be_noticed() {
+    let (session, link) = open().await;
+    assert_eq!(session.received(), 0);
+    session.scroll(Scroll::Top);
+    session.resize(Size {
+        columns: 90,
+        rows: 24,
+    });
+    wait_for_screen(&session, |screen| screen.size.columns == 90).await;
+    assert_eq!(session.received(), 0);
+    print(&link, "hello").await;
+    wait_for_screen(&session, |screen| screen.lines[0] == "hello").await;
+    assert_eq!(session.received(), 1);
 }

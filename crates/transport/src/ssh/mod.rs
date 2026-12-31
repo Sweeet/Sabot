@@ -687,6 +687,11 @@ async fn run_shell(
                 Input::Bytes(bytes) => bytes,
                 // russh has no way to send SSH's break request.
                 Input::Break => continue,
+                Input::KeepAlive => {
+                    // Asks for a reply, as OpenSSH does, but nothing depends on getting one.
+                    let _ = handle.send_keepalive(true).await;
+                    continue;
+                }
             };
             if writer.data_bytes(bytes).await.is_err() {
                 break;

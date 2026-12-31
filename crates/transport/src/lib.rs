@@ -71,6 +71,9 @@ pub enum Input {
     Bytes(Vec<u8>),
     /// A break signal. Transports that have none ignore it.
     Break,
+    /// The protocol's own message that does nothing, so that firewalls see the connection in use.
+    /// Transports that have none ignore it.
+    KeepAlive,
 }
 
 /// The transport's ends of a session's queues.

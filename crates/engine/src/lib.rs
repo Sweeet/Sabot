@@ -10,7 +10,8 @@ mod worker;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use tokio::sync::{mpsc, watch};
@@ -73,10 +74,16 @@ pub struct PendingQuestion {
     pub question: Question,
 }
 
+/// Text to send when nothing has been typed for a while, for devices that log out idle users.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleText {
+    pub after: Duration,
+    pub text: Vec<u8>,
+}
+
 /// A handle to one session. Clones share the session, and dropping the last one closes it.
 #[derive(Clone)]
 pub struct Session {
-    input: mpsc::UnboundedSender<Input>,
     commands: mpsc::UnboundedSender<Command>,
     view: Arc<View>,
     changes: watch::Receiver<()>,
@@ -89,6 +96,23 @@ struct View {
     question: ArcSwapOption<PendingQuestion>,
     log: ArcSwap<Vec<Arc<str>>>,
     echoes: AtomicBool,
+    /// Where input goes. Another connection of the same session has another one.
+    input: ArcSwap<mpsc::UnboundedSender<Input>>,
+    received: AtomicU64,
+    started: Instant,
+    /// Milliseconds between `started` and the last input.
+    last_input: AtomicU64,
+}
+
+impl View {
+    fn note_input(&self) {
+        let now = self.started.elapsed().as_millis() as u64;
+        self.last_input.store(now, Ordering::Relaxed);
+    }
+
+    fn last_input(&self) -> Instant {
+        self.started + Duration::from_millis(self.last_input.load(Ordering::Relaxed))
+    }
 }
 
 impl Session {
@@ -122,10 +146,8 @@ impl Session {
         subscribers: Vec<mpsc::Sender<Arc<[u8]>>>,
     ) -> io::Result<Self> {
         let size = usable(size);
-        let (input, link_input) = mpsc::unbounded_channel();
         let (commands, worker_commands) = mpsc::unbounded_channel();
-        let (link_events, events) = mpsc::channel(OUTPUT_QUEUE);
-        let (window_size, link_size) = watch::channel(worker::window_size(size));
+        let (input, link_input) = mpsc::unbounded_channel();
         let (changed, changes) = watch::channel(());
         let view = Arc::new(View {
             screen: ArcSwap::from_pointee(Screen {
@@ -138,35 +160,30 @@ impl Session {
             question: ArcSwapOption::empty(),
             log: ArcSwap::default(),
             echoes: AtomicBool::new(false),
+            input: ArcSwap::from_pointee(input),
+            received: AtomicU64::new(0),
+            started: Instant::now(),
+            last_input: AtomicU64::new(0),
         });
 
-        let link = Link {
-            events: link_events,
-            input: link_input,
-            size: link_size,
-        };
         let publisher = worker::Publisher::new(view.clone(), changed);
-        let replies = input.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()?;
         std::thread::Builder::new()
             .name("session".into())
             .spawn(move || {
-                let worker = Worker::new(
+                let mut worker = Worker::new(
                     create_terminal(size),
+                    size,
                     worker_commands,
-                    events,
-                    replies,
-                    window_size,
                     subscribers,
                     publisher,
                 );
-                transport.start(link);
+                worker.connect(transport, link_input);
                 runtime.block_on(worker.run());
             })?;
         Ok(Self {
-            input,
             commands,
             view,
             changes,
@@ -195,7 +212,31 @@ impl Session {
             // First, so that the device's answer can't overtake it.
             self.command(Command::Echo(bytes.clone()));
         }
-        self.input.send(input).map_err(|_| SessionClosed)
+        self.view.note_input();
+        let sent = self.view.input.load().send(input);
+        sent.map_err(|_| SessionClosed)
+    }
+
+    /// Connects again after the session has closed. The screen and the history stay, and the new
+    /// output goes below them. Does nothing while the session is still connected.
+    pub fn connect_again(&self, transport: impl Transport) {
+        self.command(Command::Connect(Box::new(transport)));
+    }
+
+    /// How often the protocol's own "do nothing" message is sent while connected. It starts as one
+    /// minute, and `None` turns it off.
+    pub fn set_keep_alive(&self, every: Option<Duration>) {
+        self.command(Command::SetKeepAlive(every));
+    }
+
+    /// Off at first, because the text can land in a command that is only half typed.
+    pub fn set_idle_text(&self, idle: Option<IdleText>) {
+        self.command(Command::SetIdleText(idle));
+    }
+
+    /// Grows with every piece of output, to notice that there is some without reading it.
+    pub fn received(&self) -> u64 {
+        self.view.received.load(Ordering::Relaxed)
     }
 
     /// Starts as [`LocalEcho::Auto`].

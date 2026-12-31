@@ -19,6 +19,11 @@ use crate::{
     Size, Style, Terminal, Underline, palette,
 };
 
+/// Everything a program can switch on and leave on when its connection drops.
+const RESET_MODES: &[u8] = b"\x1b[?1;6;1000;1002;1003;1004;1005;1006;2004l\x1b[?7;25;1007h\
+    \x1b[4;20l\x1b>\x1b[r\x1b[0m\x1b(B\x1b)B\x0f\x1b[0 q\
+    \x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+
 pub(crate) struct Alacritty {
     term: Term<Events>,
     parser: Processor,
@@ -212,6 +217,24 @@ impl Terminal for Alacritty {
             modes: modes(*self.term.mode()),
             title: self.title.clone(),
         }
+    }
+
+    fn start_over(&mut self) {
+        // The last output can have ended in the middle of an escape sequence.
+        self.parser = Processor::new();
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.term.swap_alt();
+        }
+        // Setting the margins moves the cursor.
+        let cursor = self.term.grid().cursor.point;
+        self.parser.advance(&mut self.term, RESET_MODES);
+        self.term.grid_mut().cursor.point = cursor;
+        if cursor.column > 0 {
+            self.echo_enter();
+        }
+        self.term.scroll_display(grid::Scroll::Bottom);
+        self.events.0.take();
+        self.title = None;
     }
 
     fn text_before_cursor(&self) -> String {
