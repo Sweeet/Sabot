@@ -99,3 +99,11 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The tab strip is our own small one,** not GPUI Kit's dock yet. Splits (2.9) and the movable layout (3.8) bring in the dock, and each session is already a view that can move into it.
 - **The sidebar, status bar and menus wait** for the tasks that give them something to hold.
 - **Icons are Lucide,** from GPUI Kit's asset package. The installers (3.10) have to ship its ISC and MIT notices.
+
+**25. How settings work (2026-12-31).** Choices made while building task 1.10, beyond the M1 spec:
+
+- **The app ships its fonts,** Inter and JetBrains Mono, which adds 2.3 MB. Windows has neither, and the look depends on them. Both are under the SIL Open Font License, so the installers (3.10) have to ship the notices in `assets/fonts/`.
+- **A misspelled setting counts as a mistake,** so it is reported with its line instead of being ignored. The cost is that an older version of the app refuses a file with newer settings.
+- **Zoom is for one tab and isn't saved.** The size for every tab is a setting.
+- **Text on a named color turns black or white if it would be hard to read,** because the theme's bright red would otherwise hide white text. Exact colors, and text made invisible on purpose, stay as the device asked.
+- **There is no theme setting yet,** because there is one theme.

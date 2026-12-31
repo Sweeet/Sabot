@@ -53,7 +53,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 1.7 | Copy, paste, paste preview and delays | EDIT-01, 02, 04, 05, 14 | A 500-line config pastes into a serial console with nothing lost | To do |
 | 1.8 | Find and clear | EDIT-07, 12 | A regex search covers 128,000 lines without freezing | To do |
 | 1.9 | Terminal details: VT keys, resize, Unicode, bell | TERM-02, 10, 15, 16, 19, 23, 24 · CMD-03, 04, 05 | A standard terminal test suite passes, and known gaps are listed | To do |
-| 1.10 | Colors, fonts, zoom, dark mode, settings file, Wayland | UI-08, 09, 10, 11, 13 · APP-02, 06 | Settings survive a restart and are readable as text | To do |
+| 1.10 | Colors, fonts, zoom, dark mode, settings file, Wayland | UI-08, 09, 10, 11, 13 · APP-02, 06 | Settings survive a restart and are readable as text | Built |
 | 1.11 | Session logging with password masking | LOG-01, 09 | A TL1 login appears in the log without its password | To do |
 
 ## M2: Daily driver

@@ -137,7 +137,7 @@ In GPUI pixels, before display scaling.
 | Small icon button | 22, or 20 in section headers, with 14 icons | |
 | Terminal | 8 padding at the sides, 6 at top and bottom | 13, line height 20 |
 
-The interface font is Inter and the terminal font is JetBrains Mono. The mockup has room for 65 columns by 14 rows in each top terminal and 132 by 18 in the bottom one, in a 1280 x 800 window.
+The interface font is Inter and the terminal font is JetBrains Mono. Both ship with the app. The terminal font, its size and its line height are settings. The mockup has room for 65 columns by 14 rows in each top terminal and 132 by 18 in the bottom one, in a 1280 x 800 window.
 
 ## Starting colors
 
@@ -150,9 +150,14 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 | Lines between panels | `#3a3f50` | Red | `#f7768e` |
 | Text | `#dfe3ee` | Green | `#73daca` |
 | Quiet text and icons | `#a3aabd` | Yellow | `#e0af68` |
-| Accent | `#7aa2f7` | Dim | `#8489a6` |
-| Selected row | accent at 20% | Cursor | `#c0caf5` |
+| Accent | `#7aa2f7` | Blue | `#7aa2f7` |
+| Selected row | accent at 20% | Magenta | `#bb8fe8` |
+| | | Cyan | `#6cc7ec` |
+| | | Cursor | `#c0caf5` |
 
+`crates/vt/src/palette.rs` has all of them, with black, white and the bright ones.
+
+- Named colors are bright enough to read as text, so on a background of one, text that would be hard to read turns black or white.
 - The selected tab uses the terminal's background, so it reads as part of the terminal.
 - Buttons in the button bar are `#3b4154`, `#474e64` on hover and `#4c5470` while their list is open. Lists are `#343a4b` with a `#4d5469` border.
 - Other hover is white at 5 to 7%.
@@ -163,9 +168,10 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 - Movable panels are GPUI Kit's dock (decision 14). Implement `DockAreaRenderer` and `TabGroupRenderer` from `gpui_kit::base::dock` to draw the tabs and dividers this way.
 - The icon strip and sidebar are our own views, not dock panels.
 - To turn ligatures off, set `FontFeatures::disable_ligatures()` on the terminal font.
+- The settings open from a gear in the title bar, or with Ctrl+Comma, until there is an icon strip. The panel holds what people change often, and the settings file has the rest.
 
 ## Not decided yet
 
-- The light theme, the remaining terminal colors, and which other themes to ship
+- The light theme, and which other themes to ship
 - Whether sidebar sections can be reordered or moved
 - Whether sizes should be adjustable, for example a roomier option

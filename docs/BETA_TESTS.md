@@ -103,6 +103,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 604 | Use the app for an hour on Linux. Say which desktop, and Wayland or X11 | Windows, copy and paste, and scaling work | 1.10 |
 | 605 | Open each local shell you have: Command Prompt, PowerShell, WSL, zsh and so on | Each opens and works in a tab | 1.6 |
 | 606 | Use the app over Remote Desktop or in a virtual machine | It opens and is usable. Report if it feels slow | 1.6 |
+| 607 | Open the settings with the gear, change the font, size and cursor, then choose "Open settings file" and change a color there | Each change shows at once, or when you come back from the editor, and all of them are still there after a restart | 1.10 |
 
 ## 700: Daily work
 
