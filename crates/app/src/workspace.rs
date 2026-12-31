@@ -595,6 +595,14 @@ mod tests {
         }
         expected[2] = NewOutput;
         wait_for(&workspace, &expected, cx);
+        // Output that comes after switching away would be news.
+        let last = workspace.read_with(cx, |workspace, _| workspace.tabs[9].view.clone());
+        let started = Instant::now();
+        while !last.read_with(cx, |view, _| view.has_shown_output()) {
+            assert!(started.elapsed() < Duration::from_secs(20), "no output");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
         drop(devices.remove(5));
         expected[5] = Closed;
         wait_for(&workspace, &expected, cx);

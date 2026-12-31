@@ -110,6 +110,11 @@ impl SessionView {
         self.tab_status
     }
 
+    #[cfg(test)]
+    pub fn has_shown_output(&self) -> bool {
+        self.seen > 0
+    }
+
     /// For the window's title.
     pub fn title(&self) -> String {
         match &self.title {
