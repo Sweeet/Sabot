@@ -56,6 +56,7 @@ If part of the work can only be proven on real gear, a real desktop or over a lo
 - We turn off the default features of russh, so an algorithm needs its feature in `Cargo.toml`, and nothing is offered unless `ssh/algorithms.rs` lists it.
 - russh has no MD5 or 96-bit MACs, and its MAC trait is private, so adding them means patching russh.
 - alacritty_terminal gives every history line its full width, so short lines cost as much memory as long ones.
+- On Windows, the app needs GPUI's `windows-manifest` feature. Without it nothing fails, but Windows stretches the window like a picture on a scaled screen, and all text looks rough.
 - On Windows, a local shell goes through ConPTY, which redraws output itself. Don't use it to measure parser or display speed.
 - On Windows, a local shell shows nothing until the terminal answers ConPTY's cursor position question (`ESC[6n`), so terminal replies must always reach the device.
 - The cloud environment is Linux with no real graphics card. Never report display speed measured there.
