@@ -383,7 +383,7 @@ impl Login<'_> {
             }
         }
         self.keys.trouble = if self.keys.agents.is_empty() {
-            "No SSH agent is running on this computer. Start one, or choose a key file.".into()
+            "No SSH agent is running. Start one, or choose a key file.".into()
         } else {
             "The SSH agent has no key for it. Add one to the agent, or choose a key file.".into()
         };
@@ -485,8 +485,7 @@ impl Login<'_> {
                     Ok(Err(AgentAuthError::Send(_))) => Err(Some(russh::Error::SendError)),
                     Ok(Err(AgentAuthError::Key(error))) => {
                         self.keys.trouble =
-                            "It knows a key that the SSH agent holds, but the agent did not \
-                             sign with it."
+                            "It knows a key in the SSH agent, but the agent did not sign with it."
                                 .into();
                         log(self.events, format!("The agent did not sign: {error}")).await;
                         return Ok(None);
@@ -504,9 +503,10 @@ impl Login<'_> {
         };
         let outcome = match outcome {
             Err(CloseReason::Failed(why)) if self.keys.refused > 0 => {
+                log(self.events, why.replace('\n', ". ")).await;
                 return Err(failed(format!(
-                    "{why} It had refused {} already, and some devices hang up after a few. \
-                     Choose the right key file for this connection, or no key.",
+                    "The device gave up after refusing {}\nIn Quick Connect, choose the right key \
+                     file, or None.",
                     match self.keys.refused {
                         1 => "a key".into(),
                         count => format!("{count} keys"),

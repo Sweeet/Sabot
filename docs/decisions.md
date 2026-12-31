@@ -128,7 +128,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Text on a named color turns black or white if it would be hard to read,** because the theme's bright red would otherwise hide white text. Exact colors, and text made invisible on purpose, stay as the device asked.
 - **There is no theme setting yet,** because there is one theme.
 
-**28. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
+**28. Short connection messages, with the log behind a button (2026-12-31).** Choices made while building task 1.12:
+
+- **The connection log no longer opens by itself** after a failed login. It buried the message, and most failures don't need it.
+- **"Show log" is there after every failed connection,** also one that broke after the login.
+- **A message names at most four algorithms.** The log has the whole list.
+- **A device's own words are cut off after two lines in the message.** The log has all of them.
+
+**29. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
 
 - **We search with the `regex` crate instead of alacritty_terminal's own search.** Ours can stop after 2 ms and go on later, gives error messages that people can read, and has no patterns that make it take forever. It only needs the text of a line, so it would work with another terminal engine too.
 - **Enter goes up, to older matches,** because the newest output is at the bottom and that is where people start.

@@ -55,7 +55,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 1.9 | Terminal details: VT keys, resize, Unicode, bell | TERM-02, 10, 15, 16, 19, 23, 24 · CMD-03, 04, 05 | A standard terminal test suite passes, and known gaps are listed | To do |
 | 1.10 | Colors, fonts, zoom, dark mode, settings file, Wayland | UI-08, 09, 10, 11, 13 · APP-02, 06 | Settings survive a restart and are readable as text | Built |
 | 1.11 | Session logging with password masking | LOG-01, 09 | A TL1 login appears in the log without its password | To do |
-| 1.12 | Shorter, better-looking SSH error messages. Today’s are too wordy and look rough | SSH-01 · APP-13 | Each message says in a line or two what went wrong and what to do, with the details left to the connection log | To do |
+| 1.12 | Shorter, better-looking SSH error messages | SSH-01 · APP-13 | Each message says in a line or two what went wrong and what to do, with the details left to the connection log | Built |
 
 ## M2: Daily driver
 

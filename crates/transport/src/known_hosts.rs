@@ -251,8 +251,7 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn read_keys(path: &Path, name: &str, found: &mut SavedKeys) -> Result<(), String> {
     let unreadable = |why: &dyn fmt::Display| {
         format!(
-            "The file with known device keys can't be read, so the device's key can't be \
-             checked. {}: {why}",
+            "The saved device keys can't be read\nCorrect the file {}: {why}.",
             path.display()
         )
     };

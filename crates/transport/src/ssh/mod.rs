@@ -49,6 +49,8 @@ const MAX_ROUNDS: u32 = 30;
 const MIN_GROUP: usize = 2048;
 /// The smallest RSA key that russh's crypto library can check, in bits.
 const MIN_RSA_KEY: usize = 1024;
+/// The most algorithms that a message names.
+const MAX_NAMED: usize = 4;
 
 /// A login to a device over SSH.
 #[derive(Clone, Debug)]
@@ -109,8 +111,8 @@ impl Ssh {
     async fn log_in(&self, events: &mpsc::Sender<Event>) -> Result<Connection> {
         if let Some(name) = algorithms::unknown_name(&self.settings.algorithms) {
             return Err(failed(format!(
-                "The settings of this connection list an algorithm that this app doesn't have: \
-                 {name}"
+                "This app has no algorithm called {name}\nCorrect it in this connection's \
+                 settings."
             )));
         }
         let saved = self.load_known_hosts().await?;
@@ -152,9 +154,10 @@ impl Ssh {
                 Remedy::NotNeeded => return Err(why),
                 Remedy::ChangeLists(missing) => {
                     return Err(failed(format!(
-                        "{} The algorithms listed in this connection's settings leave out what \
-                         it needs.",
-                        nothing_in_common(&missing)
+                        "This connection's settings leave out the {} that the device needs\n\
+                         Add one of these to them: {}.",
+                        kinds(&missing, " and "),
+                        offers(&missing)
                     )));
                 }
                 Remedy::None(missing) => return Err(failed(nothing_in_common(&missing))),
@@ -234,10 +237,9 @@ impl Ssh {
                 log_overheard(&overheard, events).await;
                 let speaks_ssh = lock(&overheard).version.is_some();
                 return Err(failed(if speaks_ssh {
-                    "The device did not finish setting up the secure connection."
+                    "The device stopped answering\nIt may be busy. Try again in a moment."
                 } else {
-                    "The device accepted the connection but did not finish setting it up. It \
-                     may not be an SSH port."
+                    "This port doesn't answer as SSH\nCheck the port. SSH is usually on 22."
                 }));
             }
         };
@@ -257,7 +259,19 @@ impl Ssh {
         let heard = std::mem::replace(&mut *lock(&overheard), Overheard::new(Offer::default()));
         let why = match end {
             Some(End::Message(message)) => closed_by_device(&message),
-            _ => failed(explain_handshake(&error, &heard)),
+            _ => {
+                // The log already shows both lists.
+                let known =
+                    matches!(error, russh::Error::NoCommonAlgo { .. }) && heard.theirs.is_some();
+                if !known {
+                    log(
+                        events,
+                        format!("The connection could not be set up: {error}"),
+                    )
+                    .await;
+                }
+                failed(explain_handshake(&error, &heard))
+            }
         };
         Ok(Err((why, heard)))
     }
@@ -364,16 +378,19 @@ impl Ssh {
 fn no_method_left(methods: &MethodSet, key_trouble: &str) -> CloseReason {
     let usable = [MethodKind::KeyboardInteractive, MethodKind::Password];
     if methods.is_empty() || methods.iter().any(|method| usable.contains(method)) {
-        return failed("The login failed. The device did not accept the user name or password.");
+        return failed(
+            "The device did not accept the login\nCheck the user name and password, then reconnect.",
+        );
     }
     if methods.contains(&MethodKind::PublicKey) {
         return failed(format!(
-            "The device only accepts logins with a key. {key_trouble}"
+            "The device only accepts logins with a key\n{key_trouble}"
         ));
     }
     let names: Vec<&str> = methods.iter().map(Into::into).collect();
     failed(format!(
-        "The device only accepts logins with {}, which this version can't do yet.",
+        "The device only accepts logins with {}\nThis app can't do that yet. Turn on passwords or \
+         keys on the device.",
         names.join(", ")
     ))
 }
@@ -491,7 +508,10 @@ impl Login<'_> {
             self.note_failure(&outcome).await;
             return Ok(Some(outcome));
         }
-        Err(failed("The device kept asking login questions."))
+        Err(failed(format!(
+            "The device kept asking login questions\nThe login was stopped after {MAX_ROUNDS} \
+             rounds. Reconnect to try again."
+        )))
     }
 
     async fn ask(&mut self, instructions: String, prompts: Vec<Prompt>) -> Result<Vec<Secret>> {
@@ -522,7 +542,12 @@ impl Login<'_> {
             Err(Some(_)) => {
                 return Err(ended_early(why_it_ended(&mut self.connection.ended).await));
             }
-            Err(None) => return Err(failed("The device did not answer the login.")),
+            Err(None) => {
+                return Err(failed(
+                    "The device did not answer the login\nIts login server may be down. Try again \
+                     in a moment.",
+                ));
+            }
         };
         // Without any method left there is nothing to go on with, and russh hangs up.
         if matches!(&outcome, Outcome::Refused { methods, .. } if methods.is_empty())
@@ -581,7 +606,8 @@ enum End {
     Goodbye,
     /// The device closed it and said what was wrong.
     Message(String),
-    Broken(String),
+    /// The log says how.
+    Broken,
 }
 
 /// Waits for the end of the connection. `None` if there is no more to know.
@@ -593,15 +619,23 @@ async fn why_it_ended(ended: &mut watch::Receiver<Option<End>>) -> Option<End> {
 }
 
 fn closed_by_device(message: &str) -> CloseReason {
-    failed(format!("The device closed the connection: {message}"))
+    // A second line break would leave the rest unread.
+    let message: Vec<&str> = message.split_whitespace().collect();
+    failed(format!(
+        "The device closed the connection\nIt said: {}",
+        message.join(" ")
+    ))
 }
 
 /// The end came before the login was finished.
 fn ended_early(end: Option<End>) -> CloseReason {
     match end {
         Some(End::Message(message)) => closed_by_device(&message),
-        Some(End::Broken(error)) => failed(format!("The connection was lost: {error}")),
-        _ => failed("The device closed the connection during the login."),
+        Some(End::Broken) => dial::connection_lost(),
+        _ => failed(
+            "The device closed the connection during the login\nIt may limit the time or the \
+             number of tries. Reconnect to try again.",
+        ),
     }
 }
 
@@ -609,40 +643,46 @@ fn explain_handshake(error: &russh::Error, heard: &Overheard) -> String {
     let only_version_1 =
         |version: &String| version.starts_with("SSH-1.") && !version.starts_with("SSH-1.99-");
     if heard.version.as_ref().is_some_and(only_version_1) {
-        return "The device only speaks SSH version 1, which is too weak to support.".into();
+        return "The device only speaks SSH version 1\nThat version isn't secure, so this app \
+                doesn't have it. Turn on version 2 on the device."
+            .into();
     }
     if heard.version.is_none()
         && let Some(greeting) = heard.greeting.first()
     {
-        return format!("The device did not start an SSH connection. It said: {greeting}");
+        return format!("The device did not start an SSH connection\nIt said: {greeting}");
     }
     if let Some((_, Some(size))) = &heard.key
         && *size < MIN_RSA_KEY
     {
         return format!(
-            "The device's own RSA key has only {size} bits, and this app can't check keys under \
-             {MIN_RSA_KEY} bits. A longer key has to be generated on the device first."
+            "The device's RSA key is too short, with only {size} bits\nGenerate a new one on the \
+             device, with at least {MIN_RSA_KEY} bits."
         );
     }
     if let Some(size) = heard.group_bits
         && size < MIN_GROUP
     {
         return format!(
-            "The device only offers a group exchange with {size} bits, and this app needs at \
-             least {MIN_GROUP}."
+            "The device's key exchange is too weak, with only {size} bits\nRaise it to at least \
+             {MIN_GROUP} in the device's SSH settings."
         );
     }
     match error {
         // `log_in` knows more about every other kind.
-        russh::Error::NoCommonAlgo { theirs, .. } => format!(
-            "The device and this app have no algorithm in common. The device offers: {}",
-            printable(&theirs.join(", "))
-        ),
-        russh::Error::Version => "The device does not speak SSH version 2 on this port.".into(),
-        russh::Error::Disconnect | russh::Error::HUP => {
-            "The device closed the connection before the login.".into()
+        russh::Error::NoCommonAlgo { .. } => {
+            "The device and this app have no algorithm in common\nThe log shows what each offers."
+                .into()
         }
-        error => format!("The secure connection could not be set up: {error}"),
+        russh::Error::Version => {
+            "This port doesn't answer as SSH\nCheck the port. SSH is usually on 22.".into()
+        }
+        russh::Error::Disconnect | russh::Error::HUP => {
+            "The device closed the connection before the login\nIt may have too many sessions \
+             open, or not allow your address."
+                .into()
+        }
+        _ => "The secure connection could not be set up\nThe log shows how far it got.".into(),
     }
 }
 
@@ -655,26 +695,40 @@ fn without_user(address: &SshAddress) -> String {
 }
 
 fn nothing_in_common(missing: &[Missing]) -> String {
-    let kinds: Vec<String> = missing
-        .iter()
-        .map(|missing| {
-            let theirs = match missing.theirs.join(", ") {
-                none if none.is_empty() => "none".into(),
-                theirs => theirs,
-            };
-            format!("{} ({theirs})", missing.kind.plural())
-        })
-        .collect();
     format!(
-        "This app can't connect to the device, because it has none of the device's {}.",
-        kinds.join(", and none of its ")
+        "This app doesn't have the {} that the device needs\nIt offers only {}. Turn on newer ones \
+         on the device, if it has any.",
+        kinds(missing, " or "),
+        offers(missing)
     )
+}
+
+fn kinds(missing: &[Missing], and: &str) -> String {
+    let kinds: Vec<&str> = missing.iter().map(|one| one.kind.plural()).collect();
+    kinds.join(and)
+}
+
+/// What the device has of the missing kinds. The log has the whole list.
+fn offers(missing: &[Missing]) -> String {
+    let mut names: Vec<&str> = (missing.iter())
+        .flat_map(|one| one.theirs.iter().map(String::as_str))
+        .collect();
+    if names.is_empty() {
+        return "none".into();
+    }
+    let more = names.len().saturating_sub(MAX_NAMED);
+    names.truncate(MAX_NAMED);
+    let names = names.join(", ");
+    match more {
+        0 => names,
+        more => format!("{names} and {more} more"),
+    }
 }
 
 /// The last line of the connection log. Nobody reads it after closing the session.
 fn why_for_log(reason: &CloseReason) -> Option<String> {
     match reason {
-        CloseReason::Failed(why) => Some(why.clone()),
+        CloseReason::Failed(why) => Some(why.replace('\n', ". ")),
         CloseReason::HostKeyChanged(_) => {
             Some("The device's key is not the saved one, so the connection was stopped".into())
         }
@@ -732,7 +786,9 @@ impl Handler for Client {
         }
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
             // We never ask for one.
-            return Err(Failure::Refused(failed("The device sent a certificate.")));
+            return Err(Failure::Refused(failed(
+                "The device sent a certificate instead of a key\nThis app can't check those yet.",
+            )));
         };
         self.check_key(key).await.map_err(Failure::Refused)?;
         Ok(true)
@@ -765,7 +821,10 @@ impl Handler for Client {
                 russh::Error::IO(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
                     End::Closed
                 }
-                error => End::Broken(error.to_string()),
+                error => {
+                    log(&self.events, format!("The connection broke: {error}")).await;
+                    End::Broken
+                }
             },
             DisconnectReason::Error(Failure::Refused(_)) => End::Closed,
         };
@@ -785,7 +844,8 @@ impl Client {
             Verdict::Changed(change) => return Err(CloseReason::HostKeyChanged(change)),
             Verdict::Revoked(file, line) => {
                 return Err(failed(format!(
-                    "The device's key is marked as revoked in {}, line {line}.",
+                    "The device's key is marked as revoked\nDon't trust this device before you know \
+                     why. The mark is in {}, line {line}.",
                     file.display()
                 )));
             }
@@ -809,8 +869,10 @@ impl Client {
             Ok(Err(error)) => error.to_string(),
             Err(error) => error.to_string(),
         };
+        log(&self.events, format!("Saving the key failed: {error}")).await;
         Err(failed(format!(
-            "The key could not be saved in {}: {error}. You can still connect without saving it.",
+            "The device's key could not be saved\nChoose \"Connect once\" next time, or check the \
+             file {}.",
             self.known_hosts.ours.display()
         )))
     }
@@ -842,9 +904,10 @@ async fn run_shell(
     let channel = match channel {
         Ok(channel) => channel,
         Err(russh::Error::ChannelOpenFailure(why)) => {
-            return Err(failed(format!(
-                "The device refused to open a session: {why:?}"
-            )));
+            log(&events, format!("The device refused a session: {why:?}")).await;
+            return Err(failed(
+                "The device refused to open a session\nIt may have too many open already.",
+            ));
         }
         Err(_) => return Err(ended_early(why_it_ended(&mut ended).await)),
     };
@@ -870,7 +933,10 @@ async fn run_shell(
                     replies += 1;
                     // The replies come in the order of the requests: terminal, then shell.
                     if replies == 2 {
-                        return Err(failed("The device refused to start a shell."));
+                        return Err(failed(
+                            "The device refused to start a shell\nThis user may not be allowed to \
+                             have one.",
+                        ));
                     }
                     log(&events, "The device refused a terminal".into()).await;
                 }
@@ -889,7 +955,7 @@ async fn run_shell(
         }
         match why_it_ended(&mut ended).await {
             Some(End::Message(message)) => Err(closed_by_device(&message)),
-            Some(End::Broken(error)) => Err(failed(format!("The connection was lost: {error}"))),
+            Some(End::Broken) => Err(dial::connection_lost()),
             _ => Ok(CloseReason::Ended),
         }
     };
