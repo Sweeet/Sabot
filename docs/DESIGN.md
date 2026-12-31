@@ -113,7 +113,7 @@ The main reason for templates is that devices ask for a login at different times
 - **In Quick Connect:** paste an address, pick a template beside it and connect. The list shows only templates, never saved sessions, so it stays short with thousands of sessions.
 - **Only the basics stay in the form:** protocol, address, port, user name, template and "Save session". Serial has the port, speed, data bits, parity, stop bits and flow control instead of the address, port number and user name. Local shells stay listed below.
 - **The template fills in the basics,** and you can change them for that one connection. The template itself doesn't change.
-- **Everything else comes from the template,** so old algorithms, local echo, what Enter sends and the idle text leave the form in task 2.11. Until then the form keeps them.
+- **Everything else comes from the template,** so the SSH key choice (task 1.2), old algorithms, local echo, what Enter sends and the idle text leave the form in task 2.11. Until then the form keeps them.
 - **By keyboard:** typing filters the list, such as `tl1` and then the address.
 - **Default** is the built-in template. Any other template can be made the default instead.
 - **Making one:** create a new template, or right-click a session and choose "Save as template". That copies the session without its address, leaves the original alone, and asks whether to keep the saved login.
