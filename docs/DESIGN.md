@@ -73,6 +73,11 @@ A small box in the top right corner of the terminal, away from the newest lines.
 - A match under the box or near the bottom edge is scrolled to the middle. Otherwise the view stays where it is.
 - Opening it again in the same tab starts with the last text, selected, so that typing replaces it.
 
+## Bell
+
+- **Flash:** the text color at 20% over that terminal for 120 ms. It is the default, because a sound disturbs other people.
+- At most one ring every half second, flash or sound.
+
 ## Button bar
 
 ![A button that opens a list, and the menu that switches button sets](images/button-bar.png)

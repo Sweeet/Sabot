@@ -89,6 +89,7 @@ pub struct Seen {
     pub ended: usize,
     pub logins: Vec<String>,
     pub typed: Vec<u8>,
+    pub terminal: String,
 }
 
 pub struct Running {
@@ -268,7 +269,7 @@ impl Handler for Login {
     async fn pty_request(
         &mut self,
         channel: ChannelId,
-        _: &str,
+        terminal: &str,
         columns: u32,
         rows: u32,
         _: u32,
@@ -277,6 +278,8 @@ impl Handler for Login {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         *self.size.lock().unwrap() = (columns, rows);
+        self.seen
+            .send_modify(|seen| seen.terminal = terminal.into());
         session.channel_success(channel)
     }
 

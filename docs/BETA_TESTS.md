@@ -90,14 +90,18 @@ Joe tests on Windows. These fill the biggest gaps:
 | 501 | Use vim, htop and tmux on a server | They look right, and arrow and function keys work | 1.9 |
 | 502 | Use the keys your devices rely on: Tab, `?`, Backspace, arrows, Ctrl+C, Ctrl+Z, Ctrl+Shift+6 | Each does what it does in your usual client | 1.9 |
 | 503 | Print a very long configuration, and press Ctrl+C halfway | Scrolling is smooth, and output stops promptly | 1.1 |
-| 504 | Resize the window while in a pager or editor on a device | The screen redraws at the new size | 1.1 |
+| 504 | Resize the window while in a pager or editor on a device, then leave it | The screen redraws at the new size, and the lines from before are still there | 1.9 |
 | 505 | Type with a non-US keyboard layout, including AltGr characters such as `@`, `\`, `{` and `\|` | Every character is right | 1.9 |
 | 506 | Copy output into a text editor and an email, and paste several lines back into a lab device | Text and line breaks are right, and the preview shows first | 1.7 |
 | 508 | Select text by dragging, double click, triple click and Alt-drag, also past the top edge into the history. Then select in vim or tmux with its mouse support on, holding Shift | You get exactly what was highlighted, and wrapped lines come out as one line | 1.7 |
 | 509 | ⚠ Start a long paste into a lab device and press Cancel halfway | It stops within a second or two, and you can type normally | 1.7 |
+| 510 | Ring the bell with `printf '\a'` on a server, or a wrong key on a device. Try Off, Flash and Sound in the settings | Nothing, a short flash of that tab, or the system's sound | 1.9 |
+| 511 | If Backspace types `^H` or `^?` or does nothing on a device, change it in the settings | Backspace deletes a character, without reconnecting | 1.9 |
+| 512 | Set `name = "vt220"` in the settings file, and connect to a device that has menus or function keys | Menus are drawn right, F1 to F10 work, and Shift+F1 to F10 work as F11 to F20 | 1.9 |
+| 513 | On a Mac, set `option_is_meta = true`, and press Option+B and Option+F in a shell | The cursor moves a word back and forward | 1.9 |
 | 507 | Search a session you have used all day, with plain text and with regex. Use Enter and Shift+Enter to go through the matches | Matches are right, and output carries on meanwhile | 1.8 |
-| 510 | With a command half typed at a device's prompt, clear the screen, finish the command, then scroll up. Try "Clear both" too | The prompt moves to the top and typing goes on there. The old lines are in the history, or gone after "Clear both" | 1.8 |
-| 511 | On Windows, clear the screen in Command Prompt, PowerShell and WSL, then run a few commands | Report where the new output appears. It may land lower than the prompt | 1.8 |
+| 514 | With a command half typed at a device's prompt, clear the screen, finish the command, then scroll up. Try "Clear both" too | The prompt moves to the top and typing goes on there. The old lines are in the history, or gone after "Clear both" | 1.8 |
+| 515 | On Windows, clear the screen in Command Prompt, PowerShell and WSL, then run a few commands | Report where the new output appears. It may land lower than the prompt | 1.8 |
 
 ## 600: Each operating system
 

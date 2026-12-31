@@ -1,6 +1,7 @@
 //! Our terminal interface and the engine adapter. Only this crate may name `alacritty_terminal` types.
 
 mod alacritty;
+mod emulation;
 mod find;
 mod palette;
 
@@ -240,6 +241,14 @@ pub trait Terminal {
     /// Changes how the terminal looks, including what is already on the screen and in the history.
     /// What the device asked for stays.
     fn set_appearance(&mut self, _appearance: Appearance) {}
+
+    /// What to reply when the device asks who the terminal is (ENQ). Nothing at first.
+    fn set_answerback(&mut self, _answer: Vec<u8>) {}
+
+    /// Whether the bell rang since the last call.
+    fn take_bell(&mut self) -> bool {
+        false
+    }
 
     fn select(&mut self, _kind: SelectionKind, _at: Place) {}
     fn extend_selection(&mut self, _to: Place) {}

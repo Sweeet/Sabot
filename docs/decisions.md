@@ -135,7 +135,19 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A message names at most four algorithms.** The log has the whole list.
 - **A device's own words are cut off after two lines in the message.** The log has all of them.
 
-**29. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
+**29. How terminal details work (2026-12-31).** Choices made while building task 1.9, beyond the M1 spec:
+
+- **A thin layer in `crates/vt` corrects alacritty_terminal,** instead of a patched copy of it. vttest showed that it placed text on the wrong lines when positions count from the scroll region, and ignored a swapped screen and older ways to ask for the alternate screen.
+- **The terminal says it is `xterm-256color`.** A name such as `vt220` also changes Home, End and Shift with the function keys to what that keyboard sent. A new name counts from the next connection.
+- **The application keypad is left out,** because GPUI doesn't tell keypad keys from ordinary ones on Windows and macOS. The other gaps are in [terminal-gaps.md](terminal-gaps.md).
+- **Backspace sends 127, and Ctrl+Backspace sends 8.** One setting swaps them. The Delete key stays the same.
+- **On a Mac, Option types special characters** unless the setting makes it Meta.
+- **The bell rings at most twice a second,** because a file that isn't text can ring hundreds of times and quick flashes are bad for some people.
+- **New output doesn't pull you back to the bottom** while you read the history, unless the setting asks for it. Typing does.
+- **A narrower window fills its empty rows first.** Lines that wrap would otherwise vanish into the history with room to spare below.
+- **There is no answerback unless you write one,** because it is typed into the session when any output asks for it.
+
+**30. How find and clear work (2026-12-31).** Choices made while building task 1.8, beyond the M1 spec:
 
 - **We search with the `regex` crate instead of alacritty_terminal's own search.** Ours can stop after 2 ms and go on later, gives error messages that people can read, and has no patterns that make it take forever. It only needs the text of a line, so it would work with another terminal engine too.
 - **Enter goes up, to older matches,** because the newest output is at the bottom and that is where people start.

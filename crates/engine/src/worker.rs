@@ -37,6 +37,8 @@ pub(crate) enum Command {
     Resize(Size),
     Scroll(Scroll),
     SetAppearance(Appearance),
+    SetAnswerback(Vec<u8>),
+    SetScrollOnOutput(bool),
     Subscribe(Subscriber),
     Answer(u64, Answer),
     SetLocalEcho(LocalEcho),
@@ -135,6 +137,7 @@ pub(crate) struct Worker {
     asking: Option<(u64, oneshot::Sender<Answer>)>,
     /// How many questions there have been.
     questions: u64,
+    scroll_on_output: bool,
     local_echo: LocalEcho,
     /// What the device said about showing what is typed.
     device_echoes: Option<bool>,
@@ -181,6 +184,7 @@ impl Worker {
             replies: Vec::new(),
             asking: None,
             questions: 0,
+            scroll_on_output: false,
             local_echo: LocalEcho::default(),
             device_echoes: None,
             typed: Typed::default(),
@@ -338,6 +342,8 @@ impl Worker {
                 self.terminal.set_appearance(appearance);
                 self.mark_changed();
             }
+            Command::SetAnswerback(answer) => self.terminal.set_answerback(answer),
+            Command::SetScrollOnOutput(on) => self.scroll_on_output = on,
             // Without a connection there is no output to come, so the subscription ends here.
             Command::Subscribe(subscriber) => {
                 if self.connection.is_some() {
@@ -415,6 +421,10 @@ impl Worker {
             Event::Output(bytes) => {
                 self.publisher.view.received.fetch_add(1, Ordering::Relaxed);
                 self.terminal.feed(&bytes, &mut self.replies);
+                if self.scroll_on_output {
+                    self.terminal.scroll(Scroll::Bottom);
+                }
+                self.note_bell();
                 self.typed.interrupted();
                 self.mark_changed();
                 self.send_replies();
@@ -564,8 +574,16 @@ impl Worker {
 
     fn release_held(&mut self) {
         self.terminal.release_held(&mut self.replies);
+        self.note_bell();
         self.mark_changed();
         self.send_replies();
+    }
+
+    /// The caller also marks a change, which is when readers look at the count.
+    fn note_bell(&mut self) {
+        if self.terminal.take_bell() {
+            self.publisher.view.bells.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn send_replies(&mut self) {
