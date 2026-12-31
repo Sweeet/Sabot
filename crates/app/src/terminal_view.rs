@@ -1,0 +1,908 @@
+//! Draws one session's screen and sends it keys and mouse events.
+//!
+//! It only ever reads the latest published screen, so it never waits for the session.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use engine::{
+    Cursor, CursorShape, Rgb, Run, Screen, Scroll, Session, Size as GridSize, Status, Style,
+    Underline,
+};
+use gpui::{
+    App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Font,
+    FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyDownEvent, LineLayout, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NoAction, ParentElement as _, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    SharedString, Styled as _, TextRun, UTF16Selection, UnderlineStyle, Window, black, canvas, div,
+    fill, font, outline, point, px, rgb, size,
+};
+
+use crate::boxes::{self, Shape};
+use crate::keys::{self, MouseAction};
+use crate::scrollbar::Scrollbar;
+
+/// For key bindings.
+const CONTEXT: &str = "Terminal";
+const DEFAULT_TITLE: &str = "Sabot";
+/// Fonts that come with each system. Task 1.10 makes the font a setting.
+pub const FONT: &str = if cfg!(windows) {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};
+const FONT_SIZE: Pixels = px(14.);
+const PADDING: Pixels = px(4.);
+/// Always kept free, so that the text doesn't move when the scroll bar appears.
+const SCROLLBAR_WIDTH: Pixels = px(12.);
+/// Lines that the systems report for one notch of the wheel, unless the user changed it.
+const LINES_PER_NOTCH: usize = 3;
+
+/// Every key in the terminal is for the device, so the shortcuts that GPUI Kit sets up for the
+/// whole window are turned off there.
+pub fn init(cx: &mut App) {
+    let kit_shortcuts = [
+        "tab",
+        "shift-tab",
+        "ctrl-c",
+        "cmd-c",
+        "shift-f10",
+        "ctrl-shift-i",
+        "cmd-alt-i",
+    ];
+    cx.bind_keys(kit_shortcuts.map(|keys| KeyBinding::new(keys, NoAction, Some(CONTEXT))));
+}
+
+pub struct TerminalView {
+    session: Session,
+    focus: FocusHandle,
+    font: Font,
+    /// The size last asked for. The screen follows a moment later.
+    grid: GridSize,
+    title: Option<Arc<str>>,
+    /// The window's title until a program sets one.
+    own_title: String,
+    /// Text that an input method is still composing.
+    composing: Option<String>,
+    /// The cell and button of the last mouse event, so that a move within a cell isn't repeated.
+    mouse: Option<((u16, u16), Option<MouseButton>)>,
+    /// Part of a line that the wheel has moved so far.
+    wheel: f32,
+    /// While the scroll bar's handle is dragged: how far below its top it was grabbed.
+    dragging_handle: Option<Pixels>,
+}
+
+/// Where the cells are. Cells are a whole number of device pixels, so they line up exactly.
+#[derive(Clone, Copy)]
+struct Layout {
+    origin: Point<Pixels>,
+    cell: gpui::Size<Pixels>,
+    /// From the top of a cell.
+    baseline: Pixels,
+    grid: GridSize,
+    /// The strip along the right edge.
+    scrollbar: Bounds<Pixels>,
+}
+
+impl Layout {
+    fn new(font: &Font, bounds: Bounds<Pixels>, window: &Window) -> Self {
+        let zero = shape("0", font, window);
+        let scale = window.scale_factor();
+        let whole = |length: Pixels| px((f32::from(length) * scale).round().max(1.) / scale);
+        let cell = size(whole(zero.width), whole(zero.ascent + zero.descent));
+        let cells = |length: Pixels, cell: Pixels| ((length - PADDING * 2.) / cell).max(0.) as u16;
+        let scrollbar = Bounds::from_corners(
+            point(bounds.right() - SCROLLBAR_WIDTH, bounds.top()),
+            bounds.bottom_right(),
+        );
+        Self {
+            origin: window.pixel_snap_point(bounds.origin + point(PADDING, PADDING)),
+            cell,
+            baseline: whole(zero.ascent),
+            grid: GridSize {
+                columns: cells(bounds.size.width - SCROLLBAR_WIDTH, cell.width),
+                rows: cells(bounds.size.height, cell.height),
+            },
+            scrollbar,
+        }
+    }
+
+    fn position(&self, column: u16, row: u16) -> Point<Pixels> {
+        self.origin
+            + point(
+                self.cell.width * f32::from(column),
+                self.cell.height * f32::from(row),
+            )
+    }
+
+    fn cells(&self, column: u16, row: u16, columns: u16) -> Bounds<Pixels> {
+        let area = size(self.cell.width * f32::from(columns), self.cell.height);
+        Bounds::new(self.position(column, row), area)
+    }
+
+    fn scrollbar(&self, screen: &Screen) -> Option<Scrollbar> {
+        let height = self.scrollbar.size.height.into();
+        Scrollbar::new(height, screen.size.rows.into(), screen.history_lines)
+    }
+
+    /// The nearest cell, also for a position outside the grid.
+    fn cell_at(&self, position: Point<Pixels>) -> (u16, u16) {
+        let offset = position - self.origin;
+        let nearest = |offset: f32, count: u16| (offset.max(0.) as u16).min(count.max(1) - 1);
+        (
+            nearest(offset.x / self.cell.width, self.grid.columns),
+            nearest(offset.y / self.cell.height, self.grid.rows),
+        )
+    }
+}
+
+/// The terminal size that fits a new window, so a program starts with the right one.
+pub fn grid_size(window: &Window) -> GridSize {
+    let bounds = Bounds::new(Point::default(), window.viewport_size());
+    Layout::new(&terminal_font(), bounds, window).grid
+}
+
+fn terminal_font() -> Font {
+    Font {
+        // A ligature would draw several cells as one.
+        features: FontFeatures(Arc::new(
+            ["calt", "liga", "clig"].map(|tag| (tag.into(), 0)).into(),
+        )),
+        ..font(FONT)
+    }
+}
+
+fn shape(text: &str, font: &Font, window: &Window) -> Arc<LineLayout> {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    // The text system keeps the layouts of the last frame, so unchanged text is only looked up.
+    window
+        .text_system()
+        .layout_line(SharedString::new(text), FONT_SIZE, &[run], None)
+}
+
+fn color(Rgb { r, g, b }: Rgb) -> Hsla {
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+impl TerminalView {
+    pub fn new(
+        session: Session,
+        grid: GridSize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut changes = session.changes();
+        cx.spawn(async move |this, cx| {
+            while changes.changed().await {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if this.session.screen().modes.focus_events {
+                let event = if window.is_window_active() {
+                    "\x1b[I"
+                } else {
+                    "\x1b[O"
+                };
+                this.send(event);
+            }
+            cx.notify();
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            session,
+            focus,
+            font: terminal_font(),
+            grid,
+            title: None,
+            own_title: DEFAULT_TITLE.into(),
+            composing: None,
+            mouse: None,
+            wheel: 0.,
+            dragging_handle: None,
+        }
+    }
+
+    pub fn with_title(mut self, title: String, window: &mut Window) -> Self {
+        window.set_window_title(&title);
+        self.own_title = title;
+        self
+    }
+
+    pub fn grid(&self) -> GridSize {
+        self.grid
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn session(&self) -> Session {
+        self.session.clone()
+    }
+
+    fn send(&self, bytes: impl Into<Vec<u8>>) {
+        // A closed session ignores keys. The window already says that it closed.
+        let _ = self.session.send(bytes);
+    }
+
+    /// Sends something the user typed, and goes back to the newest line to show the result.
+    fn send_typed(&self, bytes: impl Into<Vec<u8>>) {
+        // The engine would keep it for the shell. A password typed too early must not end up there.
+        if *self.session.status() == Status::Connecting {
+            return;
+        }
+        if self.session.screen().scroll_offset > 0 {
+            self.session.scroll(Scroll::Bottom);
+        }
+        self.send(bytes);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // While an input method composes text, its keys are not for the device.
+        if self.composing.is_some() {
+            return;
+        }
+        let screen = self.session.screen();
+        if let Some(scroll) = keys::scroll_key(event, screen.size.rows, &screen.modes) {
+            self.session.scroll(scroll);
+            cx.stop_propagation();
+        } else if keys::is_break(&event.keystroke) {
+            // Holding the key down must not hold up what is typed next.
+            if !event.is_held {
+                let _ = self.session.send_break();
+            }
+            cx.stop_propagation();
+        } else if let Some(bytes) = keys::encode_key(event, &screen.modes) {
+            self.send_typed(bytes);
+            // Otherwise the system would also turn the key into text.
+            cx.stop_propagation();
+        }
+    }
+
+    /// Uses a mouse event for the scroll bar, or returns `false` if it is meant for the device.
+    fn mouse_on_scrollbar(
+        &mut self,
+        action: MouseAction,
+        position: Point<Pixels>,
+        layout: &Layout,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let screen = self.session.screen();
+        let Some(bar) = layout.scrollbar(&screen) else {
+            self.dragging_handle = None;
+            return false;
+        };
+        let y = position.y - layout.scrollbar.top();
+        match action {
+            MouseAction::Press(MouseButton::Left) if layout.scrollbar.contains(&position) => {
+                let top = px(bar.handle_top(screen.scroll_offset));
+                let page = i32::from(screen.size.rows);
+                if y < top {
+                    self.session.scroll(Scroll::Lines(page));
+                } else if y >= top + px(bar.handle_height()) {
+                    self.session.scroll(Scroll::Lines(-page));
+                } else {
+                    self.dragging_handle = Some(y - top);
+                    cx.notify();
+                }
+                true
+            }
+            MouseAction::Move(Some(MouseButton::Left)) => {
+                let Some(grabbed) = self.dragging_handle else {
+                    return false;
+                };
+                let offset = bar.offset_at((y - grabbed).into());
+                self.session.scroll(Scroll::To(offset));
+                true
+            }
+            // The button can also be let go where the window doesn't see it.
+            MouseAction::Release(MouseButton::Left) | MouseAction::Move(None) => {
+                let dragged = self.dragging_handle.take().is_some();
+                if dragged {
+                    cx.notify();
+                }
+                dragged
+            }
+            _ => false,
+        }
+    }
+
+    fn mouse(&mut self, action: MouseAction, cell: (u16, u16), held: Modifiers) {
+        let button = match action {
+            MouseAction::Press(button) | MouseAction::Move(Some(button)) => Some(button),
+            _ => None,
+        };
+        let moved = self.mouse.replace((cell, button)) != Some((cell, button));
+        if matches!(action, MouseAction::Move(_)) && !moved {
+            return;
+        }
+        let modes = self.session.screen().modes;
+        if let Some(bytes) = keys::encode_mouse(action, cell, held, &modes) {
+            self.send(bytes);
+        }
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, layout: &Layout) {
+        self.wheel += match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => pixels.y / layout.cell.height,
+        };
+        // Windows can be set to scroll a page at a time, which it reports as a huge number.
+        let page = f32::from(layout.grid.rows);
+        let lines = self.wheel.trunc().clamp(-page, page);
+        self.wheel = self.wheel.fract();
+        let lines = lines as i32;
+        if lines == 0 {
+            return;
+        }
+
+        let modes = self.session.screen().modes;
+        let action = if lines > 0 {
+            MouseAction::WheelUp
+        } else {
+            MouseAction::WheelDown
+        };
+        let cell = layout.cell_at(event.position);
+        if let Some(bytes) = keys::encode_mouse(action, cell, event.modifiers, &modes) {
+            // Programs scroll several lines for each event themselves.
+            let notches = (lines.unsigned_abs() as usize).div_ceil(LINES_PER_NOTCH);
+            self.send(bytes.repeat(notches));
+        } else if modes.alternate_screen {
+            if modes.alternate_scroll {
+                self.send(keys::encode_wheel_as_arrows(lines, &modes));
+            }
+        } else {
+            self.session.scroll(Scroll::Lines(lines));
+        }
+    }
+
+    fn resize(&mut self, grid: GridSize) {
+        // A minimized window has no room at all. Keep the size it had.
+        if grid != self.grid && grid.columns > 0 && grid.rows > 0 {
+            self.grid = grid;
+            self.session.resize(grid);
+        }
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let screen = self.session.screen();
+        if self.title != screen.title {
+            self.title = screen.title.clone();
+            window.set_window_title(self.title.as_deref().unwrap_or(&self.own_title));
+        }
+
+        let view = cx.entity();
+        let measured = view.clone();
+        let background = color(screen.colors.background);
+        let painting = Painting {
+            font: self.font.clone(),
+            composing: self.composing.clone(),
+            active: window.is_window_active() && self.focus.is_focused(window),
+            dragging: self.dragging_handle.is_some(),
+            screen,
+        };
+        let focus = self.focus.clone();
+        div()
+            .size_full()
+            .relative()
+            .bg(background)
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        measured.update(cx, |this, _| {
+                            let layout = Layout::new(&this.font, bounds, window);
+                            this.resize(layout.grid);
+                            layout
+                        })
+                    },
+                    move |bounds, layout, window, cx| {
+                        painting.paint(&layout, window);
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, view.clone()),
+                            cx,
+                        );
+                        listen_to_mouse(view, bounds, layout, window);
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+fn listen_to_mouse(
+    view: Entity<TerminalView>,
+    bounds: Bounds<Pixels>,
+    layout: Layout,
+    window: &mut Window,
+) {
+    window.on_mouse_event({
+        let view = view.clone();
+        move |event: &MouseDownEvent, phase, _, cx: &mut App| {
+            if phase.bubble() && bounds.contains(&event.position) {
+                let cell = layout.cell_at(event.position);
+                let action = MouseAction::Press(event.button);
+                view.update(cx, |this, cx| {
+                    if !this.mouse_on_scrollbar(action, event.position, &layout, cx) {
+                        this.mouse(action, cell, event.modifiers);
+                    }
+                });
+            }
+        }
+    });
+    window.on_mouse_event({
+        let view = view.clone();
+        move |event: &MouseUpEvent, phase, _, cx: &mut App| {
+            // Also outside the terminal, where a drag can end.
+            if phase.bubble() {
+                let cell = layout.cell_at(event.position);
+                let action = MouseAction::Release(event.button);
+                view.update(cx, |this, cx| {
+                    if !this.mouse_on_scrollbar(action, event.position, &layout, cx) {
+                        this.mouse(action, cell, event.modifiers);
+                    }
+                });
+            }
+        }
+    });
+    window.on_mouse_event({
+        let view = view.clone();
+        move |event: &MouseMoveEvent, phase, _, cx: &mut App| {
+            if phase.bubble()
+                && (bounds.contains(&event.position) || event.pressed_button.is_some())
+            {
+                let cell = layout.cell_at(event.position);
+                let action = MouseAction::Move(event.pressed_button);
+                view.update(cx, |this, cx| {
+                    if !this.mouse_on_scrollbar(action, event.position, &layout, cx) {
+                        this.mouse(action, cell, event.modifiers);
+                    }
+                });
+            }
+        }
+    });
+    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx: &mut App| {
+        if phase.bubble() && bounds.contains(&event.position) {
+            view.update(cx, |this, _| this.wheel(event, &layout));
+        }
+    });
+}
+
+/// One frame of the terminal.
+struct Painting {
+    screen: Arc<Screen>,
+    font: Font,
+    composing: Option<String>,
+    /// The window has the keyboard.
+    active: bool,
+    /// The scroll bar's handle is held.
+    dragging: bool,
+}
+
+impl Painting {
+    fn paint(&self, layout: &Layout, window: &mut Window) {
+        // Each layer covers the one before it.
+        window.paint_layer(|window| {
+            for (row, run) in self.runs() {
+                if let Some(background) = run.style.background {
+                    let cells = layout.cells(run.column, row, run.columns);
+                    window.paint_quad(fill(cells, color(background)));
+                }
+            }
+        });
+        window.paint_layer(|window| {
+            for (row, run) in self.runs() {
+                let text = &self.screen.lines[usize::from(row)][run.text.clone()];
+                let foreground = color(run.style.foreground);
+                if !run.style.hidden {
+                    let position = layout.position(run.column, row);
+                    self.paint_text(text, run, foreground, position, layout, window);
+                }
+                paint_lines(
+                    run,
+                    layout.cells(run.column, row, run.columns),
+                    layout,
+                    window,
+                );
+            }
+        });
+        window.paint_layer(|window| {
+            if let Some(cursor) = self.screen.cursor {
+                self.paint_cursor(cursor, layout, window);
+            }
+            self.paint_scrollbar(layout, window);
+        });
+    }
+
+    fn paint_scrollbar(&self, layout: &Layout, window: &mut Window) {
+        let Some(bar) = layout.scrollbar(&self.screen) else {
+            return;
+        };
+        let strip = layout.scrollbar;
+        let gap = px(2.);
+        let handle = Bounds::new(
+            strip.origin + point(gap, px(bar.handle_top(self.screen.scroll_offset))),
+            size(strip.size.width - gap * 2., px(bar.handle_height())),
+        );
+        let strength = if self.dragging { 0.6 } else { 0.35 };
+        let color = color(self.screen.colors.foreground).opacity(strength);
+        window.paint_quad(fill(handle, color).corner_radii(handle.size.width / 2.));
+    }
+
+    fn runs(&self) -> impl Iterator<Item = (u16, &Run)> {
+        let rows = self.screen.runs.iter().enumerate();
+        rows.flat_map(|(row, runs)| runs.iter().map(move |run| (row as u16, run)))
+    }
+
+    /// Draws text with each character at its own column, whatever width its font gives it.
+    fn paint_text(
+        &self,
+        text: &str,
+        run: &Run,
+        color: Hsla,
+        position: Point<Pixels>,
+        layout: &Layout,
+        window: &mut Window,
+    ) {
+        let font = Font {
+            weight: if run.style.bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            style: if run.style.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            ..self.font.clone()
+        };
+        if run.cluster {
+            paint_glyphs(text, &font, color, position, layout, window);
+            return;
+        }
+
+        let mut position = position;
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            // ASCII is shaped in one go. Anything else is shaped by itself, because it can come
+            // from another font, or from a script that joins or reorders its characters.
+            let ascii = rest.bytes().take_while(u8::is_ascii).count();
+            let (piece, after) = rest.split_at(ascii.max(first.len_utf8()));
+            if !paint_box(first, color, position, layout, window) && !piece.trim().is_empty() {
+                paint_glyphs(piece, &font, color, position, layout, window);
+            }
+            position.x += layout.cell.width * piece.chars().count();
+            rest = after;
+        }
+    }
+
+    fn paint_cursor(&self, cursor: Cursor, layout: &Layout, window: &mut Window) {
+        let columns = if cursor.wide { 2 } else { 1 };
+        let mut cells = layout.cells(cursor.column, cursor.row, columns);
+        let color_of_cursor = color(self.screen.colors.cursor);
+        let background = color(self.screen.colors.background);
+
+        if let Some(text) = &self.composing {
+            let shaped = shape(text, &self.font, window);
+            cells.size.width = shaped.width.max(cells.size.width);
+            window.paint_quad(fill(cells, color_of_cursor));
+            let position = cells.origin;
+            paint_layout(&shaped, background, position, layout, None, window);
+            return;
+        }
+        let thin = window.pixel_snap(px(2.));
+        match cursor.shape {
+            _ if !self.active => {
+                window.paint_quad(outline(cells, color_of_cursor, Default::default()));
+            }
+            CursorShape::Block => {
+                window.paint_quad(fill(cells, color_of_cursor));
+                // Draw the character again, so that it can be read on the cursor.
+                if let Some((text, run)) = self.character_at(cursor) {
+                    self.paint_text(text, run, background, cells.origin, layout, window);
+                }
+            }
+            CursorShape::Bar => {
+                cells.size.width = thin;
+                window.paint_quad(fill(cells, color_of_cursor));
+            }
+            CursorShape::Underline => {
+                cells.origin.y += cells.size.height - thin;
+                cells.size.height = thin;
+                window.paint_quad(fill(cells, color_of_cursor));
+            }
+        }
+    }
+
+    fn character_at(&self, cursor: Cursor) -> Option<(&str, &Run)> {
+        let row = usize::from(cursor.row);
+        let run = self.screen.runs[row].iter().find(|run| {
+            (run.column..run.column + run.columns).contains(&cursor.column) && !run.style.hidden
+        })?;
+        let text = &self.screen.lines[row][run.text.clone()];
+        if run.cluster {
+            return Some((text, run));
+        }
+        let index = usize::from(cursor.column - run.column);
+        let (start, char) = text.char_indices().nth(index)?;
+        Some((&text[start..start + char.len_utf8()], run))
+    }
+}
+
+fn paint_glyphs(
+    text: &str,
+    font: &Font,
+    color: Hsla,
+    position: Point<Pixels>,
+    layout: &Layout,
+    window: &mut Window,
+) {
+    let shaped = shape(text, font, window);
+    let cell_width = text.is_ascii().then_some(layout.cell.width);
+    paint_layout(&shaped, color, position, layout, cell_width, window);
+}
+
+/// `cell_width` puts every byte of the text in its own cell, for ASCII.
+fn paint_layout(
+    shaped: &LineLayout,
+    color: Hsla,
+    position: Point<Pixels>,
+    layout: &Layout,
+    cell_width: Option<Pixels>,
+    window: &mut Window,
+) {
+    for run in &shaped.runs {
+        for glyph in run.glyphs.iter() {
+            let mut offset = glyph.position;
+            if let Some(cell_width) = cell_width {
+                offset.x = cell_width * glyph.index;
+            }
+            let origin = position + offset + point(px(0.), layout.baseline);
+            // A glyph that can't be drawn leaves its cell empty, and the rest still appears.
+            let _ = if glyph.is_emoji {
+                window.paint_emoji(origin, run.font_id, glyph.id, shaped.font_size)
+            } else {
+                window.paint_glyph(origin, run.font_id, glyph.id, shaped.font_size, color)
+            };
+        }
+    }
+}
+
+fn paint_box(
+    char: char,
+    color: Hsla,
+    position: Point<Pixels>,
+    layout: &Layout,
+    window: &mut Window,
+) -> bool {
+    let scale = window.scale_factor();
+    let device = |length: Pixels| (f32::from(length) * scale).round();
+    let at = |x: f32, y: f32| position + point(px(x / scale), px(y / scale));
+    let (width, height) = (device(layout.cell.width), device(layout.cell.height));
+    boxes::shapes(char, width, height, |shape| match shape {
+        Shape::Rectangle {
+            left,
+            top,
+            right,
+            bottom,
+            strength,
+        } => {
+            let bounds = Bounds::from_corners(at(left, top), at(right, bottom));
+            window.paint_quad(fill(bounds, color.opacity(strength)));
+        }
+        Shape::Corner {
+            from,
+            center,
+            to,
+            thickness,
+        } => {
+            let radius = (width / 2.).min(height / 2.).floor();
+            let towards = |end: (f32, f32)| {
+                let step = |end: f32, center: f32| center + (end - center).clamp(-radius, radius);
+                at(step(end.0, center.0), step(end.1, center.1))
+            };
+            let mut path = PathBuilder::stroke(px(thickness / scale));
+            path.move_to(at(from.0, from.1));
+            path.line_to(towards(from));
+            path.curve_to(towards(to), at(center.0, center.1));
+            path.line_to(at(to.0, to.1));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    })
+}
+
+/// Underlines and strikethrough. They cover blank cells too, unlike the ones text comes with.
+fn paint_lines(run: &Run, cells: Bounds<Pixels>, layout: &Layout, window: &mut Window) {
+    let Style {
+        foreground,
+        underline_color,
+        underline,
+        strikethrough,
+        ..
+    } = run.style;
+    let thin = window
+        .pixel_snap(px(1.))
+        .max(px(1. / window.scale_factor()));
+    let mut line = |x: Pixels, y: Pixels, width: Pixels, color: Hsla| {
+        let bounds = Bounds::new(cells.origin + point(x, y), size(width, thin));
+        window.paint_quad(fill(bounds, color));
+    };
+    if strikethrough {
+        let y = layout.baseline * 0.7;
+        line(px(0.), y, cells.size.width, color(foreground));
+    }
+    let Some(underline) = underline else {
+        return;
+    };
+    let color = color(underline_color.unwrap_or(foreground));
+    let y = (layout.baseline + thin * 2.).min(cells.size.height - thin);
+    let mut pattern = |length: Pixels| {
+        let mut x = px(0.);
+        while x < cells.size.width {
+            line(x, y, length.min(cells.size.width - x), color);
+            x += length * 2.;
+        }
+    };
+    match underline {
+        Underline::Single => line(px(0.), y, cells.size.width, color),
+        Underline::Double => {
+            line(px(0.), y, cells.size.width, color);
+            line(px(0.), y - thin * 2., cells.size.width, color);
+        }
+        Underline::Dotted => pattern(thin),
+        Underline::Dashed => pattern(layout.cell.width / 2.),
+        Underline::Curly => window.paint_underline(
+            cells.origin + point(px(0.), y - thin),
+            cells.size.width,
+            &UnderlineStyle {
+                thickness: thin,
+                color: Some(color),
+                wavy: true,
+            },
+        ),
+    }
+}
+
+/// Text arrives here after the keyboard layout and any input method.
+impl EntityInputHandler for TerminalView {
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composing.take().is_some() {
+            cx.notify();
+        }
+        if !text.is_empty() {
+            self.send_typed(text);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        new_text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing = (!new_text.is_empty()).then(|| new_text.to_owned());
+        cx.notify();
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composing = None;
+        cx.notify();
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let text = self.composing.as_ref()?;
+        Some(0..text.encode_utf16().count())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Where an input method puts its window: at the cursor.
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let cursor = self.session.screen().cursor?;
+        let layout = Layout::new(&self.font, bounds, window);
+        Some(layout.cells(cursor.column, cursor.row, 1))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyContext, TestAppContext};
+
+    use super::*;
+
+    /// A shortcut of the kit would otherwise take keys such as Tab and Ctrl+C from the device.
+    #[gpui::test]
+    fn no_shortcut_takes_a_key_from_the_terminal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let keymap = cx.key_bindings();
+            let taken = |context: &[&str]| {
+                let context: Vec<_> = (context.iter())
+                    .map(|name| KeyContext::parse(name).unwrap())
+                    .collect();
+                let keymap = keymap.borrow();
+                let mut taken: Vec<_> = (keymap.bindings())
+                    .filter(|binding| {
+                        let (bindings, pending) =
+                            keymap.bindings_for_input(binding.keystrokes(), &context);
+                        pending || !bindings.is_empty()
+                    })
+                    .map(|binding| format!("{:?}", binding.keystrokes()))
+                    .collect();
+                taken.dedup();
+                taken
+            };
+            // The check works: without our bindings, the kit takes some.
+            assert!(!taken(&["Root", CONTEXT]).is_empty());
+            init(cx);
+            assert_eq!(taken(&["Root", CONTEXT]), Vec::<String>::new());
+        });
+    }
+}

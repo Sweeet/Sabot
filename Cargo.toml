@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# These change quickly, so they are pinned to exact versions. Upgrade them in a separate change.
+alacritty_terminal = "=0.26.0"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["component", "gpui-pre", "x11"] }
+russh = { version = "=0.67.1", default-features = false, features = [
+    "aws-lc-rs",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+] }
+
+bench = { path = "crates/bench" }
+engine = { path = "crates/engine" }
+settings = { path = "crates/settings" }
+transport = { path = "crates/transport" }
+vt = { path = "crates/vt" }
+
+arc-swap = "1.7"
+# Prebuilt assembly, so that building on Windows needs no NASM.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["prebuilt-nasm"] }
+hmac = "0.13"
+portable-pty = "0.9.0"
+sha1 = "0.11"
+socket2 = "0.6"
+tempfile = "3.20"
+tokio = "1.55"
+tokio-serial = "5.5"
+windows-registry = "0.6.1"
+zeroize = "1.8"
+
+# Skipping debug info for dependencies makes builds faster and smaller.
+[profile.dev.package."*"]
+debug = false

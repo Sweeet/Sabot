@@ -1,0 +1,259 @@
+//! A small SSH server that plays a device.
+
+use std::borrow::Cow;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
+use russh::keys::{Algorithm, EcdsaCurve, PrivateKey};
+use russh::server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Response, Session};
+use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+pub const USER: &str = "admin";
+pub const PASSWORD: &str = "correct horse";
+pub const CODE: &str = "123456";
+
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub keys: Vec<PrivateKey>,
+    pub methods: Vec<MethodKind>,
+    pub banner: Option<&'static str>,
+    /// After its questions are answered, it also wants the password.
+    pub two_steps: bool,
+    /// Prints without end once the shell starts.
+    pub flood: bool,
+    pub preferred: russh::Preferred,
+}
+
+impl Default for Device {
+    fn default() -> Self {
+        Self {
+            keys: vec![ed25519(1)],
+            methods: vec![MethodKind::Password],
+            banner: None,
+            two_steps: false,
+            flood: false,
+            preferred: russh::Preferred::default(),
+        }
+    }
+}
+
+pub fn ed25519(seed: u8) -> PrivateKey {
+    let pair = Ed25519Keypair::from_seed(&[seed; 32]);
+    PrivateKey::new(KeypairData::Ed25519(pair), "").unwrap()
+}
+
+pub fn ecdsa() -> PrivateKey {
+    let curve = EcdsaCurve::NistP256;
+    PrivateKey::random(
+        &mut russh::keys::key::safe_rng(),
+        Algorithm::Ecdsa { curve },
+    )
+    .unwrap()
+}
+
+/// What the device saw.
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    pub connections: usize,
+    /// How many of them have ended.
+    pub ended: usize,
+    pub logins: Vec<String>,
+    pub typed: Vec<u8>,
+}
+
+pub struct Running {
+    pub address: SocketAddr,
+    pub seen: watch::Receiver<Seen>,
+}
+
+impl Device {
+    pub async fn start(self) -> Running {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, seen) = watch::channel(Seen::default());
+        let sender = Arc::new(sender);
+        let mut config = Config::default();
+        config.keys = self.keys.clone();
+        config.methods = MethodSet::from(&self.methods[..]);
+        config.auth_rejection_time = Duration::from_millis(1);
+        config.preferred = self.preferred.clone();
+        let config = Arc::new(config);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                sender.send_modify(|seen| seen.connections += 1);
+                let login = Login {
+                    device: self.clone(),
+                    seen: sender.clone(),
+                    answered: false,
+                    size: Mutex::default(),
+                };
+                let (config, sender) = (config.clone(), sender.clone());
+                tokio::spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, stream, login).await {
+                        let _ = session.await;
+                    }
+                    sender.send_modify(|seen| seen.ended += 1);
+                });
+            }
+        });
+        Running { address, seen }
+    }
+}
+
+struct Login {
+    device: Device,
+    seen: Arc<watch::Sender<Seen>>,
+    /// The first step of two is done.
+    answered: bool,
+    size: Mutex<(u32, u32)>,
+}
+
+impl Login {
+    fn note(&self, login: String) {
+        self.seen.send_modify(|seen| seen.logins.push(login));
+    }
+
+    /// Like real devices, it names all its methods again after a wrong login. russh would leave out
+    /// the one that was tried.
+    fn refuse(&self) -> Auth {
+        Auth::Reject {
+            proceed_with_methods: Some(MethodSet::from(&self.device.methods[..])),
+            partial_success: false,
+        }
+    }
+
+    fn questions(&self) -> Auth {
+        Auth::Partial {
+            name: "Lab access".into(),
+            instructions: "Use your own\r\naccount.".into(),
+            prompts: Cow::Borrowed(&[
+                (Cow::Borrowed("Password: "), false),
+                (Cow::Borrowed("Code: "), true),
+            ]),
+        }
+    }
+}
+
+impl Handler for Login {
+    type Error = russh::Error;
+
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(self.device.banner.map(Into::into))
+    }
+
+    async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
+        self.note(format!("none {user}"));
+        Ok(self.refuse())
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.note(format!("password {user}"));
+        let first_step_done = self.answered || !self.device.two_steps;
+        if first_step_done && (user, password) == (USER, PASSWORD) {
+            return Ok(Auth::Accept);
+        }
+        Ok(self.refuse())
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _: &str,
+        response: Option<Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        self.note(format!("questions {user}"));
+        let Some(response) = response else {
+            return Ok(self.questions());
+        };
+        let answers: Vec<_> = response.collect();
+        if user != USER || answers != [PASSWORD.as_bytes(), CODE.as_bytes()] {
+            return Ok(self.refuse());
+        }
+        if self.device.two_steps {
+            self.answered = true;
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::Password][..])),
+                partial_success: true,
+            });
+        }
+        Ok(Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _: &str,
+        columns: u32,
+        rows: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        *self.size.lock().unwrap() = (columns, rows);
+        session.channel_success(channel)
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        let (columns, rows) = *self.size.lock().unwrap();
+        session.data(channel, format!("ready {columns}x{rows}\r\n> "))?;
+        if self.device.flood {
+            let handle = session.handle();
+            tokio::spawn(async move {
+                let line = "flood ".repeat(1000);
+                while handle.data(channel, line.clone()).await.is_ok() {}
+            });
+        }
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        channel: ChannelId,
+        columns: u32,
+        rows: u32,
+        _: u32,
+        _: u32,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.data(channel, format!("now {columns}x{rows}\r\n"))
+    }
+
+    /// Echoes. `x` ends the shell with code 3, and `q` ends it without a code.
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.seen
+            .send_modify(|seen| seen.typed.extend_from_slice(data));
+        match data {
+            b"x" => {
+                session.exit_status_request(channel, 3)?;
+                session.close(channel)
+            }
+            b"q" => session.close(channel),
+            data => session.data(channel, data.to_vec()),
+        }
+    }
+}

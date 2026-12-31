@@ -1,0 +1,417 @@
+//! The adapter for alacritty_terminal.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{self, Dimensions};
+use alacritty_terminal::index::{Line, Point};
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::{Config, TermMode, point_to_viewport};
+use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Processor};
+
+use crate::{
+    BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Rgb, Run, Screen, Scroll,
+    Size, Style, Terminal, Underline, palette,
+};
+
+pub(crate) struct Alacritty {
+    term: Term<Events>,
+    parser: Processor,
+    events: Events,
+    title: Option<Arc<str>>,
+}
+
+/// Collects what the terminal reports while it parses, in order.
+#[derive(Clone, Default)]
+struct Events(Rc<RefCell<Vec<Event>>>);
+
+impl EventListener for Events {
+    fn send_event(&self, event: Event) {
+        // The bell and clipboard requests are ignored until the tasks that need them.
+        if let Event::PtyWrite(_) | Event::ColorRequest(..) | Event::Title(_) | Event::ResetTitle =
+            event
+        {
+            self.0.borrow_mut().push(event);
+        }
+    }
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows.into()
+    }
+
+    fn columns(&self) -> usize {
+        self.columns.into()
+    }
+}
+
+impl Alacritty {
+    pub(crate) fn new(size: Size, history_lines: usize) -> Self {
+        let config = Config {
+            scrolling_history: history_lines,
+            ..Config::default()
+        };
+        let events = Events::default();
+        Self {
+            term: Term::new(config, &size, events.clone()),
+            parser: Processor::new(),
+            events,
+            title: None,
+        }
+    }
+
+    fn handle_events(&mut self, replies: &mut Vec<u8>) {
+        for event in self.events.0.take() {
+            match event {
+                Event::PtyWrite(text) => replies.extend_from_slice(text.as_bytes()),
+                Event::ColorRequest(index, answer) => {
+                    let Rgb { r, g, b } = color_at(self.term.colors(), index);
+                    replies.extend_from_slice(answer(ansi::Rgb { r, g, b }).as_bytes());
+                }
+                Event::Title(title) => self.title = Some(title.into()),
+                Event::ResetTitle => self.title = None,
+                _ => {}
+            }
+        }
+    }
+
+    fn cursor(&self) -> Option<Cursor> {
+        let grid = self.term.grid();
+        let shape = match self.term.cursor_style().shape {
+            ansi::CursorShape::Block | ansi::CursorShape::HollowBlock => CursorShape::Block,
+            ansi::CursorShape::Underline => CursorShape::Underline,
+            ansi::CursorShape::Beam => CursorShape::Bar,
+            ansi::CursorShape::Hidden => return None,
+        };
+        if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        let mut point = grid.cursor.point;
+        // On the second half of a wide character, the cursor belongs to the whole character.
+        if grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) && point.column.0 > 0 {
+            point.column -= 1;
+        }
+        let wide = grid[point].flags.contains(Flags::WIDE_CHAR);
+        let point = point_to_viewport(grid.display_offset(), point)
+            .filter(|point| point.line < grid.screen_lines())?;
+        Some(Cursor {
+            column: point.column.0 as u16,
+            row: point.line as u16,
+            shape,
+            wide,
+        })
+    }
+}
+
+impl Terminal for Alacritty {
+    fn feed(&mut self, bytes: &[u8], replies: &mut Vec<u8>) {
+        self.parser.advance(&mut self.term, bytes);
+        self.handle_events(replies);
+    }
+
+    fn resize(&mut self, size: Size) {
+        self.term.resize(size);
+    }
+
+    fn scroll(&mut self, scroll: Scroll) {
+        // alacritty_terminal adds this to its own position, which overflows for huge values.
+        let history = i32::try_from(self.term.history_size()).unwrap_or(i32::MAX / 2);
+        let offset = self.term.grid().display_offset() as i32;
+        self.term.scroll_display(match scroll {
+            Scroll::Lines(lines) => grid::Scroll::Delta(lines.clamp(-history, history)),
+            Scroll::To(lines) => {
+                let target = i32::try_from(lines).unwrap_or(history).min(history);
+                grid::Scroll::Delta(target - offset)
+            }
+            Scroll::Top => grid::Scroll::Top,
+            Scroll::Bottom => grid::Scroll::Bottom,
+        });
+    }
+
+    fn screen(&self) -> Screen {
+        let grid = self.term.grid();
+        let offset = grid.display_offset();
+        let colors = self.term.colors();
+        let base = base_colors(colors);
+        let mut lines = vec![String::with_capacity(grid.columns()); grid.screen_lines()];
+        let mut runs = vec![Vec::new(); grid.screen_lines()];
+        // Most cells look like the one before them, so the last answer is kept.
+        let mut look = Look::of(&Cell::default());
+        let mut style = look.style(colors, &base);
+        for cell in grid.display_iter() {
+            let Some(point) = point_to_viewport(offset, cell.point) else {
+                continue;
+            };
+            // The first half of a wide character covers its second half. One that didn't fit at
+            // the end of a line leaves a blank there.
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let cell_look = Look::of(&cell);
+            if cell_look != look {
+                look = cell_look;
+                style = look.style(colors, &base);
+            }
+
+            let line = &mut lines[point.line];
+            let start = line.len();
+            // A tab is stored in the first cell it covers.
+            line.push(if cell.c == '\t' { ' ' } else { cell.c });
+            line.extend(cell.zerowidth().into_iter().flatten());
+
+            let wide = cell.flags.contains(Flags::WIDE_CHAR);
+            let cluster = wide || cell.zerowidth().is_some();
+            let row: &mut Vec<Run> = &mut runs[point.line];
+            match row.last_mut() {
+                Some(run) if !cluster && !run.cluster && run.style == style => {
+                    run.columns += 1;
+                    run.text.end = line.len();
+                }
+                _ => row.push(Run {
+                    column: point.column.0 as u16,
+                    columns: 1 + u16::from(wide),
+                    text: start..line.len(),
+                    cluster,
+                    style,
+                }),
+            }
+        }
+        for (line, row) in lines.iter_mut().zip(&mut runs) {
+            line.truncate(line.trim_end_matches(' ').len());
+            // Blank cells still matter when they have a background or a line through them.
+            while row
+                .pop_if(|run| run.text.start >= line.len() && run.style.blank_is_invisible())
+                .is_some()
+            {}
+            for run in row {
+                run.text = run.text.start.min(line.len())..run.text.end.min(line.len());
+            }
+        }
+
+        Screen {
+            size: Size {
+                columns: grid.columns() as u16,
+                rows: grid.screen_lines() as u16,
+            },
+            lines,
+            runs,
+            cursor: self.cursor(),
+            scroll_offset: offset,
+            history_lines: grid.history_size(),
+            colors: base,
+            modes: modes(*self.term.mode()),
+            title: self.title.clone(),
+        }
+    }
+
+    fn text_before_cursor(&self) -> String {
+        let grid = self.term.grid();
+        let cursor = &grid.cursor;
+        let end = cursor.point.column + usize::from(cursor.input_needs_wrap);
+        let cells = &grid[cursor.point.line][..end];
+        cells.iter().map(|cell| cell.c).collect()
+    }
+
+    // These call the terminal directly. Going through the parser would mix the text into an
+    // escape sequence that has only partly arrived.
+    fn echo_char(&mut self, char: char) {
+        self.term.input(char);
+    }
+
+    fn echo_enter(&mut self) {
+        self.term.carriage_return();
+        self.term.linefeed();
+    }
+
+    fn echo_backspace(&mut self) {
+        let last_column = self.term.last_column();
+        let grid = self.term.grid_mut();
+        let mut point = grid.cursor.point;
+        // After the last column is filled, the cursor stays on it until the next character.
+        if !grid.cursor.input_needs_wrap {
+            if point.column > 0 {
+                point.column -= 1;
+            } else {
+                let above: Line = point.line - 1;
+                let wrapped = above >= grid.topmost_line()
+                    && point.line > 0
+                    && grid[above][last_column].flags.contains(Flags::WRAPLINE);
+                if !wrapped {
+                    return;
+                }
+                point = Point::new(above, last_column);
+            }
+        }
+        let wide = grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) && point.column > 0;
+        if wide {
+            point.column -= 1;
+        }
+        grid.cursor.point = point;
+        grid.cursor.input_needs_wrap = false;
+        self.term.erase_chars(1 + usize::from(wide));
+    }
+
+    fn held_until(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    fn release_held(&mut self, replies: &mut Vec<u8>) {
+        if self.held_until().is_some() {
+            self.parser.stop_sync(&mut self.term);
+            self.handle_events(replies);
+        }
+    }
+}
+
+/// The parts of a cell that decide how it looks.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    foreground: Color,
+    background: Color,
+    underline: Option<Color>,
+    flags: Flags,
+}
+
+impl Look {
+    fn of(cell: &Cell) -> Self {
+        let layout = Flags::WRAPLINE
+            | Flags::WIDE_CHAR
+            | Flags::WIDE_CHAR_SPACER
+            | Flags::LEADING_WIDE_CHAR_SPACER;
+        Self {
+            foreground: cell.fg,
+            background: cell.bg,
+            underline: cell.underline_color(),
+            flags: cell.flags.difference(layout),
+        }
+    }
+
+    fn style(self, colors: &Colors, base: &BaseColors) -> Style {
+        let has = |flag| self.flags.contains(flag);
+        let mut foreground = match self.foreground {
+            // Bold also brightens the first eight colors, as in xterm. Older devices and programs
+            // use it as the only way to reach the bright ones.
+            Color::Named(name) if has(Flags::BOLD) && (name as usize) < 8 => {
+                color_at(colors, name as usize + 8)
+            }
+            Color::Indexed(index @ 0..8) if has(Flags::BOLD) => {
+                color_at(colors, usize::from(index) + 8)
+            }
+            color => resolve(colors, color),
+        };
+        let mut background = (self.background != Color::Named(NamedColor::Background))
+            .then(|| resolve(colors, self.background));
+        if has(Flags::DIM) {
+            foreground = mix(foreground, background.unwrap_or(base.background));
+        }
+        if has(Flags::INVERSE) {
+            let text = background.unwrap_or(base.background);
+            background = Some(foreground);
+            foreground = text;
+        }
+        let underline = [
+            (Flags::UNDERLINE, Underline::Single),
+            (Flags::DOUBLE_UNDERLINE, Underline::Double),
+            (Flags::UNDERCURL, Underline::Curly),
+            (Flags::DOTTED_UNDERLINE, Underline::Dotted),
+            (Flags::DASHED_UNDERLINE, Underline::Dashed),
+        ];
+        Style {
+            foreground,
+            background,
+            bold: has(Flags::BOLD),
+            italic: has(Flags::ITALIC),
+            hidden: has(Flags::HIDDEN),
+            strikethrough: has(Flags::STRIKEOUT),
+            underline: underline
+                .into_iter()
+                .find_map(|(flag, kind)| has(flag).then_some(kind)),
+            underline_color: self.underline.map(|color| resolve(colors, color)),
+        }
+    }
+}
+
+impl Style {
+    fn blank_is_invisible(&self) -> bool {
+        self.background.is_none() && self.underline.is_none() && !self.strikethrough
+    }
+}
+
+fn resolve(colors: &Colors, color: Color) -> Rgb {
+    match color {
+        Color::Named(name) => color_at(colors, name as usize),
+        Color::Indexed(index) => color_at(colors, index.into()),
+        Color::Spec(ansi::Rgb { r, g, b }) => Rgb { r, g, b },
+    }
+}
+
+/// Looks up a color by alacritty_terminal's numbering: the device's own choice, or the default.
+fn color_at(colors: &Colors, index: usize) -> Rgb {
+    if let Some(ansi::Rgb { r, g, b }) = colors[index] {
+        return Rgb { r, g, b };
+    }
+    const BACKGROUND: usize = NamedColor::Background as usize;
+    const CURSOR: usize = NamedColor::Cursor as usize;
+    match index {
+        0..=255 => palette::indexed(index as u8),
+        BACKGROUND => palette::BACKGROUND,
+        CURSOR => palette::CURSOR,
+        // The dim colors are never stored in a cell. We dim when we draw.
+        _ => palette::FOREGROUND,
+    }
+}
+
+fn base_colors(colors: &Colors) -> BaseColors {
+    BaseColors {
+        foreground: color_at(colors, NamedColor::Foreground as usize),
+        background: color_at(colors, NamedColor::Background as usize),
+        cursor: color_at(colors, NamedColor::Cursor as usize),
+    }
+}
+
+/// A third of the way from `color` to `towards`.
+fn mix(color: Rgb, towards: Rgb) -> Rgb {
+    let mix = |a: u8, b: u8| ((2 * u16::from(a) + u16::from(b)) / 3) as u8;
+    Rgb {
+        r: mix(color.r, towards.r),
+        g: mix(color.g, towards.g),
+        b: mix(color.b, towards.b),
+    }
+}
+
+fn modes(mode: TermMode) -> Modes {
+    let has = |flag| mode.contains(flag);
+    Modes {
+        application_cursor: has(TermMode::APP_CURSOR),
+        newline: has(TermMode::LINE_FEED_NEW_LINE),
+        alternate_screen: has(TermMode::ALT_SCREEN),
+        alternate_scroll: has(TermMode::ALTERNATE_SCROLL),
+        focus_events: has(TermMode::FOCUS_IN_OUT),
+        mouse: if has(TermMode::MOUSE_MOTION) {
+            MouseEvents::Moves
+        } else if has(TermMode::MOUSE_DRAG) {
+            MouseEvents::Drags
+        } else if has(TermMode::MOUSE_REPORT_CLICK) {
+            MouseEvents::Buttons
+        } else {
+            MouseEvents::None
+        },
+        mouse_encoding: if has(TermMode::SGR_MOUSE) {
+            MouseEncoding::Sgr
+        } else if has(TermMode::UTF8_MOUSE) {
+            MouseEncoding::Utf8
+        } else {
+            MouseEncoding::Legacy
+        },
+    }
+}

@@ -1,0 +1,215 @@
+//! Our terminal interface and the engine adapter. Only this crate may name `alacritty_terminal` types.
+
+mod alacritty;
+mod palette;
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Lines of history per terminal. Each one is stored at full width, so at 200 columns a full
+/// history takes about 620 MB (decision 15).
+pub const HISTORY_LINES: usize = 128_000;
+
+/// A wide character needs two columns, and alacritty_terminal relies on having room for one.
+pub const MIN_COLUMNS: u16 = 2;
+
+/// Creates the terminal that sessions use.
+pub fn create_terminal(size: Size) -> Box<dyn Terminal> {
+    Box::new(alacritty::Alacritty::new(size, HISTORY_LINES))
+}
+
+/// The visible area, in character cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub columns: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    /// Positive moves back into history, negative towards the newest line.
+    Lines(i32),
+    /// To this many lines above the newest one.
+    To(usize),
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    pub column: u16,
+    pub row: u16,
+    pub shape: CursorShape,
+    /// The cursor is on a wide character, so it covers two columns.
+    pub wide: bool,
+}
+
+/// A read-only copy of the visible screen, with everything needed to draw it and to encode keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Screen {
+    pub size: Size,
+    /// One entry per visible row, without trailing spaces.
+    pub lines: Vec<String>,
+    /// How to draw each row: its runs, from left to right. Columns that no run covers are blank.
+    pub runs: Vec<Vec<Run>>,
+    /// `None` when the cursor is hidden or scrolled out of view.
+    pub cursor: Option<Cursor>,
+    /// Lines between the bottom of this view and the newest line.
+    pub scroll_offset: usize,
+    /// Lines above the newest screen, which is how far back it can scroll.
+    pub history_lines: usize,
+    pub colors: BaseColors,
+    pub modes: Modes,
+    /// The window title that the device asked for.
+    pub title: Option<Arc<str>>,
+}
+
+/// Neighboring cells that look the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub column: u16,
+    pub columns: u16,
+    /// The bytes of the row's line that belong here. Blank cells at the end of a line have no
+    /// text, so this can cover fewer cells than `columns`.
+    pub text: Range<usize>,
+    /// The text is one character that needs two columns or has combining marks. Otherwise every
+    /// character in `text` fills exactly one column.
+    pub cluster: bool,
+    pub style: Style,
+}
+
+/// How a cell looks, with its colors worked out: reverse video is already swapped, for example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    pub foreground: Rgb,
+    /// `None` is the screen's own background.
+    pub background: Option<Rgb>,
+    pub bold: bool,
+    pub italic: bool,
+    pub hidden: bool,
+    pub strikethrough: bool,
+    pub underline: Option<Underline>,
+    /// `None` is the same color as the text.
+    pub underline_color: Option<Rgb>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Underline {
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const fn hex(value: u32) -> Self {
+        Self {
+            r: (value >> 16) as u8,
+            g: (value >> 8) as u8,
+            b: value as u8,
+        }
+    }
+}
+
+/// The colors of a screen where nothing else is asked for. A device can change them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseColors {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+}
+
+impl Default for BaseColors {
+    fn default() -> Self {
+        Self {
+            foreground: palette::FOREGROUND,
+            background: palette::BACKGROUND,
+            cursor: palette::CURSOR,
+        }
+    }
+}
+
+/// What the device has asked for, as far as it changes what keys and the mouse send.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    pub application_cursor: bool,
+    /// Enter sends a line feed after the carriage return.
+    pub newline: bool,
+    pub alternate_screen: bool,
+    /// On the alternate screen, the wheel sends arrow keys.
+    pub alternate_scroll: bool,
+    pub focus_events: bool,
+    pub mouse: MouseEvents,
+    pub mouse_encoding: MouseEncoding,
+}
+
+/// Which mouse events the device wants. Each one includes the ones before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MouseEvents {
+    #[default]
+    None,
+    Buttons,
+    Drags,
+    Moves,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseEncoding {
+    #[default]
+    Legacy,
+    Utf8,
+    Sgr,
+}
+
+/// One terminal: its parser, its screen and its history.
+///
+/// The session worker creates it and is the only thread that touches it, so it needs no lock and
+/// doesn't have to be `Send`.
+pub trait Terminal {
+    /// Parses device output. Answers the device is waiting for, such as the cursor position, are
+    /// appended to `replies`. On Windows a local shell shows nothing until it gets that answer.
+    fn feed(&mut self, bytes: &[u8], replies: &mut Vec<u8>);
+    fn resize(&mut self, size: Size);
+    fn scroll(&mut self, scroll: Scroll);
+    fn screen(&self) -> Screen;
+
+    /// The text on the cursor's line, up to the cursor. Scrolling doesn't change it.
+    fn text_before_cursor(&self) -> String {
+        String::new()
+    }
+
+    /// Shows a typed character that the device doesn't show itself. This and the two below can
+    /// come between any two bytes from the device, even in the middle of an escape sequence.
+    fn echo_char(&mut self, _char: char) {}
+
+    fn echo_enter(&mut self) {}
+
+    /// Erases the character before the cursor, also when the line has wrapped since.
+    fn echo_backspace(&mut self) {}
+
+    /// A program can ask the terminal to hold back changes while it redraws, so nobody sees half
+    /// a screen. This is when to stop waiting for it to finish.
+    fn held_until(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Applies the changes that were held back.
+    fn release_held(&mut self, _replies: &mut Vec<u8>) {}
+}

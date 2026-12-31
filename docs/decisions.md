@@ -1,0 +1,82 @@
+# Decisions
+
+One entry per big choice, newest last. When a choice changes, add a new entry that names the one it replaces.
+
+**1. License is Apache-2.0, with no GPL code (2026-12-30).** It matches GPUI and alacritty_terminal and is easy for companies to adopt. GPL code could force a license change, so we don't copy it or depend on it, including Zed's `terminal` and `terminal_view` crates. A license check fails the build if a GPL dependency appears.
+
+**2. The terminal engine is alacritty_terminal, behind a thin layer (2026-12-30).** It is mature, pure Rust and Apache-2.0. The layer lets us swap it, because its memory use is a known problem (see 9). Task 0.3 compares it with libghostty-vt and confirms or replaces this choice.
+
+**3. SSH is russh, with old algorithms off by default (2026-12-30).** It is pure Rust and already has most of the old algorithms that old devices need. They are weak, so a session must opt in. Whether they are enough is untested until task 0.2 runs on real devices.
+
+**4. The session engine works with no window, and everything uses one command API (2026-12-30).** Later Python scripts and workflows must reach devices that have no open tab. Building this in from the start avoids a rewrite, and it keeps slow work away from the interface.
+
+**5. Highlighting, logging and searching never block typing or drawing (2026-12-30).** Speed is the main reason this project exists, so these run on other threads.
+
+**6. Secrets stay in the OS keychain and out of the repository (2026-12-30).** Settings files get copied and shared. Passwords, device addresses and raw session recordings are never committed.
+
+**7. Fast-moving libraries are pinned to exact versions (2026-12-30).** GPUI is pre-1.0 and GPUI Kit requires one exact GPUI version. The starting set is gpui and gpui_platform 0.3.0, gpui-kit 1.2.0, russh 0.67.1 and alacritty_terminal 0.26.0. All are Apache-2.0. We upgrade when we choose to.
+
+**8. Joe tests by hand on Windows only (2026-12-30).** Windows is the only system Joe has to test on. macOS and Linux get automated build and window checks. Speed targets are confirmed for Windows only until someone tests the others on real hardware.
+
+**9. Keep 128,000 lines within 250 MB by compressing old lines (2026-12-30).** The two targets conflict with alacritty_terminal as it is: a full 200-column tab measured 609 MB on 2026-12-30, whatever the line length. Task 0.3 tests whether libghostty-vt's built-in compression, or our own store for older lines, meets the limit. Joe chose this over a higher memory limit or fewer lines, accepting more work in M0 and a possible engine change.
+
+**10. MD5 and 96-bit MACs are added only if a device needs them (2026-12-30).** The PRD lists them, but russh doesn't have them and its MAC code can't be extended from outside. Supporting them means contributing to russh or keeping a patched copy, which is lasting work. Task 0.2 shows whether any device we test needs them.
+
+**11. MPL-2.0 dependencies are allowed, unmodified (2026-12-30).** GPUI's Windows text library (`dwrote`) and the likely serial library (`serialport`) use MPL-2.0. It applies to those files only and doesn't affect our license. Where a dependency offers a choice that includes GPL, we take the other license.
+
+**12. Use the SSH algorithms russh already has, and drop task 0.2 (2026-12-30).** This settles the open questions in 3 and 10. Joe expects the old algorithms that russh ships but leaves off by default to be enough, so there is no `ssh-probe` tool and v1 doesn't promise MD5 MACs, 96-bit MACs or Twofish. No old device has been tested yet. The first real check is task 1.3. If it fails, we reopen 10. Three things to handle in 1.3, from reading russh 0.67.1: it offers `ssh-rsa` (SHA-1) host keys by default, so we have to turn that off ourselves; it refuses group exchange under 2048 bits, so a device limited to that needs group 1 or group 14 instead; and it reports only the first kind of algorithm that fails to match, so our log has to read the device's full list itself.
+
+**13. Keep alacritty_terminal as the terminal engine (2026-12-30).** This confirms 2. Joe chose it although libghostty-vt was 1.5 to 17 times as fast at parsing and used less memory ([engine-comparison.md](engine-comparison.md)). Joe's reasons: it is known to work with GPUI, including in Zed; it is pure Rust, so plain `cargo build` works everywhere with no Zig or Windows linker workarounds; the Rust bindings for libghostty-vt are still pre-1.0; and keyboard selection and regex search are built in.
+
+What the comparison adds to those reasons:
+
+- **Zed's code stays off limits.** Its `terminal_view` crate is GPL, so it can't be our reference (see 1). `gpui-terminal` (MIT or Apache-2.0) and `kivutar/zzy` (MIT) declare licenses we can use. Before using code from either, check that none of it was copied from Zed.
+- **Threading didn't favor either engine.** Joe pointed to alacritty's shared lock. Our design gives the terminal to one thread so the interface never waits on a lock, so we won't use it.
+- **libghostty-vt itself is stable since 1.0, and has a ready-made Windows DLL.** Only its Rust bindings are pre-1.0.
+- **Built-in search covers only lines that alacritty_terminal holds.** If we compress older lines ourselves, find and selection there are our work.
+
+**Still open: the 250 MB target in 9 isn't met.** A full 200-column tab uses about 621 MB. Task 0.7 decides between our own compressed store and a different limit. The engine stays behind the thin layer in `crates/vt`, so it can still be swapped.
+
+**14. Panels use GPUI Kit's dock, and the file browser gets a Download button as well as dragging out (2026-12-30).** Task 0.4 tested both with simulated mouse input, and Joe confirmed them by hand on Windows. The test program is deleted.
+
+| | Windows | macOS | Linux, Wayland | Linux, X11 |
+| --- | --- | --- | --- | --- |
+| Move, lock and restore panels | Yes | Not tried, same code | Not tried, same code | Yes |
+| Drag files out | Yes, from the next GPUI release | Yes | Yes | No |
+
+The app stays on GPUI 0.3.0 until GPUI and GPUI Kit both release a version with dragging out on Windows. The newest unreleased GPUI can't be combined with GPUI Kit 1.2.0. The Download button is needed anyway, for X11 and because GPUI only drags out files that are already on disk. A file dropped before its download finished never arrived, and Windows showed no error. The kit's lock doesn't stop resizing, so task 3.8 has to add that. GPUI Kit's components also need the permissive 0BSD license added to `deny.toml`.
+
+**15. Keep history in alacritty_terminal's own storage, and raise the limit to 650 MB (2026-12-31).** This replaces the 250 MB target in 9 and settles the open question in 13. Joe chose it because several completely full tabs at once are unlikely, and it avoids a store of our own that find, selection and resizing would all have to understand. A full tab of 128,000 lines at 200 columns takes 621 MB. A tab uses memory only as its history fills, but short lines cost as much as long ones, and wider windows cost more in proportion.
+
+Narrowing the window can go over the limit for a while. Lines that no longer fit are split in two before the oldest are dropped. On Linux, a full tab of mixed line lengths peaked at 746 MB when it went from 200 to 199 columns. The worst case, where every line exactly fills the window, reached 1,252 MB. Splitting lines in a full history also drops the oldest ones, and widening the window doesn't bring them back.
+
+**16. Small speed checks now, and a manual speed test in M3 (2026-12-31).** Joe chose this over the full version of task 0.8. A few automated checks catch a change that clearly slows output, typing or drawing. The manual test is now task 3.11, because the PRD's smoothness target needs highlighting (3.1) and logging (1.11), and real SSH sessions say more than a local shell. The PRD's speed targets stay proposals until then. The risk is finding out late that the app misses them.
+
+**17. The app looks like VS Code, condensed, with separate app and terminal themes (2026-12-31).** Joe chose this from mockups as good enough to start from. [DESIGN.md](DESIGN.md) has the layout, sizes and colors. The terminals get most of the window, and their background always differs from the rest. The session list doesn't show connection status, but tabs do. The cost is that we draw the tabs, dividers and sidebar ourselves instead of using GPUI Kit's default look.
+
+**18. How SSH login works (2026-12-31).** Choices made while building task 1.1, beyond the M1 spec:
+
+- **"Connect once"** trusts a new key without saving it, for lab devices that are reset often.
+- **A key saved only in `~/.ssh/known_hosts` can't be forgotten in the app,** because we never change that file. The window shows the `ssh-keygen -R` command instead.
+- **A damaged line counts only if it is about the device being connected to.** Damage elsewhere in the file doesn't stop other connections.
+- **Keys typed before the login is finished are dropped.** Otherwise a password typed too early would go to the device's shell.
+- **Windows needs no NASM,** because aws-lc-rs, russh's crypto library, brings prebuilt assembly for it.
+- **GPUI Kit's shortcuts are turned off inside the terminal.** It claims Tab and Ctrl+C for the whole window.
+
+**19. The button bar has sets that follow the terminal, and there is no TL1 profile (2026-12-31).** Joe chose both. [DESIGN.md](DESIGN.md#button-bar) describes the bar. A session's button set is a setting it can inherit from its folder, so the app never has to work out what kind of device it is talking to. The TL1 profile (PROT-11, task 3.4) only filled in the port, local echo, line endings and highlights. A folder of devices does the same, without a TL1 idea that competes with Telnet and SSH. The cost is that the first device takes a few settings by hand. Button colors move into v1, and task 3.2 gets bigger.
+
+Buttons also run app actions such as reconnect all, from the same list as menus and shortcuts. Joe wanted a short, useful list, plus saving the output of one tab or of all tabs as a zip. [DESIGN.md](DESIGN.md#app-actions) says what is in and what is left out. This brings bulk actions (SESS-06) and full screen (UI-15) forward and adds LOG-10, so v1 goes from 97 to 100 features.
+
+**20. Quick Connect uses session templates (2026-12-31).** Joe's idea. With only one set of default settings, a TL1 device and a router that need different ones can't both be a quick paste. So you pick a template beside the address. [DESIGN.md](DESIGN.md#session-templates) describes how it works.
+
+- **A template is a session without an address,** not a separate kind of thing. Joe pointed out that a "profile" would be the same data.
+- **The list shows only templates.** Picking from all saved sessions would be unusable with thousands of them.
+- **The app never picks a template from the address.** Joe ruled this out as unreliable. It doesn't remember a template for each address either: over years that list would reach thousands of entries, and go wrong as addresses move and templates are deleted.
+- **A saved login is confirmed the first time it goes to a new address,** because a wrong paste would otherwise send a password to the wrong device.
+- **Password and keyboard-interactive logins don't need separate templates.** The device says which it accepts (task 1.1). Templates are for what a device can't tell us, such as a login it wants after SSH has connected. TL1 devices usually do, with `ACT-USER`, and so do some other devices. The app has to support a login during SSH, after it, or both.
+
+This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devices, and a template the user makes covers the rest. Templates are task 2.11, because they need saved sessions, credentials and logon steps. The M2 spec has to settle which setting wins when a session made from a template is saved into a folder that sets the same thing.
+
+**21. The public repository starts without the earlier history (2026-12-31).** Decisions and tasks above this one were made in a private repository, so commits and pull requests from that time aren't here. The feature list keeps only the features we plan to build.
+
+**22. The app is called Sabot (2026-12-31).** Joe chose it, with an icon of a dart breaking free of its casing. A sabot is the sleeve that carries a dart up a gun barrel and falls away once it is out. Icon files are in `assets/icon/`. The small sizes are drawn separately, so don't make them by shrinking the big one.

@@ -1,0 +1,155 @@
+# Design guide
+
+How the app should look. Joe chose this from mockups on 2026-12-31 as good enough to start from, and expects to refine it. Update this guide when the look changes.
+
+![The window, with sessions and files on the left and three terminals](images/look.png)
+
+The picture is a mockup with made-up devices, not the app.
+
+## Rules
+
+1. **The terminals come first.** Everything else stays small and can be hidden. Think twice before adding a bar, a heading or padding.
+2. **The terminal area always has a clearly different background** from the rest of the window, in every theme.
+3. **The app and the terminal have separate themes.** The terminal theme starts as "Match app theme" and can be changed for everything or for one connection.
+4. **Flat, edge to edge.** Panels meet at a 1 px line. No floating cards, shadows or gaps.
+5. **Terminal font ligatures are off.** With them on, JetBrains Mono joins the `::` in TL1 commands.
+
+## Layout
+
+The layout follows VS Code.
+
+| Part | What it holds |
+| --- | --- |
+| Title bar | Menus, a centered box to find a session or type an address, layout buttons, window buttons |
+| Icon strip | Sessions, search, saved commands, logs. Settings at the bottom. Clicking the current icon hides the sidebar |
+| Sidebar | Sections that fold: Sessions, Templates, Files, Port forwards. Sessions takes the free height, and folded sections sit at the bottom |
+| Terminals | Splits, each with its own tabs. A blue line marks the tab you are typing in |
+| Button bar | Saved commands, under the terminals. See [Button bar](#button-bar) |
+| Status bar | Full width. Connection time and layout lock on the left. Protocol, address, logging, terminal type, size and encoding of the current terminal on the right |
+
+Left out on purpose:
+
+- **No path row above the terminal.** The tab has the name and the status bar has the address.
+- **No connection status in the session list.** Rows show the name and how you connect: SSH, Telnet or Serial. TL1 runs over SSH or Telnet, so it is never a label there. Tabs still show status (task 1.6).
+
+## Button bar
+
+![A button that opens a list, and the menu that switches button sets](images/button-bar.png)
+
+Built in task 3.2.
+
+- **Sets:** a menu at the left end switches between named sets of buttons, such as Cisco IOS and Linux servers.
+- **The set follows the terminal.** Each session has a "Button set" setting, which it can inherit from its folder. Clicking into a terminal shows its set. "Follow the terminal" can be turned off to keep one set showing.
+- **Without a saved session,** you get the set from the [template](#session-templates) you connected with, or the default set if it has none. Picking another changes that tab only, and is forgotten when the tab closes. We keep no list of choices by address: it would only grow, and addresses and sets change over time.
+- **The app never guesses the set** from what is on the screen, because a wrong guess puts another device's commands in front of you.
+- **Four kinds of button:** one that sends a command, one that asks for a value first (name ends in "…"), one that runs an [app action](#app-actions), and one that opens a list upward (small arrow). A list can hold the other three kinds.
+- **Color marks:** the user picks the color. Our starter sets use green for looking, yellow for changing the device and blue for everything else.
+- **Confirm first** is an option on each button, for commands such as a reload.
+- **Hovering** shows exactly what a button will send or do.
+- **Rows:** one to start, more if the user wants them. Buttons are dragged to rearrange them.
+
+Later: buttons that run scripts or workflows, and sharing a set as a file. Sending to many devices stays in the command window (task 3.3), which shows how many will receive it.
+
+## App actions
+
+![The "All tabs" button's list, a tab's right-click menu and a tab group's "..." menu](images/app-actions.png)
+
+Menus, shortcuts and buttons share one list of actions, so each is built once. Where an action shows up depends on how much it affects:
+
+| Place | Affects | Actions |
+| --- | --- | --- |
+| Right-click a tab | That tab | Reconnect, disconnect, clone, rename, save output, start or stop logging, close |
+| "Disconnect others" and "Close others", in the same menu | Other tabs in its group | All but this tab, tabs to the left, tabs to the right |
+| "..." menu of a tab group | Tabs in that group | Split down, reconnect all disconnected, disconnect all connected, close disconnected tabs, save output of these tabs, close tab group |
+| File menu, and the ready-made "All tabs" button | Every open tab | Reconnect all disconnected, disconnect all connected, close all disconnected tabs, save output of all tabs |
+| Other menus | The terminal in use | Copy, paste, select all, select all and copy, find, clear screen, clear scrollback, clear both, reset, send break, open the file browser, open a web page or program with this device's address |
+| Shortcuts | | Next and previous tab, tabs 1 to 9, new window, page up and down, top and bottom of the history |
+
+Quick Connect and full screen are in the menus too.
+
+- **A user's own button can run any action** in the table except the shortcut row, including single-tab ones such as reconnect. The buttons we ship stick to "All tabs".
+- **One "send break"** works on serial, Telnet and SSH.
+- **Actions on several tabs show how many** they affect. Disconnecting several tabs asks first, and so does closing several tabs when any is live.
+- **An action that can't work is grayed out,** such as reconnect on a live session.
+- **A device's address is passed to a program as one plain value,** never as part of a command line that a shell reads.
+
+**Left out:** printing, chat, transparency, a separate toggle for each bar, a list of VT keys, rare Telnet signals, sideways scrolling, clearing the SSH agent, and "save settings now".
+
+### Saving output
+
+This saves the history a tab already holds, for when logging wasn't on. It is part of task 2.10.
+
+- **One tab:** "Save output to file" writes a text file.
+- **Several tabs:** a tab group or all open tabs save as one text file for each tab, in a single zip.
+- **File names** have the session name, address, date and time. Characters a system doesn't allow are replaced, and repeated names are numbered.
+- **Passwords are masked** as they are in session logs.
+- **It runs in the background,** with progress and Cancel, because full tabs can be large.
+
+## Session templates
+
+Built in task 2.11, once saved sessions, credentials and logon steps exist. Quick Connect starts in task 1.6 with only Default.
+
+A template is a session without an address. It holds the same settings as any session, such as protocol, port, old algorithms, echo, logon steps, credential, jump host and button set.
+
+The main reason for templates is that devices ask for a login at different times. A router usually asks while SSH connects. A TL1 device usually asks after SSH has connected, with `ACT-USER`, and some other devices also ask then. Some ask both times, so a template can hold one login for SSH and another for the logon steps.
+
+- **In Quick Connect:** paste an address, pick a template beside it and connect. The list shows only templates, never saved sessions, so it stays short with thousands of sessions.
+- **By keyboard:** typing filters the list, such as `tl1` and then the address.
+- **Default** is the built-in template. Any other template can be made the default instead.
+- **Making one:** create a new template, or right-click a session and choose "Save as template". That copies the session without its address, leaves the original alone, and asks whether to keep the saved login.
+- **Without making one:** right-click a session and choose "Connect to another address like this".
+- **The user always picks the template.** The app never works it out from the address. It keeps no record of which template went with which address.
+- **Saved logins:** Quick Connect shows which login will be used. The first time a saved login would go to a new address, the app asks before sending it.
+- **Saving the connection** gives the new session its own copy of the settings. Changing the template later doesn't change it.
+- **In the sidebar,** templates have their own section, folded to start, apart from real devices.
+
+## Sizes
+
+In GPUI pixels, before display scaling.
+
+| Part | Size | Text |
+| --- | --- | --- |
+| Title bar | 30 high, search box 320 x 20 | 12 |
+| Icon strip | 36 wide, 28 buttons, 16 icons | |
+| Sidebar | 190 wide to start | |
+| Section header | 24 high | 11.5 semibold |
+| Session or file row | 20 high, 11 indent per level | 12, right-hand label 10.5 |
+| Tab bar | 26 high | 12 |
+| Button bar | 28 high, plus 24 for each extra row. Buttons are 20 high with a 3 x 10 color mark | 12 |
+| Status bar | 20 high | 11 |
+| Small icon button | 22, or 20 in section headers, with 14 icons | |
+| Terminal | 8 padding at the sides, 6 at top and bottom | 13, line height 20 |
+
+The interface font is Inter and the terminal font is JetBrains Mono. The mockup has room for 65 columns by 14 rows in each top terminal and 132 by 18 in the bottom one, in a 1280 x 800 window.
+
+## Starting colors
+
+One dark theme so far. The colors are our own, close to Arc Dark for the app and Tokyo Night for the terminal.
+
+| App | | Terminal | |
+| --- | --- | --- | --- |
+| Bars and icon strip | `#2b2f3c` | Background | `#171822` |
+| Sidebar | `#303543` | Text | `#b4bbdc` |
+| Lines between panels | `#3a3f50` | Red | `#f7768e` |
+| Text | `#dfe3ee` | Green | `#73daca` |
+| Quiet text and icons | `#a3aabd` | Yellow | `#e0af68` |
+| Accent | `#7aa2f7` | Dim | `#8489a6` |
+| Selected row | accent at 20% | Cursor | `#c0caf5` |
+
+- The selected tab uses the terminal's background, so it reads as part of the terminal.
+- Buttons in the button bar are `#3b4154`, `#474e64` on hover and `#4c5470` while their list is open. Lists are `#343a4b` with a `#4d5469` border.
+- Other hover is white at 5 to 7%.
+- **Licenses:** Tokyo Night, Catppuccin, Gruvbox and Nord are MIT, so ship their notices if we use them. The original Arc theme is GPL-3.0. Don't copy its files or color list.
+
+## Building it
+
+- Movable panels are GPUI Kit's dock (decision 14). Implement `DockAreaRenderer` and `TabGroupRenderer` from `gpui_kit::base::dock` to draw the tabs and dividers this way.
+- The icon strip and sidebar are our own views, not dock panels.
+- To turn ligatures off, set `FontFeatures::disable_ligatures()` on the terminal font.
+
+## Not decided yet
+
+- The light theme, the remaining terminal colors, and which other themes to ship
+- How a tab looks while connecting, after a drop, or with unread output
+- Whether sidebar sections can be reordered or moved
+- Whether sizes should be adjustable, for example a roomier option

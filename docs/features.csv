@@ -1,0 +1,147 @@
+ID,Area,Feature,Plan
+TERM-01,Terminal emulation,Xterm emulation,v1
+TERM-02,Terminal emulation,VT100 / VT102 / VT220 / VT320,v1
+TERM-08,Terminal emulation,256 colors and 24-bit color,v1
+TERM-09,Terminal emulation,Text attributes and line drawing,v1
+TERM-10,Terminal emulation,"Unicode, CJK and right-to-left text",v1
+TERM-11,Terminal emulation,Character encoding per session,Later
+TERM-14,Terminal emulation,Configurable rows and columns,Later
+TERM-15,Terminal emulation,Resize behavior,v1
+TERM-16,Terminal emulation,Notify host of window size,v1
+TERM-17,Terminal emulation,"Scrollback of up to 128,000 lines",v1
+TERM-19,Terminal emulation,Answerback and custom terminal type,v1
+TERM-20,Terminal emulation,Local echo and 8th-bit stripping,v1
+TERM-23,Terminal emulation,Audible and visual bell,v1
+TERM-24,Terminal emulation,Scroll behavior,v1
+SSH-01,SSH and security,SSH2,v1
+SSH-03,SSH and security,Password and keyboard-interactive login,v1
+SSH-04,SSH and security,Public key login,v1
+SSH-05,SSH and security,Key formats: OpenSSH and PuTTY PPK,v1
+SSH-06,SSH and security,OpenSSH certificates,Later
+SSH-09,SSH and security,Modern ciphers,v1
+SSH-10,SSH and security,Legacy ciphers for old gear,v1
+SSH-11,SSH and security,Algorithm choice and order per session,v1
+SSH-12,SSH and security,Server compatibility modes,Later
+SSH-14,SSH and security,Host key management,v1
+SSH-15,SSH and security,SSH agent support,v1
+SSH-16,SSH and security,Agent forwarding,Later
+SSH-17,SSH and security,Key generation wizard,Later
+SSH-19,SSH and security,Password and passphrase caching,v1
+SSH-20,SSH and security,Local and remote port forwarding,v1
+SSH-21,SSH and security,Dynamic forwarding (SOCKS),Later
+SSH-24,SSH and security,Connect without a shell,Later
+SSH-26,SSH and security,"Legacy key exchange, MACs and host keys",v1
+PROT-01,Other protocols,Telnet,v1
+PROT-03,Other protocols,Serial (COM / tty),v1
+PROT-05,Other protocols,Local shell,v1
+PROT-07,Other protocols,Raw TCP,Later
+PROT-10,Other protocols,IPv6,v1
+CONN-01,Connecting and logon,Quick Connect,v1
+CONN-02,Connecting and logon,Connect bar,v1
+CONN-03,Connecting and logon,Saved username and password,v1
+CONN-04,Connecting and logon,Credentials manager,v1
+CONN-05,Connecting and logon,Credentials without a username,v1
+CONN-07,Connecting and logon,Where is this credential used,Later
+CONN-08,Connecting and logon,Expect / send logon steps,v1
+CONN-09,Connecting and logon,Logon script,Later
+CONN-10,Connecting and logon,Remote command on connect,Later
+CONN-12,Connecting and logon,Jump host (dependent session),v1
+CONN-13,Connecting and logon,SOCKS 4 / 5 and HTTP proxies,Later
+CONN-15,Connecting and logon,Local proxy command,Later
+CONN-16,Connecting and logon,Anti-idle,v1
+CONN-17,Connecting and logon,Auto reconnect,v1
+CONN-18,Connecting and logon,Auto sessions,Later
+SESS-01,Session management,Session Manager panel,v1
+SESS-02,Session management,Nested folders,v1
+SESS-03,Session management,Default session and session templates,v1
+SESS-04,Session management,Edit many sessions at once,v1
+SESS-05,Session management,Active Sessions Manager,Later
+SESS-06,Session management,"Bulk disconnect, close and lock",v1
+SESS-07,Session management,Snapshots,v1
+SESS-08,Session management,Session and folder icon colors,v1
+SESS-09,Session management,Session description field,v1
+SESS-10,Session management,Clone session,v1
+SESS-12,Session management,Import from CSV or text,v1
+SESS-13,Session management,Import and export settings,v1
+SESS-14,Session management,Shared session files / separate personal folder,Later
+UI-01,"Tabs, windows and appearance",Tabs,v1
+UI-02,"Tabs, windows and appearance",Tab groups,v1
+UI-03,"Tabs, windows and appearance",Tiling,v1
+UI-04,"Tabs, windows and appearance",Move tabs between windows,Later
+UI-05,"Tabs, windows and appearance",Tab status indicators,v1
+UI-06,"Tabs, windows and appearance",Tab background color per session,v1
+UI-08,"Tabs, windows and appearance",Color schemes,v1
+UI-09,"Tabs, windows and appearance",Dark mode,v1
+UI-10,"Tabs, windows and appearance",Fonts per session,v1
+UI-11,"Tabs, windows and appearance",Zoom and font scaling,v1
+UI-12,"Tabs, windows and appearance",Line spacing,Later
+UI-13,"Tabs, windows and appearance",Cursor style,v1
+UI-15,"Tabs, windows and appearance",Full screen and always on top,v1
+UI-17,"Tabs, windows and appearance",Hide interface parts,v1
+UI-18,"Tabs, windows and appearance",Status bar,v1
+UI-21,"Tabs, windows and appearance",Screen reader and accessibility support,Later
+UI-22,"Tabs, windows and appearance",Drag-and-drop layout,v1
+EDIT-01,"Input, copy and search","Copy on select, paste on click",v1
+EDIT-02,"Input, copy and search",Column selection,v1
+EDIT-04,"Input, copy and search",Multi-line paste check,v1
+EDIT-05,"Input, copy and search",Paste and send delays,v1
+EDIT-06,"Input, copy and search",Custom word delimiters,Later
+EDIT-07,"Input, copy and search",Find in scrollback,v1
+EDIT-08,"Input, copy and search",Open links and web search,v1
+EDIT-09,"Input, copy and search",Keyword highlighting,v1
+EDIT-10,"Input, copy and search",Keyword background color and on/off per entry,Later
+EDIT-11,"Input, copy and search",Ad hoc highlighting,Later
+EDIT-12,"Input, copy and search",Clear screen and scrollback,v1
+EDIT-13,"Input, copy and search",Send break and reset,v1
+EDIT-14,"Input, copy and search",Mouse reporting override,v1
+CMD-01,"Keys, buttons and commands",Key mapping per session,v1
+CMD-03,"Keys, buttons and commands",Emulation keymaps,v1
+CMD-04,"Keys, buttons and commands",Emacs mode (Alt as Meta),v1
+CMD-05,"Keys, buttons and commands",Swap Backspace and Delete,v1
+CMD-06,"Keys, buttons and commands",Button bar,v1
+CMD-07,"Keys, buttons and commands",Command Manager,v1
+CMD-08,"Keys, buttons and commands",Button icons and colors,v1
+CMD-09,"Keys, buttons and commands",Escape codes in sent text,v1
+CMD-10,"Keys, buttons and commands",Command window,v1
+CMD-11,"Keys, buttons and commands",Send to many sessions,v1
+CMD-12,"Keys, buttons and commands",Send characters immediately,Later
+SCR-01,Scripting,Python scripting,Later
+SCR-04,Scripting,Screen API,Later
+SCR-05,Scripting,Session and tab API,Later
+SCR-06,Scripting,Dialogs in scripts,Later
+SCR-09,Scripting,Script recorder,Later
+SCR-11,Scripting,Script arguments,Later
+FILE-01,File transfer,SFTP tab,v1
+FILE-02,File transfer,Drag-and-drop upload,v1
+FILE-04,File transfer,Xmodem and Ymodem,Later
+FILE-06,File transfer,Send and receive ASCII,v1
+FILE-08,File transfer,Built-in TFTP server,Later
+FILE-11,File transfer,Open files without a terminal,v1
+FILE-12,File transfer,SCP when SFTP is missing,v1
+FILE-13,File transfer,Follow the terminal folder and edit in place,Later
+LOG-01,Logging and printing,Session logging,v1
+LOG-02,Logging and printing,Variables in log file names,v1
+LOG-03,Logging and printing,Raw log,Later
+LOG-04,Logging and printing,Custom log text,v1
+LOG-05,Logging and printing,New log each day,Later
+LOG-09,Logging and printing,Mask passwords in logs and history,v1
+LOG-10,Logging and printing,Save output to a file,v1
+APP-01,App and administration,"Windows, macOS and Linux",v1
+APP-02,App and administration,Wayland,v1
+APP-04,App and administration,Command-line launch options,Later
+APP-05,App and administration,Handle ssh:// and telnet:// links,Later
+APP-06,App and administration,Text configuration files,v1
+APP-08,App and administration,Update check,v1
+APP-09,App and administration,MSI installer and mass deployment,Later
+APP-11,App and administration,Scratchpad tab,Later
+APP-12,App and administration,Passphrase on the whole configuration,Later
+APP-13,App and administration,Protocol trace,v1
+AUTO-01,Workflow automation,Visual workflow builder,Later
+AUTO-02,Workflow automation,Connections that run without a tab,v1
+AUTO-03,Workflow automation,One internal command API,v1
+AUTO-04,Workflow automation,Shared expect engine,v1
+AUTO-05,Workflow automation,Variables and device lists,Later
+AUTO-06,Workflow automation,Parse output into fields,Later
+AUTO-07,Workflow automation,Run safety,Later
+AUTO-08,Workflow automation,Run history,Later
+AUTO-09,Workflow automation,TL1 command and reply step,Later

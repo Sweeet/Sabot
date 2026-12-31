@@ -1,0 +1,91 @@
+//! Byte streams to a device or shell.
+
+mod address;
+mod dial;
+mod installed_shells;
+mod known_hosts;
+mod local_shell;
+mod question;
+mod runtime;
+mod serial;
+mod ssh;
+mod telnet;
+
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub use address::{InvalidAddress, InvalidTelnetAddress, SshAddress, TelnetAddress};
+pub use installed_shells::{InstalledShell, ShellNamed, installed_shells};
+pub use known_hosts::{HostKeyChange, KeyInfo, KnownHosts};
+pub use local_shell::LocalShell;
+pub use question::{Answer, LoginPrompts, Prompt, Question, Secret};
+pub use serial::{
+    DataBits, FlowControl, Parity, Serial, SerialPort, SerialSettings, StopBits, serial_ports,
+};
+pub use ssh::Ssh;
+pub use telnet::{Enter, Telnet};
+
+/// The largest piece of output in one [`Event::Output`]. The session worker looks for commands
+/// between pieces, so this is what keeps a slice of parsing to about 2 ms on a slow PC.
+pub const MAX_OUTPUT: usize = 16 * 1024;
+
+/// The terminal size a device is told about, in character cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSize {
+    pub columns: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// One step of connecting, for the connection log. Never a password.
+    Log(String),
+    /// The connection waits until this is answered. Dropping the sender refuses, and the
+    /// connection drops the receiver when it no longer needs an answer.
+    Question(Question, oneshot::Sender<Answer>),
+    /// Whether the device shows what is typed. Only sent if the protocol says so.
+    DeviceEchoes(bool),
+    /// The device is ready.
+    Opened,
+    Output(Vec<u8>),
+    /// Always the last event.
+    Closed(CloseReason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The shell ended by itself.
+    Exited { code: u32 },
+    /// The device closed the connection normally, without an exit code.
+    Ended,
+    /// It could not start, or the connection broke.
+    Failed(String),
+    /// The device's key is not the saved one. Nothing was sent to it.
+    HostKeyChanged(Box<HostKeyChange>),
+    /// Our side closed it.
+    Requested,
+}
+
+/// What the session sends to the device, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Bytes(Vec<u8>),
+    /// A break signal. Transports that have none ignore it.
+    Break,
+}
+
+/// The transport's ends of a session's queues.
+pub struct Link {
+    /// Bounded. When it is full, stop reading, so that the device slows down.
+    pub events: mpsc::Sender<Event>,
+    /// Keys, terminal replies and breaks. It never waits behind output.
+    pub input: mpsc::UnboundedReceiver<Input>,
+    /// The latest size. Its sender is dropped when the session wants the connection closed.
+    pub size: watch::Receiver<WindowSize>,
+}
+
+/// Something that can connect a session to a device.
+pub trait Transport: Send + 'static {
+    /// Starts connecting and returns at once. Everything after that, including a failure to
+    /// connect, is reported through `link.events`.
+    fn start(self: Box<Self>, link: Link);
+}

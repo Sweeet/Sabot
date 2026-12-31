@@ -1,0 +1,82 @@
+//! What a connection can ask while it logs in.
+
+use std::fmt;
+
+use zeroize::Zeroizing;
+
+use crate::KeyInfo;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// The device has no saved key. Nothing is sent to it before the answer.
+    NewHostKey {
+        device: String,
+        key: KeyInfo,
+    },
+    Login(LoginPrompts),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoginPrompts {
+    /// Who logs in where, for example `admin@192.0.2.1`.
+    pub device: String,
+    /// What we have to say about it, such as that the last try failed.
+    pub notice: Option<String>,
+    /// The device's own words. They can be empty.
+    pub instructions: String,
+    pub prompts: Vec<Prompt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    /// Whether the answer may be shown while it is typed.
+    pub echo: bool,
+}
+
+/// To refuse to answer, close the session.
+#[derive(Clone, Debug)]
+pub enum Answer {
+    /// For [`Question::NewHostKey`]. Without `save`, the next connection asks again.
+    TrustKey { save: bool },
+    /// For [`Question::Login`], with one text for each prompt.
+    Login(Vec<Secret>),
+}
+
+impl Question {
+    pub fn accepts(&self, answer: &Answer) -> bool {
+        match (self, answer) {
+            (Self::NewHostKey { .. }, Answer::TrustKey { .. }) => true,
+            (Self::Login(login), Answer::Login(texts)) => login.prompts.len() == texts.len(),
+            _ => false,
+        }
+    }
+}
+
+/// Text that may be a password. It is wiped from memory when dropped, and never printed.
+#[derive(Clone)]
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(text: String) -> Self {
+        Self(Zeroizing::new(text))
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret")
+    }
+}
