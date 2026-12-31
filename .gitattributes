@@ -1,2 +1,4 @@
 # Recorded terminal output, kept byte for byte.
 *.vt binary
+# Built into the app, so it is the same on every system.
+crates/settings/src/template.toml text eol=lf
