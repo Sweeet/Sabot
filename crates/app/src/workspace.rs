@@ -843,6 +843,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_bell_flashes_and_the_keys_follow_the_settings(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        cx.update(|_, cx| {
+            let change = |settings: &mut settings::Settings| {
+                settings.terminal.name = "vt220".into();
+                settings.keys.backspace = settings::Backspace::CtrlH;
+            };
+            preferences::change(change, cx);
+        });
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_keystrokes("home backspace shift-f3");
+        let mut typed = [0; 10];
+        device.read_exact(&mut typed).unwrap();
+        assert_eq!(&typed, b"\x1b[1~\x08\x1b[25~");
+
+        let is_flashing = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.tabs[0].view.read(cx).is_flashing(cx)
+            })
+        };
+        assert!(!is_flashing(cx));
+        device.write_all(b"\x07").unwrap();
+        let started = Instant::now();
+        while !is_flashing(cx) {
+            assert!(started.elapsed() < Duration::from_secs(20), "no flash");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!is_flashing(cx));
+    }
+
+    #[gpui::test]
     fn the_same_tab_stays_on_screen_when_others_move(cx: &mut TestAppContext) {
         let (workspace, cx) = open_window(cx);
         let _devices: Vec<_> = (0..5).map(|_| connect(&workspace, cx)).collect();

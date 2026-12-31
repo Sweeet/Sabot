@@ -520,3 +520,143 @@ fn says_whether_pastes_are_marked() {
     terminal.start_over();
     assert!(!terminal.screen().modes.bracketed_paste);
 }
+
+#[test]
+fn a_region_that_scrolls_can_have_its_own_first_line() {
+    // The first line and column of the region, then relative moves that stop at its edges.
+    let mut screen = terminal("\x1b[2;3r\x1b[?6h\x1b[1;1Ha\x1b[5Gb\x1b[9Ac\x1b[9Bd\x1b[1Ge");
+    assert_eq!(screen.screen().lines, ["", "a   bc", "e     d", ""]);
+    // Where the cursor is counts from the region too.
+    assert_eq!(feed(&mut *screen, "\x1b[6n"), "\x1b[2;2R");
+    // Scrolling back at the first line moves only the region.
+    feed(&mut *screen, "\x1b[H\x1bMf");
+    assert_eq!(screen.screen().lines, ["", "f", "a   bc", ""]);
+    // Saving the cursor keeps how lines are counted.
+    feed(&mut *screen, "\x1b7\x1b[?6l\x1b[4;1Hg\x1b8\x1b[2;1Hh");
+    assert_eq!(screen.screen().lines, ["", "f", "h   bc", "g"]);
+    // Turning it off goes to the top of the screen.
+    feed(&mut *screen, "\x1b[?6li");
+    assert_eq!(screen.screen().lines[0], "i");
+}
+
+#[test]
+fn moving_past_a_region_stops_at_the_screen() {
+    let screen = terminal("\x1b[2;3r\x1b[4;1H\x1b[Ba\x1b[2Ab\x1b[H\x1b[Bc\x1b[9Bd").screen();
+    assert_eq!(screen.lines, ["", "cb", " d", "a"]);
+    // A new size makes the whole screen scroll again.
+    let mut terminal = terminal("\x1b[2;3r");
+    terminal.resize(Size { rows: 3, ..SIZE });
+    terminal.resize(SIZE);
+    feed(&mut *terminal, "\x1b[2;1H\x1b[9Ba\x1b[9Ab");
+    assert_eq!(terminal.screen().lines, [" b", "", "", "a"]);
+}
+
+#[test]
+fn text_and_background_can_be_swapped() {
+    let mut terminal = terminal("\x1b[?5ha\x1b[31mb");
+    let palette = Palette::default();
+    let screen = terminal.screen();
+    assert_eq!(screen.colors.background, palette.foreground);
+    assert_eq!(screen.colors.cursor, palette.background);
+    assert_eq!(screen.runs[0][0].style.foreground, palette.background);
+    assert_eq!(screen.runs[0][1].style.background, None);
+    feed(&mut *terminal, "\x1b[?5l");
+    assert_eq!(terminal.screen().colors.background, palette.background);
+}
+
+#[test]
+fn older_programs_reach_the_alternate_screen() {
+    for mode in [47, 1047, 1049] {
+        let mut terminal = terminal("shell\x1b7");
+        feed(&mut *terminal, &format!("\x1b[?{mode}h\x1b[Heditor"));
+        let screen = terminal.screen();
+        assert!(screen.modes.alternate_screen);
+        assert_eq!(screen.lines[0], "editor");
+        feed(&mut *terminal, &format!("\x1b[?{mode}l\x1b8!"));
+        assert_eq!(terminal.screen().lines[0], "shell!", "{mode}");
+    }
+    let screen = terminal("ab\x1b[?1048h\r\ncd\x1b[?1048l!").screen();
+    assert_eq!(screen.lines[..2], ["ab!", "cd"]);
+}
+
+#[test]
+fn the_bell_is_reported_once() {
+    let mut terminal = terminal("a\x07b\x07");
+    assert!(terminal.take_bell());
+    assert!(!terminal.take_bell());
+    // This one only ends a title.
+    feed(&mut *terminal, "\x1b]0;title\x07");
+    assert!(!terminal.take_bell());
+}
+
+#[test]
+fn says_who_it_is_when_asked() {
+    let mut terminal = terminal("\x05");
+    terminal.set_answerback(b"me".into());
+    assert_eq!(feed(&mut *terminal, "a\x05b\x1b[6n\x05"), "me\x1b[1;3Rme");
+    assert_eq!(terminal.screen().lines[0], "ab");
+}
+
+/// Text in every script, wrapped and cut by sizes that change in between.
+#[test]
+fn resizing_never_loses_text() {
+    let mut terminal = create_terminal(SIZE);
+    let text = "abc 漢字 e\u{301} привет שלום 🙂🇺🇸 ";
+    let mut expected = String::new();
+    for step in 0..200_u16 {
+        let line = format!("{step} {}", text.repeat(usize::from(step % 4)));
+        feed(&mut *terminal, &format!("{line}\r\n"));
+        expected.push_str(line.trim_end());
+        expected.push('\n');
+        // Down to the smallest size there is.
+        terminal.resize(Size {
+            columns: 2 + step * 7 % 90,
+            rows: 1 + step * 5 % 30,
+        });
+        if step % 3 == 0 {
+            terminal.scroll(Scroll::Lines(i32::from(step)));
+        }
+        terminal.screen();
+    }
+    terminal.resize(Size {
+        columns: 200,
+        rows: 24,
+    });
+    let screen = terminal.screen();
+    let place = |line, column| Place {
+        line,
+        column,
+        right_half: false,
+    };
+    terminal.select(SelectionKind::Lines, place(0, 0));
+    terminal.extend_selection(place(screen.history_lines + 23, 0));
+    let all = terminal.selected_text().unwrap();
+    let lines = |text: &str| -> Vec<String> { text.lines().map(Into::into).collect() };
+    assert_eq!(lines(all.trim_end()), lines(expected.trim_end()));
+}
+
+#[test]
+fn a_narrower_window_uses_the_empty_room_first() {
+    let narrow = Size { columns: 5, ..SIZE };
+    for in_editor in [false, true] {
+        let mut terminal = terminal("one two\r\n$ ");
+        if in_editor {
+            feed(&mut *terminal, "\x1b[?1049heditor");
+        }
+        terminal.resize(narrow);
+        if in_editor {
+            feed(&mut *terminal, "\x1b[?1049l");
+        }
+        let screen = terminal.screen();
+        assert_eq!(screen.lines, ["one t", "wo", "$", ""]);
+        assert_eq!(screen.history_lines, 0);
+        assert_eq!(screen.cursor.unwrap().row, 2);
+        feed(&mut *terminal, "x");
+        assert_eq!(terminal.screen().lines[2], "$ x");
+    }
+    // Without room, the first line goes to the history.
+    let mut full = terminal("one two\r\n2\r\n3\r\n4");
+    full.resize(narrow);
+    assert_eq!(full.screen().lines, ["wo", "2", "3", "4"]);
+    assert_eq!(full.screen().history_lines, 1);
+}

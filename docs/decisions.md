@@ -135,11 +135,23 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A message names at most four algorithms.** The log has the whole list.
 - **A device's own words are cut off after two lines in the message.** The log has all of them.
 
-**29. How session logs work (2026-12-31).** Choices made while building task 1.11, beyond the M1 spec:
+**29. How terminal details work (2026-12-31).** Choices made while building task 1.9, beyond the M1 spec:
+
+- **A thin layer in `crates/vt` corrects alacritty_terminal,** instead of a patched copy of it. vttest showed that it placed text on the wrong lines when positions count from the scroll region, and ignored a swapped screen and older ways to ask for the alternate screen.
+- **The terminal says it is `xterm-256color`.** A name such as `vt220` also changes Home, End and Shift with the function keys to what that keyboard sent. A new name counts from the next connection.
+- **The application keypad is left out,** because GPUI doesn't tell keypad keys from ordinary ones on Windows and macOS. The other gaps are in [terminal-gaps.md](terminal-gaps.md).
+- **Backspace sends 127, and Ctrl+Backspace sends 8.** One setting swaps them. The Delete key stays the same.
+- **On a Mac, Option types special characters** unless the setting makes it Meta.
+- **The bell rings at most twice a second,** because a file that isn't text can ring hundreds of times and quick flashes are bad for some people.
+- **New output doesn't pull you back to the bottom** while you read the history, unless the setting asks for it. Typing does.
+- **A narrower window fills its empty rows first.** Lines that wrap would otherwise vanish into the history with room to spare below.
+- **There is no answerback unless you write one,** because it is typed into the session when any output asks for it.
+
+**30. How session logs work (2026-12-31).** Choices made while building task 1.11, beyond the M1 spec:
 
 - **Off at first.** Right-clicking a tab starts and stops a log, and a setting starts one for every connection. A log started by hand goes on, in a new file, when that tab reconnects.
 - **Logs go to "Sabot logs" in the home folder,** not to the documents folder, which Windows often copies to the cloud. The settings file can name another folder. On macOS and Linux, only the user can read the files.
 - **A line is written once it is finished,** because corrections and passwords can only be handled in a whole line. A line that a program goes back up to change is written again.
 - **What answers a password prompt is hidden by its place,** not by comparing it with the password. Otherwise a password that is also a common word, such as the user name, would be blanked out everywhere in the log. A line that pauses after a prompt such as `Password:` is hidden from there on. This covers passwords typed or sent in the terminal. The ones sent while SSH connects never reach it.
-- **In `ACT-USER`, everything from the fourth colon on is hidden,** so a forgotten colon or quote doesn't reveal the password.
+- **Four TL1 commands are covered:** `ACT-USER`, `ENT-USER-SECU`, `ED-USER-SECU` and `ED-PID`. Everything from their fourth colon on is hidden, so a forgotten colon or quote doesn't reveal the password. This also hides values beside it, such as a new user's rights, because vendors order them differently.
 - **The log reads the output a second time,** on its own thread. That keeps the session's thread free, and speed checks cover output with a log running.

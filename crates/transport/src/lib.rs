@@ -37,6 +37,16 @@ pub struct WindowSize {
     pub rows: u16,
 }
 
+/// What a device is told about the kind of terminal, such as `vt220`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalName(pub String);
+
+impl Default for TerminalName {
+    fn default() -> Self {
+        Self("xterm-256color".into())
+    }
+}
+
 #[derive(Debug)]
 pub enum Event {
     /// One step of connecting, for the connection log. Never a password.

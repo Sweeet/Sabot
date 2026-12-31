@@ -2,6 +2,23 @@
 
 use engine::{Modes, MouseEncoding, MouseEvents, Scroll};
 use gpui::{KeyDownEvent, Keystroke, Modifiers, MouseButton};
+use settings::Backspace;
+
+/// What the keys send, apart from what the device asks for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyOptions {
+    /// Like the keyboard of a VT220 or VT320, which the connection said that it is.
+    pub vt: bool,
+    pub backspace: Backspace,
+    /// Option on a Mac works like Alt elsewhere.
+    pub option_is_meta: bool,
+}
+
+/// Whether a terminal name is one of a VT100 to VT525.
+pub fn is_vt(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    (name.strip_prefix("vt")).is_some_and(|model| model.starts_with(|char: char| char.is_numeric()))
+}
 
 /// Shift with Page Up, Page Down, Home or End moves through the history, as in xterm. Full-screen
 /// programs have no history, so they get these keys themselves.
@@ -54,7 +71,7 @@ fn is_clipboard_key(keystroke: &Keystroke, key: &str) -> bool {
 
 /// The bytes for a key, or `None` when the key is ordinary text, which arrives separately once
 /// the system has applied the keyboard layout and any input method.
-pub fn encode_key(event: &KeyDownEvent, modes: &Modes) -> Option<Vec<u8>> {
+pub fn encode_key(event: &KeyDownEvent, modes: &Modes, options: &KeyOptions) -> Option<Vec<u8>> {
     let key = event.keystroke.key.as_str();
     let held = event.keystroke.modifiers;
     // `prefer_character_input` means the modifiers only choose a character, like AltGr.
@@ -66,15 +83,20 @@ pub fn encode_key(event: &KeyDownEvent, modes: &Modes) -> Option<Vec<u8>> {
         return None;
     }
 
-    if let Some(sequence) = special_key(key, held, modes) {
+    let sequence = match options.vt {
+        true => vt_key(key, held, modes),
+        false => special_key(key, held, modes),
+    };
+    if let Some(sequence) = sequence {
         return Some(sequence.into_bytes());
     }
+    let backspace_is_ctrl_h = (options.backspace == Backspace::CtrlH) != held.control;
     let simple: &[u8] = match key {
         "enter" if modes.newline => b"\r\n",
         "enter" => b"\r",
         "tab" if held.shift => b"\x1b[Z",
         "tab" => b"\t",
-        "backspace" if held.control => b"\x08",
+        "backspace" if backspace_is_ctrl_h => b"\x08",
         "backspace" => b"\x7f",
         "escape" => b"\x1b",
         "space" if held.control => b"\0",
@@ -93,9 +115,11 @@ pub fn encode_key(event: &KeyDownEvent, modes: &Modes) -> Option<Vec<u8>> {
         return control_character(char).map(|byte| with_alt(held.alt, &[byte]));
     }
     // On macOS, Option types special characters.
-    if held.alt && !cfg!(target_os = "macos") {
-        // `key_char` knows about Shift and the keyboard layout. `key` is always lower case.
-        let text = match &event.keystroke.key_char {
+    let mac = cfg!(target_os = "macos");
+    if held.alt && (!mac || options.option_is_meta) {
+        // `key_char` knows about Shift and the keyboard layout, but on macOS it is the special
+        // character. `key` is always lower case.
+        let text = match event.keystroke.key_char.as_ref().filter(|_| !mac) {
             Some(text) => text.clone(),
             None if key.chars().count() != 1 => return None,
             None if held.shift => key.to_uppercase(),
@@ -160,6 +184,14 @@ fn special_key(key: &str, held: Modifiers, modes: &Modes) -> Option<String> {
                 "f10" => 21,
                 "f11" => 23,
                 "f12" => 24,
+                "f13" => 25,
+                "f14" => 26,
+                "f15" => 28,
+                "f16" => 29,
+                "f17" => 31,
+                "f18" => 32,
+                "f19" => 33,
+                "f20" => 34,
                 _ => return None,
             };
             return Some(if plain {
@@ -177,6 +209,27 @@ fn special_key(key: &str, held: Modifiers, modes: &Modes) -> Option<String> {
     } else {
         format!("\x1b[{letter}")
     })
+}
+
+/// The same keys on a VT220 or VT320. It has Find and Select where a PC has Home and End, and 20
+/// function keys, so Shift with F1 to F10 stands for F11 to F20. Its arrow and editing keys send
+/// the same with Shift, Ctrl and Alt as without.
+fn vt_key(key: &str, held: Modifiers, modes: &Modes) -> Option<String> {
+    let find_or_select = match key {
+        "home" => Some("\x1b[1~"),
+        "end" => Some("\x1b[4~"),
+        _ => None,
+    };
+    if let Some(sequence) = find_or_select {
+        return Some(sequence.into());
+    }
+    let number = key.strip_prefix('f').and_then(|number| number.parse().ok());
+    match number {
+        Some(number @ 1_u8..=10) if held.shift => {
+            special_key(&format!("f{}", number + 10), Modifiers::none(), modes)
+        }
+        _ => special_key(key, Modifiers::none(), modes),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,7 +328,8 @@ mod tests {
     }
 
     fn key(source: &'static str, modes: &Modes) -> Option<String> {
-        encode_key(&press(source), modes).map(|bytes| String::from_utf8(bytes).unwrap())
+        encode_key(&press(source), modes, &KeyOptions::default())
+            .map(|bytes| String::from_utf8(bytes).unwrap())
     }
 
     #[test]
@@ -349,6 +403,8 @@ mod tests {
             ("f1", "\x1bOP"),
             ("f5", "\x1b[15~"),
             ("f10", "\x1b[21~"),
+            ("f13", "\x1b[25~"),
+            ("f20", "\x1b[34~"),
             ("shift-f3", "\x1b[1;2R"),
             ("ctrl-a", "\x01"),
             ("ctrl-c", "\x03"),
@@ -380,6 +436,74 @@ mod tests {
     }
 
     #[test]
+    fn a_vt220_has_its_own_keys() {
+        let vt = KeyOptions {
+            vt: true,
+            ..KeyOptions::default()
+        };
+        let modes = Modes::default();
+        for (source, expected) in [
+            ("home", "\x1b[1~"),
+            ("insert", "\x1b[2~"),
+            ("delete", "\x1b[3~"),
+            ("end", "\x1b[4~"),
+            ("f1", "\x1bOP"),
+            ("f6", "\x1b[17~"),
+            ("shift-f1", "\x1b[23~"),
+            ("shift-f3", "\x1b[25~"),
+            ("shift-f10", "\x1b[34~"),
+            ("up", "\x1b[A"),
+            ("ctrl-up", "\x1b[A"),
+            ("enter", "\r"),
+            ("ctrl-z", "\x1a"),
+        ] {
+            let sent = encode_key(&press(source), &modes, &vt).unwrap();
+            assert_eq!(String::from_utf8(sent).unwrap(), expected, "{source}");
+        }
+        let application = Modes {
+            application_cursor: true,
+            ..modes
+        };
+        let up = encode_key(&press("up"), &application, &vt);
+        assert_eq!(up.unwrap(), b"\x1bOA");
+
+        for name in ["vt100", "VT220", "vt320-w"] {
+            assert!(is_vt(name), "{name}");
+        }
+        for name in ["xterm-256color", "vte", "vt", ""] {
+            assert!(!is_vt(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn backspace_can_send_ctrl_h() {
+        let options = KeyOptions {
+            backspace: Backspace::CtrlH,
+            ..KeyOptions::default()
+        };
+        let sent = |source| encode_key(&press(source), &Modes::default(), &options).unwrap();
+        assert_eq!(sent("backspace"), b"\x08");
+        assert_eq!(sent("ctrl-backspace"), b"\x7f");
+        assert_eq!(sent("alt-backspace"), b"\x1b\x08");
+        assert_eq!(sent("delete"), b"\x1b[3~");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn option_can_send_escape_first() {
+        let sent = |source, option_is_meta| {
+            let options = KeyOptions {
+                option_is_meta,
+                ..KeyOptions::default()
+            };
+            encode_key(&press(source), &Modes::default(), &options)
+        };
+        assert_eq!(sent("alt-b->∫", false), None);
+        assert_eq!(sent("alt-b->∫", true).unwrap(), b"\x1bb");
+        assert_eq!(sent("alt-shift-b->ı", true).unwrap(), b"\x1bB");
+    }
+
+    #[test]
     fn text_is_left_to_the_keyboard_layout() {
         let modes = Modes::default();
         for source in ["a->a", "shift-a->A", "space-> ", "$->$", "cmd-c", "alt-f4"] {
@@ -391,7 +515,7 @@ mod tests {
             is_held: false,
             prefer_character_input: true,
         };
-        assert_eq!(encode_key(&altgr, &modes), None);
+        assert_eq!(encode_key(&altgr, &modes, &KeyOptions::default()), None);
     }
 
     #[test]

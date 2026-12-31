@@ -2,13 +2,15 @@
 
 use vt::MASK;
 
-/// TL1 commands that carry a password: `ACT-USER:TID:USER:CTAG::PASSWORD;`. Others differ by
-/// vendor, so they are added as we meet them.
-const COMMANDS: [&str; 1] = ["ACT-USER"];
+/// TL1 commands that carry a password: logging in, such as `ACT-USER:TID:USER:CTAG::PASSWORD;`,
+/// adding and changing users, and changing one's own password. Vendors have more, which are added
+/// as we meet them.
+const COMMANDS: [&str; 4] = ["ACT-USER", "ENT-USER-SECU", "ED-USER-SECU", "ED-PID"];
 
 /// The password comes after this many colons. The part before it is nearly always empty, and
 /// leaving out its colon is an easy mistake that puts the password there. A password with a colon
-/// in it goes on after another one if its quotes were forgotten. So everything from here is hidden.
+/// in it goes on after another one if its quotes were forgotten. And vendors put other values, such
+/// as a new user name, before or after the password. So everything from here is hidden.
 const COLONS: usize = 4;
 
 /// How many more lines a command that isn't finished can go on for.
@@ -229,7 +231,22 @@ mod tests {
             ("ACT-USER::T:1::SEC:RET;", "ACT-USER::T:1::****:****;"),
             (r#"ACT-USER::T:1::"SEC;RET"#, "ACT-USER::T:1::****"),
             ("ACT-USER-LOCAL::T:1::漢;", "ACT-USER-LOCAL::T:1::****;"),
+            // Other commands. Not every vendor has the password in the same place.
+            (
+                "ENT-USER-SECU:NODE:NEW:2::SECRET,,MAINT;",
+                "ENT-USER-SECU:NODE:NEW:2::****;",
+            ),
+            (
+                "ED-USER-SECU::TEST:3::NEW,SECRET,,PRIV:;",
+                "ED-USER-SECU::TEST:3::****:;",
+            ),
+            (
+                "ED-USER-SECU::TEST:::,SECRET,,1;",
+                "ED-USER-SECU::TEST:::****;",
+            ),
+            ("ed-pid::TEST:4::OLD,NEW;", "ed-pid::TEST:4::****;"),
             // Nothing to hide.
+            ("DLT-USER-SECU::TEST:5;", "DLT-USER-SECU::TEST:5;"),
             ("ACT-USER::TEST:1::;", "ACT-USER::TEST:1::;"),
             ("CANC-USER::TEST:3;", "CANC-USER::TEST:3;"),
             ("REACT-USER:a:b:c:d:e", "REACT-USER:a:b:c:d:e"),

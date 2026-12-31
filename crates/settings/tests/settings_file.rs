@@ -76,6 +76,8 @@ fn a_mistake_is_named_and_never_overwritten() {
         ("[terminal]\nfnt = \"Consolas\"\n", 2, "fnt"),
         ("[terminal]\nfont = \"Consolas\n", 2, ""),
         ("[terminal]\ncursor = \"blok\"\n", 2, "blok"),
+        ("[terminal]\nname = \"\"\n", 2, "vt220"),
+        ("[keys]\nbackspace = 8\n", 2, ""),
         ("[terminal.colors]\nred = \"red\"\n", 2, "not a color"),
         ("[terminal.colors]\nred = \"#+12345\"\n", 2, "not a color"),
         ("[paste]\nline_delay_ms = 90000\n", 2, "from 0 to 60000"),

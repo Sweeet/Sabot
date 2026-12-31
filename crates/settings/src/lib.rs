@@ -39,6 +39,7 @@ fn absolute(variable: &str) -> Option<PathBuf> {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub terminal: Terminal,
+    pub keys: Keys,
     pub paste: Paste,
     pub log: Log,
 }
@@ -54,6 +55,14 @@ pub struct Terminal {
     #[serde(deserialize_with = "line_height")]
     pub line_height: f32,
     pub cursor: CursorStyle,
+    pub bell: Bell,
+    /// Go back to the newest line when the device prints something.
+    pub scroll_on_output: bool,
+    /// What SSH and Telnet devices are told, from the next connection on.
+    #[serde(deserialize_with = "terminal_name")]
+    pub name: String,
+    /// The reply when a device asks who the terminal is.
+    pub answerback: String,
     pub colors: Colors,
 }
 
@@ -71,6 +80,10 @@ impl Default for Terminal {
             font_size: 13.,
             line_height: 1.5,
             cursor: CursorStyle::default(),
+            bell: Bell::default(),
+            scroll_on_output: false,
+            name: "xterm-256color".into(),
+            answerback: String::new(),
             colors: Colors::default(),
         }
     }
@@ -120,6 +133,33 @@ pub struct Log {
     pub folder: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keys {
+    pub backspace: Backspace,
+    /// On a Mac, Option with a key sends Escape and the key instead of a special character. Other
+    /// systems always do that with Alt.
+    pub option_is_meta: bool,
+}
+
+/// The character that the Backspace key sends. Ctrl+Backspace sends the other one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backspace {
+    #[default]
+    Delete,
+    CtrlH,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bell {
+    Off,
+    #[default]
+    Flash,
+    Sound,
+}
+
 /// Until the device asks for another one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,6 +168,16 @@ pub enum CursorStyle {
     Block,
     Underline,
     Bar,
+}
+
+fn terminal_name<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    let name = String::deserialize(value)?;
+    // Telnet names have at most 40 characters.
+    if (1..=40).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Ok(name);
+    }
+    let message = "name must be a terminal name such as \"xterm-256color\" or \"vt220\"";
+    Err(de::Error::custom(message))
 }
 
 fn font_size<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {

@@ -594,20 +594,24 @@ impl Handler for Text {
 
     fn set_private_mode(&mut self, mode: PrivateMode) {
         match mode {
-            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
+            | PrivateMode::Unknown(47 | 1047) => {
                 self.alternate_screen = true;
             }
             PrivateMode::Named(NamedPrivateMode::LineWrap) => self.no_wrap = false,
+            PrivateMode::Unknown(1048) => self.save_cursor_position(),
             _ => {}
         }
     }
 
     fn unset_private_mode(&mut self, mode: PrivateMode) {
         match mode {
-            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
+            | PrivateMode::Unknown(47 | 1047) => {
                 self.alternate_screen = false;
             }
             PrivateMode::Named(NamedPrivateMode::LineWrap) => self.no_wrap = true,
+            PrivateMode::Unknown(1048) => self.restore_cursor_position(),
             _ => {}
         }
     }

@@ -8,6 +8,10 @@
 # font_size = 13
 # line_height = 1.5       # As a multiple of the font size
 # cursor = "block"        # "block", "underline" or "bar"
+# bell = "flash"          # "off", "flash" or "sound"
+# scroll_on_output = false # Go back to the newest line when the device prints something
+# name = "xterm-256color"  # What SSH and Telnet devices are told. "vt220" also changes some keys
+# answerback = ""          # The reply when a device asks who the terminal is
 
 [terminal.colors]
 # background = "#171822"
@@ -31,6 +35,10 @@
 # bright_magenta = "#d3b2f5"
 # bright_cyan = "#a0dff8"
 # bright_white = "#e6eaf8"
+
+[keys]
+# backspace = "delete"      # "delete" (127) or "ctrl_h" (8). Ctrl+Backspace sends the other one
+# option_is_meta = false    # On a Mac, Option with a key sends Escape and then the key
 
 [paste]
 # copy_on_select = true

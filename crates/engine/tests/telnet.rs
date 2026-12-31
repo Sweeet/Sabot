@@ -5,7 +5,8 @@ mod common;
 
 use common::*;
 use engine::{
-    CloseReason, Enter, LocalEcho, Session, Size, Status, Telnet, TelnetAddress, create_terminal,
+    CloseReason, Enter, LocalEcho, Session, Size, Status, Telnet, TelnetAddress, TerminalName,
+    create_terminal,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -22,7 +23,12 @@ async fn open(host: &str, enter: Enter) -> (Session, TcpStream) {
         host: host.into(),
         port: listener.local_addr().unwrap().port(),
     };
-    let session = Session::open(Telnet { address, enter }, SIZE, create_terminal).unwrap();
+    let telnet = Telnet {
+        address,
+        enter,
+        terminal: TerminalName("vt220".into()),
+    };
+    let session = Session::open(telnet, SIZE, create_terminal).unwrap();
     let (device, _) = within_limit("a connection", listener.accept())
         .await
         .unwrap();
@@ -175,6 +181,15 @@ async fn negotiates_and_sends_sizes_and_breaks() {
 }
 
 #[tokio::test]
+async fn the_device_is_told_which_terminal_this_is() {
+    let (_session, mut device) = open("127.0.0.1", Enter::default()).await;
+    // Do use the terminal type, then send it.
+    let ask = b"\xff\xfd\x18\xff\xfa\x18\x01\xff\xf0";
+    device.write_all(ask).await.unwrap();
+    expect(&mut device, b"\xff\xfb\x18\xff\xfa\x18\0vt220\xff\xf0").await;
+}
+
+#[tokio::test]
 async fn enter_can_add_a_line_feed() {
     let (session, mut device) = open("127.0.0.1", Enter::WithLineFeed).await;
     type_keys(&session, "a\r");
@@ -221,6 +236,7 @@ async fn says_how_it_ended() {
     let telnet = Telnet {
         address: address.parse().unwrap(),
         enter: Enter::default(),
+        terminal: TerminalName::default(),
     };
     let session = Session::open(telnet, SIZE, create_terminal).unwrap();
     wait_for_status(&session, |status| match status {

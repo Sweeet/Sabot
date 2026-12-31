@@ -16,23 +16,28 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Processor};
 
+use crate::emulation::Emulation;
 use crate::{
     Appearance, BaseColors, Cursor, CursorShape, Modes, MouseEncoding, MouseEvents, Palette, Place,
     Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline,
 };
 
+/// Asks who the terminal is.
+const ENQUIRY: u8 = 0x05;
+
 /// Everything a program can switch on and leave on when its connection drops.
-const RESET_MODES: &[u8] = b"\x1b[?1;6;1000;1002;1003;1004;1005;1006;2004l\x1b[?7;25;1007h\
+const RESET_MODES: &[u8] = b"\x1b[?1;5;6;1000;1002;1003;1004;1005;1006;2004l\x1b[?7;25;1007h\
     \x1b[4;20l\x1b>\x1b[r\x1b[0m\x1b(B\x1b)B\x0f\x1b[0 q\
     \x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
 
 pub(crate) struct Alacritty {
-    term: Term<Events>,
+    emulation: Emulation<Events>,
     parser: Processor,
     events: Events,
     title: Option<Arc<str>>,
     history_lines: usize,
     palette: Palette,
+    answerback: Vec<u8>,
 }
 
 /// Collects what the terminal reports while it parses, in order.
@@ -41,7 +46,7 @@ struct Events(Rc<RefCell<Vec<Event>>>);
 
 impl EventListener for Events {
     fn send_event(&self, event: Event) {
-        // The bell and clipboard requests are ignored until the tasks that need them.
+        // Clipboard requests are ignored until a task needs them.
         if let Event::PtyWrite(_) | Event::ColorRequest(..) | Event::Title(_) | Event::ResetTitle =
             event
         {
@@ -69,19 +74,21 @@ impl Alacritty {
         let config = config(history_lines, CursorShape::default());
         let events = Events::default();
         Self {
-            term: Term::new(config, &size, events.clone()),
+            emulation: Emulation::new(Term::new(config, &size, events.clone()), events.clone()),
             parser: Processor::new(),
             events,
             title: None,
             history_lines,
             palette: Palette::default(),
+            answerback: Vec::new(),
         }
     }
 
     fn colors(&self) -> ScreenColors<'_> {
         ScreenColors {
-            device: self.term.colors(),
+            device: self.emulation.term.colors(),
             palette: &self.palette,
+            reversed: self.emulation.reversed,
         }
     }
 
@@ -101,23 +108,24 @@ impl Alacritty {
     }
 
     fn point(&self, place: Place) -> (Point, Side) {
-        let line = place.line.min(self.term.total_lines() - 1);
-        let column = usize::from(place.column).min(self.term.last_column().0);
+        let line = place.line.min(self.emulation.term.total_lines() - 1);
+        let column = usize::from(place.column).min(self.emulation.term.last_column().0);
         let side = match place.right_half {
             true => Side::Right,
             false => Side::Left,
         };
-        let line = Line(line as i32 - self.term.history_size() as i32);
+        let line = Line(line as i32 - self.emulation.term.history_size() as i32);
         (Point::new(line, Column(column)), side)
     }
 
     /// The selected columns of each visible row.
     fn selection(&self) -> Vec<Range<u16>> {
-        let selection = self.term.selection.as_ref();
-        let Some(range) = selection.and_then(|selection| selection.to_range(&self.term)) else {
+        let selection = self.emulation.term.selection.as_ref();
+        let Some(range) = selection.and_then(|selection| selection.to_range(&self.emulation.term))
+        else {
             return vec![];
         };
-        let grid = self.term.grid();
+        let grid = self.emulation.term.grid();
         let rows = 0..grid.screen_lines() as i32;
         rows.map(|row| {
             let line = Line(row - grid.display_offset() as i32);
@@ -134,7 +142,7 @@ impl Alacritty {
             let mut end = if to_end {
                 range.end.column
             } else {
-                self.term.last_column()
+                self.emulation.term.last_column()
             };
             // Both halves of a wide character are copied, so both are shown.
             if start.0 > 0 && grid[line][start].flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -149,14 +157,14 @@ impl Alacritty {
     }
 
     fn cursor(&self) -> Option<Cursor> {
-        let grid = self.term.grid();
-        let shape = match self.term.cursor_style().shape {
+        let grid = self.emulation.term.grid();
+        let shape = match self.emulation.term.cursor_style().shape {
             ansi::CursorShape::Block | ansi::CursorShape::HollowBlock => CursorShape::Block,
             ansi::CursorShape::Underline => CursorShape::Underline,
             ansi::CursorShape::Beam => CursorShape::Bar,
             ansi::CursorShape::Hidden => return None,
         };
-        if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
+        if !self.emulation.term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
         let mut point = grid.cursor.point;
@@ -178,19 +186,33 @@ impl Alacritty {
 
 impl Terminal for Alacritty {
     fn feed(&mut self, bytes: &[u8], replies: &mut Vec<u8>) {
-        self.parser.advance(&mut self.term, bytes);
-        self.handle_events(replies);
+        // The parser skips the question, so look for it here, to answer in the right order.
+        for piece in bytes.split_inclusive(|byte| *byte == ENQUIRY) {
+            self.parser.advance(&mut self.emulation, piece);
+            self.handle_events(replies);
+            if piece.ends_with(&[ENQUIRY]) {
+                replies.extend_from_slice(&self.answerback);
+            }
+        }
+    }
+
+    fn set_answerback(&mut self, answer: Vec<u8>) {
+        self.answerback = answer;
+    }
+
+    fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.emulation.rang)
     }
 
     fn resize(&mut self, size: Size) {
-        self.term.resize(size);
+        self.emulation.resize(size);
     }
 
     fn scroll(&mut self, scroll: Scroll) {
         // alacritty_terminal adds this to its own position, which overflows for huge values.
-        let history = i32::try_from(self.term.history_size()).unwrap_or(i32::MAX / 2);
-        let offset = self.term.grid().display_offset() as i32;
-        self.term.scroll_display(match scroll {
+        let history = i32::try_from(self.emulation.term.history_size()).unwrap_or(i32::MAX / 2);
+        let offset = self.emulation.term.grid().display_offset() as i32;
+        self.emulation.term.scroll_display(match scroll {
             Scroll::Lines(lines) => grid::Scroll::Delta(lines.clamp(-history, history)),
             Scroll::To(lines) => {
                 let target = i32::try_from(lines).unwrap_or(history).min(history);
@@ -202,7 +224,7 @@ impl Terminal for Alacritty {
     }
 
     fn screen(&self) -> Screen {
-        let grid = self.term.grid();
+        let grid = self.emulation.term.grid();
         let offset = grid.display_offset();
         let colors = self.colors();
         let base = colors.base();
@@ -272,7 +294,7 @@ impl Terminal for Alacritty {
             scroll_offset: offset,
             history_lines: grid.history_size(),
             colors: base,
-            modes: modes(*self.term.mode()),
+            modes: modes(*self.emulation.term.mode()),
             title: self.title.clone(),
             selection: self.selection(),
         }
@@ -281,7 +303,7 @@ impl Terminal for Alacritty {
     fn set_appearance(&mut self, appearance: Appearance) {
         self.palette = appearance.palette;
         let config = config(self.history_lines, appearance.cursor);
-        self.term.set_options(config);
+        self.emulation.term.set_options(config);
         // It reports the title again, which hasn't changed.
         self.events.0.take();
     }
@@ -294,22 +316,22 @@ impl Terminal for Alacritty {
             SelectionKind::Lines => SelectionType::Lines,
             SelectionKind::Block => SelectionType::Block,
         };
-        self.term.selection = Some(Selection::new(kind, point, side));
+        self.emulation.term.selection = Some(Selection::new(kind, point, side));
     }
 
     fn extend_selection(&mut self, to: Place) {
         let (point, side) = self.point(to);
-        if let Some(selection) = &mut self.term.selection {
+        if let Some(selection) = &mut self.emulation.term.selection {
             selection.update(point, side);
         }
     }
 
     fn clear_selection(&mut self) {
-        self.term.selection = None;
+        self.emulation.term.selection = None;
     }
 
     fn selected_text(&self) -> Option<String> {
-        let selected = self.term.selection_to_string()?;
+        let selected = self.emulation.term.selection_to_string()?;
         let mut text = String::with_capacity(selected.len());
         for (index, line) in selected.split('\n').enumerate() {
             if index > 0 {
@@ -320,7 +342,7 @@ impl Terminal for Alacritty {
             text.push_str(line);
         }
         // Whole lines end with a line break, which would press Enter when pasted.
-        let whole_lines = (self.term.selection.as_ref())
+        let whole_lines = (self.emulation.term.selection.as_ref())
             .is_some_and(|selection| selection.ty == SelectionType::Lines);
         if whole_lines {
             text.truncate(text.trim_end_matches([' ', '\n']).len());
@@ -331,26 +353,26 @@ impl Terminal for Alacritty {
     fn start_over(&mut self) {
         // The last output can have ended in the middle of an escape sequence.
         self.parser = Processor::new();
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            self.term.swap_alt();
+        if self.emulation.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.parser.advance(&mut self.emulation, b"\x1b[?1049l");
         }
         // Setting the margins moves the cursor.
-        let cursor = self.term.grid().cursor.point;
-        self.parser.advance(&mut self.term, RESET_MODES);
-        self.term.grid_mut().cursor.point = cursor;
+        let cursor = self.emulation.term.grid().cursor.point;
+        self.parser.advance(&mut self.emulation, RESET_MODES);
+        self.emulation.term.grid_mut().cursor.point = cursor;
         if cursor.column > 0 {
             self.echo_enter();
         }
-        self.term.scroll_display(grid::Scroll::Bottom);
+        self.emulation.term.scroll_display(grid::Scroll::Bottom);
         self.events.0.take();
         self.title = None;
     }
 
     fn text_before_cursor(&self) -> String {
-        let grid = self.term.grid();
+        let grid = self.emulation.term.grid();
         let cursor = &grid.cursor;
         let end = cursor.point.column + usize::from(cursor.input_needs_wrap);
-        let last_column = self.term.last_column();
+        let last_column = self.emulation.term.last_column();
         let wraps = |line: Line| grid[line][last_column].flags.contains(Flags::WRAPLINE);
         let mut first = cursor.point.line;
         // Longer lines than this are no prompt and no command.
@@ -374,23 +396,23 @@ impl Terminal for Alacritty {
     }
 
     fn cursor_row(&self) -> u16 {
-        self.term.grid().cursor.point.line.0 as u16
+        self.emulation.term.grid().cursor.point.line.0 as u16
     }
 
     // These call the terminal directly. Going through the parser would mix the text into an
     // escape sequence that has only partly arrived.
     fn echo_char(&mut self, char: char) {
-        self.term.input(char);
+        self.emulation.term.input(char);
     }
 
     fn echo_enter(&mut self) {
-        self.term.carriage_return();
-        self.term.linefeed();
+        self.emulation.term.carriage_return();
+        self.emulation.term.linefeed();
     }
 
     fn echo_backspace(&mut self) {
-        let last_column = self.term.last_column();
-        let grid = self.term.grid_mut();
+        let last_column = self.emulation.term.last_column();
+        let grid = self.emulation.term.grid_mut();
         let mut point = grid.cursor.point;
         // After the last column is filled, the cursor stays on it until the next character.
         if !grid.cursor.input_needs_wrap {
@@ -413,7 +435,7 @@ impl Terminal for Alacritty {
         }
         grid.cursor.point = point;
         grid.cursor.input_needs_wrap = false;
-        self.term.erase_chars(1 + usize::from(wide));
+        self.emulation.term.erase_chars(1 + usize::from(wide));
     }
 
     fn held_until(&self) -> Option<Instant> {
@@ -422,7 +444,7 @@ impl Terminal for Alacritty {
 
     fn release_held(&mut self, replies: &mut Vec<u8>) {
         if self.held_until().is_some() {
-            self.parser.stop_sync(&mut self.term);
+            self.parser.stop_sync(&mut self.emulation);
             self.handle_events(replies);
         }
     }
@@ -521,6 +543,8 @@ impl Style {
 struct ScreenColors<'a> {
     device: &'a Colors,
     palette: &'a Palette,
+    /// Text and background are swapped.
+    reversed: bool,
 }
 
 impl ScreenColors<'_> {
@@ -534,14 +558,22 @@ impl ScreenColors<'_> {
 
     /// Looks up a color by alacritty_terminal's numbering.
     fn at(&self, index: usize) -> Rgb {
+        const FOREGROUND: usize = NamedColor::Foreground as usize;
+        const BACKGROUND: usize = NamedColor::Background as usize;
+        const CURSOR: usize = NamedColor::Cursor as usize;
+        let index = match index {
+            FOREGROUND if self.reversed => BACKGROUND,
+            BACKGROUND if self.reversed => FOREGROUND,
+            index => index,
+        };
         if let Some(ansi::Rgb { r, g, b }) = self.device[index] {
             return Rgb { r, g, b };
         }
-        const BACKGROUND: usize = NamedColor::Background as usize;
-        const CURSOR: usize = NamedColor::Cursor as usize;
         match index {
             0..=255 => self.palette.indexed(index as u8),
             BACKGROUND => self.palette.background,
+            // The usual one is about as bright as the text, which is the background now.
+            CURSOR if self.reversed => self.palette.background,
             CURSOR => self.palette.cursor,
             // The dim colors are never stored in a cell. We dim when we draw.
             _ => self.palette.foreground,

@@ -21,6 +21,7 @@ use gpui_kit::component::{
 
 use crate::connection::Connection;
 use crate::connection_log;
+use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent};
 use crate::preferences::Preferences;
@@ -80,12 +81,13 @@ enum Forgetting {
 impl SessionView {
     /// Starts a session that is on screen from the start and has the keyboard.
     pub fn open(
-        connection: Connection,
+        mut connection: Connection,
         idle_text: Option<IdleText>,
         size: Size,
         window: &mut Window,
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
+        connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
         let session = connection.open(size)?;
         session.set_idle_text(idle_text);
         Ok(cx.new(|cx| Self::new(connection, session, size, window, cx)))
@@ -104,6 +106,7 @@ impl SessionView {
             this.paste(text, window, cx);
         })
         .detach();
+        Self::choose_keys(&connection, &terminal, cx);
         let logs = cx.global::<Preferences>().log().every_connection;
         if logs {
             start_log(&session, &connection, cx);
@@ -129,6 +132,13 @@ impl SessionView {
             forgetting: Forgetting::NotAsked,
             show_log: false,
         }
+    }
+
+    /// The keys go with the terminal that the device was told about when it connected.
+    fn choose_keys(connection: &Connection, terminal: &Entity<TerminalView>, cx: &mut App) {
+        let name = &cx.global::<Preferences>().terminal().name;
+        let vt = keys::is_vt(name) && !connection.is_local();
+        terminal.update(cx, |terminal, _| terminal.use_vt_keys(vt));
     }
 
     pub fn connection(&self) -> &Connection {
@@ -169,6 +179,11 @@ impl SessionView {
     #[cfg(test)]
     pub fn has_shown_output(&self) -> bool {
         self.seen > 0
+    }
+
+    #[cfg(test)]
+    pub fn is_flashing(&self, cx: &App) -> bool {
+        self.terminal.read(cx).is_flashing()
     }
 
     #[cfg(test)]
@@ -352,6 +367,9 @@ impl SessionView {
             start_log(&self.session, &self.connection, cx);
         }
         self.show_log = false;
+        let name = &cx.global::<Preferences>().terminal().name;
+        self.connection.set_terminal_name(name);
+        Self::choose_keys(&self.connection, &self.terminal, cx);
         self.connection.open_again(&self.session);
         self.focus_terminal(window, cx);
         cx.notify();

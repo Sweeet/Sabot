@@ -27,8 +27,8 @@ pub use transport::{
     HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
     KnownHosts, Link, LocalShell, LoginKey, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt,
     Question, Secret, Sent, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress,
-    SshSettings, StopBits, Telnet, TelnetAddress, Transport, WindowSize, installed_shells,
-    serial_ports,
+    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, WindowSize,
+    installed_shells, serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents,
@@ -111,6 +111,7 @@ struct View {
     /// Where input goes. Another connection of the same session has another one.
     input: ArcSwap<mpsc::UnboundedSender<Input>>,
     received: AtomicU64,
+    bells: AtomicU64,
     started: Instant,
     /// Milliseconds between `started` and the last input.
     last_input: AtomicU64,
@@ -177,6 +178,7 @@ impl Session {
             echoes: AtomicBool::new(false),
             input: ArcSwap::from_pointee(input),
             received: AtomicU64::new(0),
+            bells: AtomicU64::new(0),
             started: Instant::now(),
             last_input: AtomicU64::new(0),
         });
@@ -307,6 +309,22 @@ impl Session {
     /// Grows with every piece of output, to notice that there is some without reading it.
     pub fn received(&self) -> u64 {
         self.view.received.load(Ordering::Relaxed)
+    }
+
+    /// Grows when the device rings the bell. Several in one piece of output count once.
+    pub fn bells(&self) -> u64 {
+        self.view.bells.load(Ordering::Relaxed)
+    }
+
+    /// What to reply when the device asks who the terminal is (ENQ). Nothing at first.
+    pub fn set_answerback(&self, answer: impl Into<Vec<u8>>) {
+        self.command(Command::SetAnswerback(answer.into()));
+    }
+
+    /// Whether new output goes back to the newest line when an older one is on screen. Off at
+    /// first.
+    pub fn set_scroll_on_output(&self, on: bool) {
+        self.command(Command::SetScrollOnOutput(on));
     }
 
     /// Starts as [`LocalEcho::Auto`].

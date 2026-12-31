@@ -71,6 +71,10 @@ fn wide_and_combined_characters_stay_whole() {
 fn full_screen_programs_are_left_out() {
     let vim = "$ vim\r\n\x1b[?1049h\x1b[2J\x1b[5;5Hinside\r\n\x1b[?1049l$ ls\r\n";
     assert_eq!(lines(vim), ["$ vim", "$ ls"]);
+    // Older ways to do the same.
+    for mode in ["47", "1047"] {
+        assert_eq!(lines(&vim.replace("1049", mode)), ["$ vim", "$ ls"]);
+    }
 }
 
 #[test]

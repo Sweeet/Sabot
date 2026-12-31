@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine::{
     Appearance, Cursor, CursorShape, MouseEvents, Place, Rgb, Run, Screen, Scroll, SelectionKind,
@@ -21,9 +21,10 @@ use gpui::{
 };
 
 use gpui_kit::component::ActiveTheme as _;
+use settings::Bell;
 
 use crate::boxes::{self, Shape};
-use crate::keys::{self, MouseAction};
+use crate::keys::{self, KeyOptions, MouseAction};
 use crate::paste::{self, Clipboard};
 use crate::preferences::Preferences;
 use crate::scrollbar::Scrollbar;
@@ -40,6 +41,12 @@ const SCROLLBAR_WIDTH: Pixels = px(12.);
 const LINES_PER_NOTCH: usize = 3;
 /// How often a selection that is dragged past the edge scrolls.
 const SELECTION_SCROLL: Duration = Duration::from_millis(50);
+
+/// How long the screen is lit up for the bell.
+const FLASH: Duration = Duration::from_millis(120);
+/// The shortest time between two rings. A file that isn't text can ring hundreds of times, and
+/// quick flashes are bad for some people.
+const BELL_PAUSE: Duration = Duration::from_millis(500);
 
 /// Every key in the terminal is for the device, so the shortcuts that GPUI Kit sets up for the
 /// whole window are turned off there.
@@ -81,6 +88,13 @@ pub struct TerminalView {
     dragging_handle: Option<Pixels>,
     /// While text is being selected with the mouse.
     selecting: Option<Selecting>,
+    /// The device was told that this is a VT terminal.
+    vt_keys: bool,
+    /// How often the bell has rung, as far as we have noticed.
+    bells: u64,
+    rang_at: Option<Instant>,
+    /// Runs while the screen is lit up.
+    flash: Option<Task<()>>,
 }
 
 struct Selecting {
@@ -253,9 +267,13 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut changes = session.changes();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while changes.changed().await {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let changed = this.update_in(cx, |this, window, cx| {
+                    this.ring(window, cx);
+                    cx.notify();
+                });
+                if changed.is_err() {
                     break;
                 }
             }
@@ -273,13 +291,16 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
-        cx.observe_global::<Preferences>(|this, cx| this.update_look(cx))
-            .detach();
+        cx.observe_global::<Preferences>(|this, cx| {
+            this.update_look(cx);
+            this.update_session(cx);
+        })
+        .detach();
         let look = Look::new(0, cx);
         session.set_appearance(look.appearance);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self {
+        let this = Self {
             session,
             focus,
             look,
@@ -291,7 +312,13 @@ impl TerminalView {
             wheel: 0.,
             dragging_handle: None,
             selecting: None,
-        }
+            vt_keys: false,
+            bells: 0,
+            rang_at: None,
+            flash: None,
+        };
+        this.update_session(cx);
+        this
     }
 
     #[cfg(test)]
@@ -325,6 +352,48 @@ impl TerminalView {
         }
         self.look = look;
         cx.notify();
+    }
+
+    /// Passes on the settings that the session itself needs.
+    fn update_session(&self, cx: &App) {
+        let terminal = cx.global::<Preferences>().terminal();
+        self.session.set_answerback(terminal.answerback.as_str());
+        self.session.set_scroll_on_output(terminal.scroll_on_output);
+    }
+
+    /// Whether the keys send what the keys of a VT terminal sent.
+    pub fn use_vt_keys(&mut self, vt: bool) {
+        self.vt_keys = vt;
+    }
+
+    /// Flashes or sounds if the bell has rung.
+    fn ring(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let bells = self.session.bells();
+        if std::mem::replace(&mut self.bells, bells) == bells
+            || self.rang_at.is_some_and(|at| at.elapsed() < BELL_PAUSE)
+        {
+            return;
+        }
+        self.rang_at = Some(Instant::now());
+        match cx.global::<Preferences>().terminal().bell {
+            Bell::Off => {}
+            Bell::Sound => window.play_system_bell(),
+            Bell::Flash => {
+                self.flash = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FLASH).await;
+                    // This fails when the tab has closed.
+                    let _ = this.update(cx, |this, cx| {
+                        this.flash = None;
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_flashing(&self) -> bool {
+        self.flash.is_some()
     }
 
     #[cfg(test)]
@@ -392,10 +461,19 @@ impl TerminalView {
                 let _ = self.session.send_break();
             }
             cx.stop_propagation();
-        } else if let Some(bytes) = keys::encode_key(event, &screen.modes) {
+        } else if let Some(bytes) = keys::encode_key(event, &screen.modes, &self.key_options(cx)) {
             self.send_typed(bytes);
             // Otherwise the system would also turn the key into text.
             cx.stop_propagation();
+        }
+    }
+
+    fn key_options(&self, cx: &App) -> KeyOptions {
+        let keys = cx.global::<Preferences>().keys();
+        KeyOptions {
+            vt: self.vt_keys,
+            backspace: keys.backspace,
+            option_is_meta: keys.option_is_meta,
         }
     }
 
@@ -633,6 +711,7 @@ impl Render for TerminalView {
             active: window.is_window_active() && self.focus.is_focused(window),
             dragging: self.dragging_handle.is_some(),
             selected: cx.theme().selection,
+            flash: self.flash.is_some(),
             screen,
         };
         let focus = self.focus.clone();
@@ -654,7 +733,7 @@ impl Render for TerminalView {
                         })
                     },
                     move |bounds, layout, window, cx| {
-                        painting.paint(&layout, window);
+                        painting.paint(bounds, &layout, window);
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, view.clone()),
@@ -744,10 +823,12 @@ struct Painting {
     dragging: bool,
     /// Drawn over the background of selected text.
     selected: Hsla,
+    /// Lit up for the bell.
+    flash: bool,
 }
 
 impl Painting {
-    fn paint(&self, layout: &Layout, window: &mut Window) {
+    fn paint(&self, bounds: Bounds<Pixels>, layout: &Layout, window: &mut Window) {
         // Each layer covers the one before it.
         window.paint_layer(|window| {
             for (row, run) in self.runs() {
@@ -787,6 +868,10 @@ impl Painting {
                 self.paint_cursor(cursor, layout, window);
             }
             self.paint_scrollbar(layout, window);
+            if self.flash {
+                let light = color(self.screen.colors.foreground).opacity(0.2);
+                window.paint_quad(fill(bounds, light));
+            }
         });
     }
 
