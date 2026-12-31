@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use bench::{check, colored, fastest, limit, plain};
 use common::*;
-use engine::{Event, HISTORY_LINES, Input, Link, MAX_OUTPUT, Session, Size, create_terminal};
+use engine::{
+    Event, HISTORY_LINES, Input, Link, LogFile, MAX_OUTPUT, Session, Size, create_terminal,
+};
 
 const LARGE: Size = Size {
     columns: 200,
@@ -43,6 +45,35 @@ async fn speed_of_output() {
     for (what, text, limit) in [
         ("plain output", plain(200, 80_000), limit(52., 34.)),
         ("colored output", colored(200, 40_000), limit(78., 46.)),
+    ] {
+        let mut best = Duration::MAX;
+        for run in 0..5 {
+            let started = Instant::now();
+            show(&session, &link, &text, &format!("end {run}")).await;
+            best = best.min(started.elapsed());
+        }
+        check(what, best, limit);
+    }
+}
+
+/// Logging must keep up with the terminal, or it slows the device down.
+#[tokio::test]
+#[ignore = "speed check"]
+async fn speed_of_logged_output() {
+    let (session, link) = open().await;
+    session.start_log(|| {
+        let file = Box::new(std::io::sink());
+        let path = "nowhere".into();
+        Ok(LogFile { path, file })
+    });
+    show(&session, &link, &"\r\n".repeat(HISTORY_LINES + 50), "full").await;
+    for (what, text, limit) in [
+        ("logged plain output", plain(200, 80_000), limit(52., 34.)),
+        (
+            "logged colored output",
+            colored(200, 40_000),
+            limit(78., 46.),
+        ),
     ] {
         let mut best = Duration::MAX;
         for run in 0..5 {

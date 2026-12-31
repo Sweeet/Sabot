@@ -40,6 +40,7 @@ fn absolute(variable: &str) -> Option<PathBuf> {
 pub struct Settings {
     pub terminal: Terminal,
     pub paste: Paste,
+    pub log: Log,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,6 +108,16 @@ impl Default for Paste {
             serial_line_delay_ms: 50,
         }
     }
+}
+
+/// Logs of what appears in the terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Log {
+    /// Start one without being asked.
+    pub every_connection: bool,
+    /// Empty for the usual one.
+    pub folder: String,
 }
 
 /// Until the device asks for another one.

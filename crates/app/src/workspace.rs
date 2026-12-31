@@ -12,6 +12,7 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     tooltip::Tooltip,
 };
 
@@ -19,6 +20,7 @@ use crate::connection::Connection;
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
+use crate::session_log;
 use crate::session_view::{SessionView, TabStatus};
 use crate::settings_panel::{Dismiss, SettingsPanel};
 use crate::terminal_view::grid_size;
@@ -117,6 +119,9 @@ pub struct Workspace {
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
     /// Never open together with Quick Connect.
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
+    /// the menu.
+    menu_tab: Option<usize>,
     tab_scroll: ScrollHandle,
     /// Has the keyboard when nothing else does, so that shortcuts work.
     focus: FocusHandle,
@@ -162,6 +167,7 @@ impl Workspace {
             active: 0,
             quick_connect: None,
             settings: None,
+            menu_tab: None,
             tab_scroll: ScrollHandle::new(),
             focus,
             window_title: String::new(),
@@ -385,7 +391,17 @@ impl Workspace {
         let active = index == self.active;
         let name = SharedString::from(view.connection().name());
         let place = view.connection().address().unwrap_or(name.to_string());
-        let tooltip = format!("{place}: {}", describe(status));
+        let log = view.log_path().map(|path| path.display().to_string());
+        let mut tooltip = format!("{place}: {}", describe(status));
+        if let Some(path) = &log {
+            tooltip = format!("{tooltip}, logging to {path}");
+        }
+        let logging = log.map(|_| {
+            Icon::new(IconName::FileText)
+                .size(px(12.))
+                .text_color(theme::YELLOW)
+        });
+        let menu_view = self.tabs[index].view.downgrade();
         let theme = cx.theme();
         let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
         let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
@@ -448,8 +464,23 @@ impl Workspace {
             })
             .child(status_mark(status, cx))
             .child(div().min_w_0().truncate().child(name))
+            .children(logging)
             .child(close)
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .when(self.menu_tab != Some(index), |tab| {
+                tab.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered && this.menu_tab.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    this.menu_tab = Some(index);
+                    cx.notify();
+                }),
+            )
             // On the press, like other apps, so that switching feels instant.
             .on_mouse_down(
                 MouseButton::Left,
@@ -468,6 +499,24 @@ impl Workspace {
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                 this.move_tab(dragged.index, index, cx);
             }))
+            .context_menu(move |menu, _, cx| {
+                let Some(view) = menu_view.upgrade() else {
+                    return menu;
+                };
+                let (logs, can_log) =
+                    view.read_with(cx, |view, _| (view.log_path().is_some(), view.can_log()));
+                let label = if logs {
+                    "Stop logging"
+                } else {
+                    "Start logging"
+                };
+                let toggle = PopupMenuItem::new(label)
+                    .disabled(!can_log)
+                    .on_click(move |_, _, cx| view.update(cx, |view, cx| view.toggle_log(cx)));
+                let open = PopupMenuItem::new("Open log folder")
+                    .on_click(|_, _, cx| session_log::open_folder(cx));
+                menu.item(toggle).item(open)
+            })
     }
 
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -742,6 +791,55 @@ mod tests {
         cx.dispatch_action(CloseTab);
         assert_eq!(devices[2].read(&mut typed).unwrap(), 0);
         assert_eq!(statuses(&workspace, cx).len(), 9);
+    }
+
+    #[gpui::test]
+    fn each_connection_can_be_logged(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (workspace, cx) = open_window(cx);
+        let path = folder.path().to_owned();
+        let change = move |settings: &mut settings::Settings| {
+            settings.log.every_connection = true;
+            settings.log.folder = path.to_str().unwrap().into();
+        };
+        cx.update(|_, cx| preferences::change(change, cx));
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[0].view.clone());
+        let wait_for_log = |on: bool, cx: &mut VisualTestContext| {
+            let started = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let path = view.read_with(cx, |view, _| view.log_path().map(Into::into));
+                if path.is_some() == on {
+                    return path.unwrap_or_default();
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "log: {path:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let first: std::path::PathBuf = wait_for_log(true, cx);
+        let name = first.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("127.0.0.1 20") && name.ends_with(".log"));
+        device.write_all(b"hello\r\n").unwrap();
+        let started = Instant::now();
+        while std::fs::read_to_string(&first).unwrap() != "hello\n" {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "nothing logged"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Stopped by hand, and started again.
+        view.update(cx, |view, cx| view.toggle_log(cx));
+        wait_for_log(false, cx);
+        view.update(cx, |view, cx| view.toggle_log(cx));
+        assert_ne!(wait_for_log(true, cx), first);
+        drop(device);
+        wait_for(&workspace, &[TabStatus::Closed], cx);
+        wait_for_log(false, cx);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[gpui::test]

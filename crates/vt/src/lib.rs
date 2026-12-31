@@ -2,12 +2,14 @@
 
 mod alacritty;
 mod palette;
+mod plain_text;
 
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
 pub use palette::{Appearance, Palette};
+pub use plain_text::{MASK, PlainText};
 
 /// Lines of history per terminal. Each one is stored at full width, so at 200 columns a full
 /// history takes about 620 MB (decision 15).
@@ -239,9 +241,26 @@ pub trait Terminal {
     /// screen and mouse reports, and starts a new line. The text and the history stay.
     fn start_over(&mut self) {}
 
-    /// The text on the cursor's line, up to the cursor. Scrolling doesn't change it.
+    /// The text on the cursor's line, up to the cursor, with the rows it has wrapped from.
+    /// Scrolling doesn't change it.
     fn text_before_cursor(&self) -> String {
         String::new()
+    }
+
+    /// The cursor's row on the newest screen, wherever the view is scrolled to.
+    fn cursor_row(&self) -> u16 {
+        0
+    }
+
+    /// Turns the output from now on into plain lines, starting with the one the cursor is on.
+    fn plain_text(&self) -> PlainText {
+        let screen = self.screen();
+        PlainText::new(
+            screen.size,
+            self.cursor_row(),
+            screen.modes.alternate_screen,
+            &self.text_before_cursor(),
+        )
     }
 
     /// Shows a typed character that the device doesn't show itself. This and the two below can

@@ -14,6 +14,7 @@ use settings::{CursorStyle, Terminal};
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{choice_button, hint, row, small_input};
+use crate::session_log;
 use crate::theme::TEXT_SIZE;
 use crate::workspace::TITLE_BAR_HEIGHT;
 
@@ -175,6 +176,30 @@ impl SettingsPanel {
         });
         div().flex().gap_1().children(buttons)
     }
+
+    fn logs(&self, every_connection: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let buttons =
+            [("When I start one", false), ("Every connection", true)].map(|(label, every)| {
+                choice_button(label, label, every == every_connection, cx).on_click(
+                    move |_, _, cx| {
+                        let change = move |settings: &mut settings::Settings| {
+                            settings.log.every_connection = every
+                        };
+                        preferences::change(change, cx);
+                    },
+                )
+            });
+        let open = small_button("open-log-folder", "Open folder")
+            .on_click(|_, _, cx| session_log::open_folder(cx));
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(buttons)
+            .child(div().flex_1())
+            .child(open)
+    }
 }
 
 impl Render for SettingsPanel {
@@ -183,6 +208,8 @@ impl Render for SettingsPanel {
         let fonts = self.fonts(&terminal.font, cx);
         let size = self.size(terminal.font_size, cx);
         let cursors = self.cursors(terminal.cursor, cx);
+        let logs = cx.global::<Preferences>().log().every_connection;
+        let logs = self.logs(logs, cx);
         let theme = cx.theme();
         let error = (self.font_error.clone()).map(|error| {
             let error = div().text_color(theme.danger).child(error);
@@ -211,6 +238,7 @@ impl Render for SettingsPanel {
             .child(row("", cx).child(fonts))
             .child(row("Text size", cx).child(size))
             .child(row("Cursor", cx).child(cursors))
+            .child(row("Session log", cx).child(logs))
             .child(
                 div()
                     .flex()
@@ -220,7 +248,10 @@ impl Render for SettingsPanel {
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.window_border)
-                    .child(hint("Colors, line height and paste are in the file.", cx))
+                    .child(hint(
+                        "Colors, line height, paste and the log folder are in the file.",
+                        cx,
+                    ))
                     .child(
                         small_button("open-settings-file", "Open settings file")
                             .on_click(|_, _, cx| preferences::open_file(cx)),

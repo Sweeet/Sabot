@@ -329,7 +329,7 @@ fn shows_typed_text_and_takes_it_back() {
     let mut terminal = terminal("\x1b[32m< ");
     assert_eq!(terminal.text_before_cursor(), "< ");
     type_text(&mut *terminal, "RTRV漢x");
-    assert_eq!(terminal.text_before_cursor().trim_end(), "< RTRV漢 x");
+    assert_eq!(terminal.text_before_cursor(), "< RTRV漢x");
     terminal.echo_backspace();
     terminal.echo_backspace();
     assert_eq!(terminal.screen().lines[0], "< RTRV");
@@ -337,6 +337,16 @@ fn shows_typed_text_and_takes_it_back() {
     terminal.echo_enter();
     type_text(&mut *terminal, "next");
     assert_eq!(terminal.screen().lines, ["< RTRV", "next", "", ""]);
+}
+
+#[test]
+fn the_text_before_the_cursor_includes_the_rows_it_wrapped_from() {
+    let mut terminal = terminal("top\r\n");
+    let long = "0123456789".repeat(5);
+    feed(&mut *terminal, &long);
+    assert_eq!(terminal.text_before_cursor(), long);
+    feed(&mut *terminal, "\r\nPassword: ");
+    assert_eq!(terminal.text_before_cursor(), "Password: ");
 }
 
 /// TL1 commands are often longer than the window is wide.

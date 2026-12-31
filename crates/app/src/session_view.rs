@@ -2,10 +2,12 @@
 //! closed.
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use engine::{
-    CloseReason, HostKeyChange, IdleText, PasteDelays, PasteProgress, Session, Size, Status,
+    CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress, Session, Size,
+    Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
@@ -23,6 +25,7 @@ use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent};
 use crate::preferences::Preferences;
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
+use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
 use crate::theme::FONT;
 
@@ -38,6 +41,9 @@ pub struct SessionView {
     /// Chosen in the preview for this tab. Otherwise the settings have them.
     paste_delays: Option<PasteDelays>,
     pasting: Option<Arc<PasteProgress>>,
+    /// Each connection gets a log.
+    logs: bool,
+    log_status: Option<Arc<LogStatus>>,
     /// The device let us in, so a later end is not a failed login.
     opened: bool,
     /// Its tab is the one on screen.
@@ -99,7 +105,13 @@ impl SessionView {
             this.paste(text, window, cx);
         })
         .detach();
+        let logs = cx.global::<Preferences>().log().every_connection;
+        if logs {
+            start_log(&session, &connection, cx);
+        }
         Self {
+            logs,
+            log_status: None,
             status: session.status(),
             log: session.connection_log(),
             _follow: Self::follow(&session, window, cx),
@@ -126,6 +138,28 @@ impl SessionView {
 
     pub fn tab_status(&self) -> TabStatus {
         self.tab_status
+    }
+
+    /// The file that a log is being written to.
+    pub fn log_path(&self) -> Option<&Path> {
+        match self.log_status.as_deref() {
+            Some(LogStatus::Writing(path)) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Whether there is anything to log.
+    pub fn can_log(&self) -> bool {
+        *self.status == Status::Open
+    }
+
+    /// Reconnecting starts another log if there was one.
+    pub fn toggle_log(&mut self, cx: &App) {
+        self.logs = self.log_path().is_none();
+        match self.logs {
+            true => start_log(&self.session, &self.connection, cx),
+            false => self.session.stop_log(),
+        }
     }
 
     #[cfg(test)]
@@ -258,6 +292,11 @@ impl SessionView {
             (self.status, self.log) = (status, log);
             cx.notify();
         }
+        let log_status = self.session.log();
+        if log_status != self.log_status {
+            self.log_status = log_status;
+            cx.notify();
+        }
         let pasting = self.session.paste_progress();
         if pasting != self.pasting {
             self.pasting = pasting;
@@ -312,6 +351,9 @@ impl SessionView {
     fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.opened = false;
         self.forgetting = Forgetting::NotAsked;
+        if self.logs {
+            start_log(&self.session, &self.connection, cx);
+        }
         self.connection.open_again(&self.session);
         self.focus_terminal(window, cx);
         cx.notify();
@@ -414,6 +456,35 @@ impl SessionView {
         )
     }
 
+    /// The session goes on, so this doesn't cover the line being typed.
+    fn log_failed(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let Some(LogStatus::Failed(why)) = self.log_status.as_deref() else {
+            return None;
+        };
+        let session = self.session.clone();
+        let dismiss = small_button("dismiss-log", "Dismiss")
+            .tab_stop(false)
+            .on_click(move |_, _, _| session.stop_log());
+        let theme = cx.theme();
+        let text = format!("This session is not being logged. {why}");
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .max_w(px(560.))
+                .pl_3()
+                .pr_1()
+                .py_1()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.danger)
+                .text_color(theme.foreground)
+                .child(div().min_w_0().child(text))
+                .child(dismiss),
+        )
+    }
+
     fn key_changed(&self, change: &HostKeyChange, cx: &mut Context<Self>) -> impl IntoElement {
         let device = &change.address.host;
         if let Forgetting::Done = self.forgetting {
@@ -472,6 +543,11 @@ impl SessionView {
     }
 }
 
+fn start_log(session: &Session, connection: &Connection, cx: &App) {
+    let (folder, device) = (session_log::folder(cx), connection.name());
+    session.start_log(move || session_log::create(folder, &device));
+}
+
 fn closed_message(reason: &CloseReason) -> String {
     match reason {
         CloseReason::Exited { code: 0 } => "The program ended.".into(),
@@ -492,14 +568,20 @@ impl Render for SessionView {
         // At the top, because the newest lines are at the bottom.
         let pasting = (self.pasting.as_ref())
             .and_then(|pasting| paste::progress(pasting, &self.session, cx))
-            .map(|pasting| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .right(px(12.))
-                    .occlude()
-                    .child(pasting)
-            });
+            .map(IntoElement::into_any_element);
+        let log_failed = self.log_failed(cx).map(IntoElement::into_any_element);
+        let notes: Vec<_> = pasting.into_iter().chain(log_failed).collect();
+        let notes = (!notes.is_empty()).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .right(px(12.))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .children(notes.into_iter().map(|note| div().occlude().child(note)))
+        });
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
         div()
@@ -508,7 +590,7 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
-            .children(pasting)
+            .children(notes)
             .children(strip.map(|strip| {
                 if closed {
                     strip.flex_none().max_h(relative(0.6))

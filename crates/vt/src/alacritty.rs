@@ -350,8 +350,31 @@ impl Terminal for Alacritty {
         let grid = self.term.grid();
         let cursor = &grid.cursor;
         let end = cursor.point.column + usize::from(cursor.input_needs_wrap);
-        let cells = &grid[cursor.point.line][..end];
-        cells.iter().map(|cell| cell.c).collect()
+        let last_column = self.term.last_column();
+        let wraps = |line: Line| grid[line][last_column].flags.contains(Flags::WRAPLINE);
+        let mut first = cursor.point.line;
+        // Longer lines than this are no prompt and no command.
+        while first > grid.topmost_line() && cursor.point.line - first < 50 && wraps(first - 1) {
+            first -= 1;
+        }
+        let mut text = String::new();
+        let mut line = first;
+        while line <= cursor.point.line {
+            let cells = match line == cursor.point.line {
+                true => &grid[line][..end],
+                false => &grid[line][..],
+            };
+            let covered = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+            let cells = cells.iter().filter(|cell| !cell.flags.intersects(covered));
+            // A tab is stored in the first cell it covers.
+            text.extend(cells.map(|cell| if cell.c == '\t' { ' ' } else { cell.c }));
+            line += 1;
+        }
+        text
+    }
+
+    fn cursor_row(&self) -> u16 {
+        self.term.grid().cursor.point.line.0 as u16
     }
 
     // These call the terminal directly. Going through the parser would mix the text into an
