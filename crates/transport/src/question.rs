@@ -1,6 +1,7 @@
 //! What a connection can ask while it logs in.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use zeroize::Zeroizing;
 
@@ -14,6 +15,13 @@ pub enum Question {
         key: KeyInfo,
     },
     Login(LoginPrompts),
+    /// A key file is encrypted. This comes from the app, never from the device, and the answer
+    /// isn't sent to it.
+    Passphrase {
+        file: PathBuf,
+        /// The last answer was not the right one.
+        wrong: bool,
+    },
     /// The device can't connect without these, and the connection doesn't allow them. Refuse by
     /// closing the session.
     AllowOldAlgorithms {
@@ -47,6 +55,8 @@ pub enum Answer {
     TrustKey { save: bool },
     /// For [`Question::Login`], with one text for each prompt.
     Login(Vec<Secret>),
+    /// For [`Question::Passphrase`].
+    Passphrase(Secret),
     /// For [`Question::AllowOldAlgorithms`]. The session connects again with all old algorithms
     /// allowed. It doesn't change the settings of the next connection.
     AllowOldAlgorithms,
@@ -57,6 +67,7 @@ impl Question {
         match (self, answer) {
             (Self::NewHostKey { .. }, Answer::TrustKey { .. }) => true,
             (Self::Login(login), Answer::Login(texts)) => login.prompts.len() == texts.len(),
+            (Self::Passphrase { .. }, Answer::Passphrase(_)) => true,
             (Self::AllowOldAlgorithms { .. }, Answer::AllowOldAlgorithms) => true,
             _ => false,
         }

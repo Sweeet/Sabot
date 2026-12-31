@@ -20,11 +20,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use echo::LocalEcho;
 pub use paste::{PasteDelays, PasteProgress};
 pub use transport::{
-    AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
+    Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
     HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
-    KnownHosts, Link, LocalShell, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question,
-    Secret, Sent, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings,
-    StopBits, Telnet, TelnetAddress, Transport, WindowSize, installed_shells, serial_ports,
+    KnownHosts, Link, LocalShell, LoginKey, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt,
+    Question, Secret, Sent, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress,
+    SshSettings, StopBits, Telnet, TelnetAddress, Transport, WindowSize, installed_shells,
+    serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Cursor, CursorShape, HISTORY_LINES, Modes, MouseEncoding, MouseEvents,

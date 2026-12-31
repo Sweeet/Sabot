@@ -27,6 +27,8 @@ russh = { version = "=0.67.1", default-features = false, features = [
     "kex-mlkem",
     "key-dsa",
     "key-ecdsa",
+    # Key files with a passphrase, and PPK.
+    "key-encryption",
     "key-rsa",
 ] }
 
@@ -39,6 +41,7 @@ vt = { path = "crates/vt" }
 arc-swap = "1.7"
 # Prebuilt assembly, so that building on Windows needs no NASM.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["prebuilt-nasm"] }
+futures = "0.3"
 hmac = "0.13"
 portable-pty = "0.9.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -55,3 +58,11 @@ zeroize = "1.8"
 # Skipping debug info for dependencies makes builds faster and smaller.
 [profile.dev.package."*"]
 debug = false
+
+# Turning a passphrase into a key is slow on purpose, and takes seconds without optimization.
+[profile.dev.package]
+argon2.opt-level = 3
+bcrypt-pbkdf.opt-level = 3
+blake2.opt-level = 3
+blowfish.opt-level = 3
+sha2.opt-level = 3

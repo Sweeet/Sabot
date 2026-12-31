@@ -1,5 +1,5 @@
 //! Asks the user what the connection needs to know: whether to trust a key or allow
-//! old algorithms, or a login.
+//! old algorithms, a login, or the passphrase of a key.
 
 use std::sync::Arc;
 
@@ -44,6 +44,9 @@ impl QuestionForm {
             Question::Login(login) => (login.prompts.iter())
                 .map(|prompt| cx.new(|cx| InputState::new(window, cx).masked(!prompt.echo)))
                 .collect(),
+            Question::Passphrase { .. } => {
+                vec![cx.new(|cx| InputState::new(window, cx).masked(true))]
+            }
         };
         let enter = (inputs.iter().enumerate())
             .map(|(index, input)| {
@@ -77,14 +80,22 @@ impl QuestionForm {
     fn enter(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.inputs.get(index + 1) {
             Some(next) => next.update(cx, |input, cx| input.focus(window, cx)),
-            None => self.log_in(cx),
+            None => self.send(cx),
         }
     }
 
-    fn log_in(&mut self, cx: &mut Context<Self>) {
+    /// Sends what was typed.
+    fn send(&mut self, cx: &mut Context<Self>) {
         let texts = self.inputs.iter();
-        let texts = texts.map(|input| input.read(cx).value().as_ref().into());
-        self.answer(Answer::Login(texts.collect()));
+        let mut texts = texts.map(|input| input.read(cx).value().as_ref().into());
+        let answer = match &self.asked.question {
+            Question::Passphrase { .. } => match texts.next() {
+                Some(passphrase) => Answer::Passphrase(passphrase),
+                None => return,
+            },
+            _ => Answer::Login(texts.collect()),
+        };
+        self.answer(answer);
     }
 
     fn allow_old_algorithms(&mut self, cx: &mut Context<Self>) {
@@ -107,6 +118,19 @@ impl QuestionForm {
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
         small_button("cancel", "Cancel").on_click(cx.listener(|this, _, _, _| this.session.close()))
     }
+}
+
+fn field(label: String, input: &Entity<InputState>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().min_w(px(80.)).child(label.clone()))
+        .child(
+            div()
+                .w(px(280.))
+                .child(Input::new(input).small().aria_label(label)),
+        )
 }
 
 impl Render for QuestionForm {
@@ -161,6 +185,32 @@ impl Render for QuestionForm {
                             .child(self.cancel_button(cx)),
                     )
             }
+            Question::Passphrase { file, wrong } => {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                panel(format!("Unlock the key {}", name.to_string_lossy()), cx)
+                    .when(*wrong, |panel| {
+                        panel.child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child("That is not its passphrase. Try again."),
+                        )
+                    })
+                    .child(
+                        div().text_color(quiet).child(
+                            "The passphrase is only used here. It isn't sent to the device.",
+                        ),
+                    )
+                    .children((self.inputs.iter()).map(|input| field("Passphrase".into(), input)))
+                    .child(
+                        buttons
+                            .child(
+                                small_button("unlock", "Unlock")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                            )
+                            .child(self.cancel_button(cx)),
+                    )
+            }
             Question::Login(login) => {
                 let fields = login.prompts.iter().zip(&self.inputs);
                 panel(format!("Log in to {}", login.device), cx)
@@ -177,24 +227,14 @@ impl Render for QuestionForm {
                         )
                     })
                     .children(fields.map(|(prompt, input)| {
-                        let label = prompt.text.trim_end_matches(':').to_owned();
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().min_w(px(80.)).child(label.clone()))
-                            .child(
-                                div()
-                                    .w(px(280.))
-                                    .child(Input::new(input).small().aria_label(label)),
-                            )
+                        field(prompt.text.trim_end_matches(':').to_owned(), input)
                     }))
                     .child(
                         buttons
                             .child(
                                 small_button("log-in", "Log in")
                                     .primary()
-                                    .on_click(cx.listener(|this, _, _, cx| this.log_in(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                             )
                             .child(self.cancel_button(cx)),
                     )

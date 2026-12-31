@@ -23,7 +23,7 @@ pub use question::{Answer, LoginPrompts, Prompt, Question, Secret};
 pub use serial::{
     DataBits, FlowControl, Parity, Serial, SerialPort, SerialSettings, StopBits, serial_ports,
 };
-pub use ssh::{AlgorithmKind, AlgorithmLists, OldAlgorithm, Ssh, SshSettings};
+pub use ssh::{Agent, AlgorithmKind, AlgorithmLists, LoginKey, OldAlgorithm, Ssh, SshSettings};
 pub use telnet::{Enter, Telnet};
 
 /// The largest piece of output in one [`Event::Output`]. The session worker looks for commands

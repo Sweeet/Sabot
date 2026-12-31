@@ -68,6 +68,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 309 | Open a device's web page through port forwarding | The page loads | 3.9 |
 | 310 | Connect over SSH to a device that lets SSH in without a password and asks for a login afterwards, and log in by hand | The app asks for no SSH password, and the device's own login works in the terminal | 1.1 |
 | 311 | Set up logon steps for a device that asks for a login after SSH has connected. If you have one that also asks during SSH, try that too | You end up logged in without typing, and no password shows | 2.5 |
+| 312 | With several keys in the agent, connect to a device that takes only a password | You get to the password. If the device hangs up first, the message says that it refused some keys, and "None" under Key in Quick Connect helps | 1.2 |
+| 313 | Set Pageant to confirm each use of a key, connect, and wait a while before you agree | Other tabs stay quick meanwhile, and the login goes on after you agree | 1.2 |
 
 ## 400: Staying connected
 

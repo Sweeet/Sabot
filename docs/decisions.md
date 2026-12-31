@@ -110,7 +110,17 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A second paste waits for the first,** and Cancel stops both.
 - **On Linux, middle click pastes the last selection,** as other programs there do. Elsewhere it pastes the clipboard.
 
-**26. How settings work (2026-12-31).** Choices made while building task 1.10, beyond the M1 spec:
+**26. How key login works (2026-12-31).** Choices made while building task 1.2, beyond the M1 spec:
+
+- **A passphrase has its own question,** worded by the app. A device can ask for anything during a login, so its questions must not look like a request for the passphrase.
+- **A key that doesn't work leads on to the password,** with the reason beside it, instead of ending the login. If the device takes only keys, the reason ends it.
+- **`~/.ssh` isn't searched for keys.** A key is used if it is in an agent or chosen for the connection.
+- **On Windows, both agents are asked,** the OpenSSH one first. Pageant gets a thread of its own, because older versions block the caller while they wait for their user.
+- **For a device that doesn't say which RSA signatures it takes,** we try SHA-256, and then SHA-1 only if old algorithms are allowed.
+- **Certificates in an agent are skipped.** Only plain keys are used.
+- **Passphrases are not kept.** Reconnecting asks again until credentials can be saved (task 2.4). An agent avoids that.
+
+**27. How settings work (2026-12-31).** Choices made while building task 1.10, beyond the M1 spec:
 
 - **The app ships its fonts,** Inter and JetBrains Mono, which adds 2.3 MB. Windows has neither, and the look depends on them. Both are under the SIL Open Font License, so the installers (3.10) have to ship the notices in `assets/fonts/`.
 - **A misspelled setting counts as a mistake,** so it is reported with its line instead of being ignored. The cost is that an older version of the app refuses a file with newer settings.

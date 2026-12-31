@@ -9,6 +9,8 @@ use std::fmt;
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
 use russh::{Preferred, cipher, compression, kex, mac};
 
+use super::LoginKey;
+
 const KEY_EXCHANGE: &[kex::Name] = &[
     kex::MLKEM768X25519_SHA256,
     kex::CURVE25519,
@@ -90,6 +92,7 @@ pub struct SshSettings {
     /// Also offers algorithms that are too weak for normal use, after all the good ones.
     pub old_algorithms: bool,
     pub algorithms: AlgorithmLists,
+    pub key: LoginKey,
 }
 
 /// Exact algorithms, best first, by their SSH names. An empty list stands for all of ours. Old
