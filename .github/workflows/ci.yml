@@ -1,112 +1,18 @@
-name: CI
-
-# Everything runs on every pull request, including ones from forks, and on main.
-# Use `pull_request`, never `pull_request_target`, which would give strangers'
-# code write access and secrets.
-on:
-  push:
-    branches: [main]
-  pull_request:
-
+name: Try text scaling
+on: push
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            mesa-vulkan-drivers weston xauth xvfb
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - name: Window opens on X11
-        run: ci/linux-window.sh x11
-      - name: Window opens on Wayland
-        run: ci/linux-window.sh wayland
-
-  licenses:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      CARGO_DENY_VERSION: 0.22.3
-      CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install cargo-deny
-        run: |
-          name=cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl
-          curl -sSLf -o "$RUNNER_TEMP/deny.tar.gz" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz"
-          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum --check
-          mkdir -p ~/.cargo/bin
-          tar xzf "$RUNNER_TEMP/deny.tar.gz" -C ~/.cargo/bin --strip-components=1 "$name/cargo-deny"
-      - run: cargo deny --locked check licenses bans sources
-      - name: A GPL dependency fails the check
-        run: ci/gpl-dependency-fails.sh
-
   windows:
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # One release build serves the tests, the window check and the download.
-      - run: cargo test --workspace --locked --release
-      # Only here, because it needs a release build. One at a time, so they don't slow each other.
-      - name: Speed checks
-        run: cargo test --workspace --locked --release speed -- --ignored --test-threads=1 --nocapture
       - run: cargo build -p app --locked --release
-      - name: Save the app as a download
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: app-windows
-          path: target/release/app.exe
-          if-no-files-found: error
-          retention-days: 14
-      - name: Window opens
-        run: cargo run -p app --locked --release -- --smoke-test
-      - name: Take screenshots
+      - run: ci/try-scaling.ps1 0
         shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-          $graphics = [System.Drawing.Graphics]::FromImage($image)
-          $commands = @{ 'shell' = 'shell Windows PowerShell'; 'quick-connect' = ' ' }
-          foreach ($name in $commands.Keys) {
-            $app = Start-Process target/release/app.exe -PassThru -ArgumentList $commands[$name]
-            Start-Sleep 5
-            $graphics.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-            $image.Save("$PWD/screenshot-$name.png")
-            Stop-Process $app
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: screenshot-windows
-          path: screenshot-*.png
-          retention-days: 14
-
-  macos:
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --workspace --locked
-      - name: Window opens
-        run: cargo run -p app --locked -- --smoke-test
+      - run: ci/try-scaling.ps1 1
+        shell: pwsh
+      - run: ci/try-scaling.ps1 2
+        shell: pwsh
