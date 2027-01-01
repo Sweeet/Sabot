@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use engine::{
     Agent, DataBits, Enter, FlowControl, IdleText, JumpHost, KnownHosts, LocalEcho, LocalShell,
-    LoginKey, Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh, SshAddress,
-    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, Unconnected,
+    LoginKey, LogonStep, Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh,
+    SshAddress, SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, Unconnected,
     create_terminal,
 };
 
@@ -331,12 +331,12 @@ impl Connection {
     }
 
     /// With `waits`, it connects to nothing until [`Connection::open_again`].
-    pub fn open(&self, size: Size, waits: bool) -> io::Result<Session> {
+    pub fn open(&self, size: Size, logon: Vec<LogonStep>, waits: bool) -> io::Result<Session> {
         let transport = match waits {
             true => Box::new(Unconnected),
             false => self.transport(),
         };
-        let session = Session::open(transport, size, create_terminal)?;
+        let session = Session::open_with_logon(transport, size, create_terminal, logon)?;
         session.set_local_echo(self.local_echo());
         Ok(session)
     }
