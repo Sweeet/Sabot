@@ -7,7 +7,7 @@ This repository is public. Everything in it, and in its commits, pull requests a
 ## Where things are
 
 - `docs/PRD.md`: what and why. `docs/BUILD_PLAN.md`: tasks and their status. `docs/features.csv`: feature IDs.
-- `docs/specs/M0.md`, `M1.md`, `M2.md`: how each milestone works. Read the one for your task before starting it.
+- `docs/specs/M0.md`, `M1.md`, `M2.md`, `M3.md`: how each milestone works. Read the one for your task before starting it.
 - `docs/decisions.md`: choices already made. Add an entry when you make or change one.
 - `docs/DESIGN.md`: how the app looks. Read it before any interface work.
 - `docs/BETA_TESTS.md`: hands-on tests for beta testers later.
@@ -51,6 +51,7 @@ If part of the work can only be proven on real gear, a real desktop or over a lo
 - `gpui-kit` pins one exact GPUI version, so GPUI and the kit must be upgraded together.
 - Dragging files out of the window is missing on Windows in GPUI 0.3.0. It is merged upstream for the next release. Linux with X11 has no support at all.
 - GPUI can only drag out files that are already on disk. A file still on a device has to be downloaded before the drop, or nothing arrives.
+- After a key press, GPUI 0.3.0 loses files that are dropped on the window, until the mouse moves. `workspace.rs` works around it, so new drop targets need nothing.
 - GPUI Kit's layout lock stops panels moving but not resizing.
 - GPUI Kit binds keys such as Tab and Ctrl+C for the whole window. A test in `terminal_view.rs` fails if one takes a key from the terminal. Add it to the list in `terminal_view::init`.
 - We turn off the default features of russh, so an algorithm needs its feature in `Cargo.toml`, and nothing is offered unless `ssh/algorithms.rs` lists it.

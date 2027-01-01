@@ -183,3 +183,22 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A misspelled setting in `sessions.toml` is a mistake,** as in the settings file. The message names the session.
 - **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
 - **An open tab keeps the name of a session that is deleted,** and can still reconnect.
+
+**34. How text files are sent (2027-01-01).** Choices made while building task 3.7, which the [M3 spec](specs/M3.md) describes:
+
+- **A file is typed, not pasted.** A shell that asks for bracketed paste would otherwise hold the whole file as one command until Enter is pressed. The cost is that an editor such as vim may indent the lines again.
+- **The preview always shows,** because a file is picked by its name and the wrong one could change a device.
+- **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
+- **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
+
+**35. How the file browser works (2027-01-01).** Choices made while building tasks 3.5 and 3.6, described in the [M3 spec](specs/M3.md):
+
+- **It starts folded, and asks the device nothing until it is opened.** An extra channel can upset an old device, and most sessions never need files.
+- **SFTP uses `russh-sftp` for the messages only.** The copying is ours, because it has to slow down when it gets in the way of typing.
+- **SCP commands are the older protocol, with `scp -t` and `scp -f`,** because that is what devices without SFTP have.
+- **One transfer at a time for each connection.** Several at once would share the same line, and make typing slower.
+- **Nothing is replaced without asking.** The one exception is a device that can't list its files, and there the window says so first.
+- **Downloads go to one folder without asking,** and "Download to" asks. A question for every file would be in the way.
+- **Deleting always asks,** because devices have no trash.
+- **Files and Sessions share the height of the sidebar.** In 200 pixels, a folder would show seven files.
+- **Dragging files out waits for the next GPUI release** (decision 14). "Show" opens the folder that a file was copied to.

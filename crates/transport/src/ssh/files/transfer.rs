@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
+use futures::FutureExt as _;
 use tempfile::{NamedTempFile, TempPath};
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
@@ -146,9 +147,17 @@ pub(super) fn start(
         shared: shared.clone(),
         changes,
     };
+    // It gets in line here, and not when its task first runs. Otherwise a later one could be first.
+    let mut turn = Box::pin(inner.turn.clone().lock_owned());
+    let mut at_once = turn.as_mut().now_or_never();
     let running = async move {
         let cancel = Cancel(shared.cancel.subscribe());
-        let turn = async { Ok(inner.turn.lock().await) };
+        let turn = async {
+            Ok(match at_once.take() {
+                Some(turn) => turn,
+                None => turn.await,
+            })
+        };
         let work = async {
             let _turn = cancel.or(turn).await?;
             shared.set(TransferState::Listing);

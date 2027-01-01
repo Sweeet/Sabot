@@ -31,6 +31,7 @@ mod speed;
 #[path = "../../engine/tests/common/ssh_server.rs"]
 mod ssh_server;
 mod terminal_view;
+mod text_file;
 mod theme;
 mod tree;
 mod window_state;

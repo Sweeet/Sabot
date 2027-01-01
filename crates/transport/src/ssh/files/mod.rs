@@ -146,7 +146,7 @@ struct Inner {
     runtime: tokio::runtime::Handle,
     device: OnceCell<Device>,
     /// Held by the transfer that is copying.
-    turn: Mutex<()>,
+    turn: Arc<Mutex<()>>,
 }
 
 enum Device {
@@ -167,7 +167,7 @@ impl Files {
             handle,
             runtime: tokio::runtime::Handle::current(),
             device: OnceCell::new(),
-            turn: Mutex::new(()),
+            turn: Arc::default(),
         }))
     }
 

@@ -38,6 +38,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 107 | Use a device or cable that needs hardware flow control | Long output arrives complete | 1.5 |
 | 108 | ⚠ Paste a 500-line configuration into a lab device's console, then compare it with what the device saved | Nothing is lost or out of order. If lines are missing, raise the delay in the preview and try again. Report the delay that worked | 1.7 |
 | 109 | With two or more USB cables plugged in, pick a port from the list | Each port has a name you can recognize | 1.6 |
+| 110 | ⚠ Choose "Send text file…" in the "..." menu and send a full configuration file to a lab device's console, then compare it with what the device saved | The preview names the file, nothing is lost or out of order, and the last line waits for Enter only if the file doesn't end with a line break | 3.7 |
 
 ## 200: Telnet and TL1
 
@@ -128,8 +129,11 @@ Joe tests on Windows. These fill the biggest gaps:
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
 | 705 | ⚠ Send one harmless command to several lab devices at once | The count is right before sending, and each device gets it once | 3.3 |
-| 706 | Copy files both ways with a server and with a network device, including a large one such as a software image | Files match (compare checksums), and typing stays quick | 3.5 |
+| 706 | Open Files in the sidebar. Copy files both ways with a server and with a network device, including a large one such as a software image, and cancel one | Files match (compare checksums), and typing stays quick | 3.5 |
 | 707 | Copy a file to a device that has no SFTP | It copies with SCP | 3.6 |
+| 722 | Drag files and a folder from your desktop onto the file list, onto a folder in it, and right after typing in the terminal | They are uploaded to where you dropped them | 3.5 |
+| 723 | Choose "Files only" in Quick Connect, connect to a server, and download and upload something | The tab shows the files, and no terminal | 3.5 |
+| 724 | Open the Files section with an old device, and then go on working in its terminal | The section shows its files, or says that there are none. The terminal isn't disturbed | 3.5 |
 | 708 | Arrange panels, lock them and restart the app | The layout and tabs come back | 3.8 |
 | 709 | Do a normal day's work with highlighting and logging on | Report anything that feels slow, and where. Task 3.11 does the measuring | 3.11 |
 | 710 | Use only this app for a week | Report each time you went back to another client, and why | 3.10 |

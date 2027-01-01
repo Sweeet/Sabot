@@ -83,9 +83,9 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 3.2 | Shared command library, key mapping, and the button bar with sets, lists, colors and app actions ([DESIGN.md](DESIGN.md#button-bar)) | CMD-01, 06, 07, 08, 09 | One saved command works from a button and a key, the button set changes with the terminal, and a button can reconnect a session | To do |
 | 3.3 | Command window that sends to many sessions | CMD-10, 11 | The target count shows before anything is sent | To do |
 | 3.4 | TL1 profile | PROT-11 | Not needed: devices get the same settings from their folder (decision 19) | Dropped |
-| 3.5 | File browser beside the terminal | FILE-01, 02, 11 | Files drag both ways, or a Download button covers what GPUI can’t do | To do |
-| 3.6 | SCP fallback | FILE-12 | A file copies to a device that has no SFTP | To do |
-| 3.7 | Send a text file as typed input | FILE-06 | A config file loads with the session’s paste delays | To do |
+| 3.5 | File browser beside the terminal | FILE-01, 02, 11 | Files drag both ways, or a Download button covers what GPUI can’t do | Built |
+| 3.6 | SCP fallback | FILE-12 | A file copies to a device that has no SFTP | Built |
+| 3.7 | Send a text file as typed input | FILE-06 | A config file loads with the session’s paste delays | Built |
 | 3.8 | Movable layout, lock and saved layouts | UI-22 · SESS-07 | The layout and tabs return after a restart | To do |
 | 3.9 | Port forwarding | SSH-20 | A device’s web page opens through a jump host | To do |
 | 3.10 | Installers, update check, outside security review | APP-08 | The public v1 release is out | To do |
