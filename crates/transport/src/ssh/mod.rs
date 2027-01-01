@@ -4,6 +4,7 @@
 //! here follow one connection from the first address to the end of the shell.
 
 mod algorithms;
+mod forward;
 mod keys;
 mod overheard;
 mod tied;
@@ -12,11 +13,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use russh::client::{
-    AuthResult, Config, DisconnectReason, GexParams, Handle, Handler,
-    KeyboardInteractiveAuthResponse,
+    AuthResult, ChannelOpenHandle, Config, DisconnectReason, GexParams, Handle, Handler,
+    KeyboardInteractiveAuthResponse, Msg,
 };
 use russh::keys::{PublicKey, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet, Preferred};
+use russh::{Channel, ChannelMsg, Disconnect, MethodKind, MethodSet, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -27,11 +28,16 @@ use crate::{
     Question, Secret, SshAddress, TerminalName, Transport, WindowSize, runtime,
 };
 use algorithms::{Missing, Offer, Remedy};
+use forward::{DevicePorts, Forwards};
 use keys::Keys;
 use overheard::Overheard;
 use tied::Tied;
 
 pub use algorithms::{AlgorithmKind, AlgorithmLists, OldAlgorithm, SshSettings};
+pub use forward::{
+    Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
+    InvalidForwardTarget,
+};
 pub use keys::{Agent, LoginKey};
 
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
@@ -215,6 +221,7 @@ impl Ssh {
         let (stream, open) = Tied::new(stream, overheard.clone());
         let (report_end, mut ended) = watch::channel(None);
         let (key_arrived, key_arrival) = oneshot::channel();
+        let device_ports = DevicePorts::default();
         let client = Client {
             address: self.address.clone(),
             known_hosts: self.known_hosts.clone(),
@@ -223,6 +230,7 @@ impl Ssh {
             overheard: overheard.clone(),
             key_arrived: Some(key_arrived),
             ended: report_end,
+            device_ports: device_ports.clone(),
         };
         // From here on the user may be reading a question, so there is no limit any more.
         let too_slow = async {
@@ -248,6 +256,7 @@ impl Ssh {
                 return Ok(Ok(Connection {
                     handle,
                     ended,
+                    device_ports,
                     _open: open,
                 }));
             }
@@ -594,6 +603,7 @@ struct Connection {
     handle: Handle<Client>,
     /// Set when the connection has ended by itself.
     ended: watch::Receiver<Option<End>>,
+    device_ports: DevicePorts,
     /// Hangs up when dropped.
     _open: oneshot::Sender<()>,
 }
@@ -758,6 +768,7 @@ struct Client {
     overheard: Arc<Mutex<Overheard>>,
     key_arrived: Option<oneshot::Sender<()>>,
     ended: watch::Sender<Option<End>>,
+    device_ports: DevicePorts,
 }
 
 #[derive(Debug)]
@@ -800,6 +811,20 @@ impl Handler for Client {
         _: &mut russh::client::Session,
     ) -> std::result::Result<(), Failure> {
         print(&self.events, &printable(banner)).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        _: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut russh::client::Session,
+    ) -> std::result::Result<(), Failure> {
+        self.device_ports.connected(port, channel, reply);
         Ok(())
     }
 
@@ -885,9 +910,15 @@ async fn run_shell(
     mut input: mpsc::UnboundedReceiver<Input>,
     mut size: watch::Receiver<WindowSize>,
 ) -> Result<CloseReason> {
-    let mut ended = connection.ended.clone();
+    let Connection {
+        handle,
+        mut ended,
+        device_ports,
+        _open,
+    } = connection;
+    let goodbye_heard = ended.clone();
+    let handle = Arc::new(handle);
     let mut closing = size.clone();
-    let handle = &connection.handle;
     let opened = async {
         let channel = handle.channel_open_session().await?;
         let WindowSize { columns, rows } = *size.borrow_and_update();
@@ -915,6 +946,8 @@ async fn run_shell(
     // Some devices never confirm a shell, and a TL1 port can stay silent until it is spoken to,
     // so there is nothing to wait for.
     let _ = events.send(Event::Opened).await;
+    let (forwards, forwarder) = Forwards::new(handle.clone(), device_ports);
+    let _ = events.send(Event::Forwarding(forwarder)).await;
 
     let (mut reader, writer) = channel.split();
     let reading = async {
@@ -998,13 +1031,14 @@ async fn run_shell(
         reason = reading => reason,
         () = writing => unreachable!("writing never ends by itself"),
         () = resizing => Ok(CloseReason::Requested),
+        () = forwards.run() => unreachable!("forwarding never ends by itself"),
         () = session_closed(&mut closing) => Ok(CloseReason::Requested),
     };
 
     let goodbye = async {
         let sent = handle.disconnect(Disconnect::ByApplication, "", "").await;
         if sent.is_ok() {
-            let mut ended = connection.ended.clone();
+            let mut ended = goodbye_heard;
             let _ = ended.wait_for(Option::is_some).await;
         }
     };

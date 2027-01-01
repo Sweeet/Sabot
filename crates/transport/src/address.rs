@@ -99,7 +99,7 @@ impl fmt::Display for TelnetAddress {
     }
 }
 
-fn host_and_port(place: &str, default_port: u16) -> Option<(String, u16)> {
+pub(crate) fn host_and_port(place: &str, default_port: u16) -> Option<(String, u16)> {
     let (host, port) = if let Some(rest) = place.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
         match after.strip_prefix(':') {
@@ -124,7 +124,7 @@ fn host_and_port(place: &str, default_port: u16) -> Option<(String, u16)> {
     valid.then(|| (host.into(), port))
 }
 
-fn write_place(
+pub(crate) fn write_place(
     f: &mut fmt::Formatter<'_>,
     host: &str,
     port: u16,

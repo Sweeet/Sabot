@@ -5,6 +5,7 @@
 mod color;
 mod credentials;
 mod file;
+mod forward;
 mod highlights;
 mod sessions;
 mod state;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 pub use color::{Color, Colors};
 pub use credentials::{Credential, Credentials, CredentialsFile, SecretKind};
 pub use file::{SettingsFile, TEMPLATE};
+pub use forward::SavedForward;
 pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
 pub use sessions::{
     Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,

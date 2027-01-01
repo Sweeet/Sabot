@@ -7,6 +7,7 @@ mod connection_log;
 mod credentials_panel;
 mod file_names;
 mod find;
+mod forwards;
 mod icons;
 mod keys;
 mod logins;

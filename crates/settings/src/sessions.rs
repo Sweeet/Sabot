@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use toml_edit::DocumentMut;
 
 use crate::folder;
+use crate::forward::SavedForward;
 use crate::text_file::{Entry, TextFile, mistake, parse, write_entries};
 
 const NAME: &str = "sessions.toml";
@@ -107,6 +108,9 @@ pub struct SessionSettings {
     /// The ID of a saved credential.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
+    /// Ports that are forwarded whenever the session connects over SSH.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwards: Option<Vec<SavedForward>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

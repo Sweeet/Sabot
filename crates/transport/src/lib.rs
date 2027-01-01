@@ -23,7 +23,11 @@ pub use question::{Answer, LoginPrompts, Prompt, Question, Secret};
 pub use serial::{
     DataBits, FlowControl, Parity, Serial, SerialPort, SerialSettings, StopBits, serial_ports,
 };
-pub use ssh::{Agent, AlgorithmKind, AlgorithmLists, LoginKey, OldAlgorithm, Ssh, SshSettings};
+pub use ssh::{
+    Agent, AlgorithmKind, AlgorithmLists, Forward, ForwardFrom, ForwardProgress, ForwardReports,
+    ForwardState, ForwardTarget, Forwarder, InvalidForwardTarget, LoginKey, OldAlgorithm, Ssh,
+    SshSettings,
+};
 pub use telnet::{Enter, Telnet};
 
 /// The largest piece of output in one [`Event::Output`]. The session worker looks for commands
@@ -58,6 +62,8 @@ pub enum Event {
     DeviceEchoes(bool),
     /// The device is ready.
     Opened,
+    /// The connection can forward ports. Comes after `Opened`.
+    Forwarding(Forwarder),
     Output(Vec<u8>),
     /// Always the last event.
     Closed(CloseReason),

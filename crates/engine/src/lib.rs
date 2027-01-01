@@ -6,6 +6,7 @@
 
 mod echo;
 mod expect;
+mod forwards;
 mod history;
 mod log;
 mod mask;
@@ -25,17 +26,19 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use echo::LocalEcho;
 pub use expect::{Expect, Expected, Matched, NoMatch};
+pub use forwards::SessionForward;
 pub use history::{History, HistoryText};
 pub use log::{LogFile, LogStatus, logs_finished};
 pub use paste::{PasteDelays, PasteProgress};
 pub use tl1::{Tl1Code, Tl1Reply};
 pub use transport::{
     Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
-    HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
-    KnownHosts, Link, LocalShell, LoginKey, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt,
-    Question, Secret, Sent, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress,
-    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, WindowSize,
-    installed_shells, serial_ports,
+    Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
+    HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidForwardTarget,
+    InvalidTelnetAddress, KeyInfo, KnownHosts, Link, LocalShell, LoginKey, LoginPrompts,
+    MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question, Secret, Sent, Serial, SerialPort,
+    SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits, Telnet, TelnetAddress,
+    TerminalName, Transport, WindowSize, installed_shells, serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES, Highlight,
@@ -132,6 +135,9 @@ struct View {
     log: ArcSwapOption<LogStatus>,
     paste: ArcSwapOption<PasteProgress>,
     finding: ArcSwapOption<Finding>,
+    forwards: ArcSwap<Vec<SessionForward>>,
+    /// How many forwards there have been.
+    forward_ids: AtomicU64,
     /// Pastes that the worker hasn't finished, including ones it hasn't heard of yet.
     pastes: AtomicUsize,
     echoes: AtomicBool,
@@ -202,6 +208,8 @@ impl Session {
             log: ArcSwapOption::empty(),
             paste: ArcSwapOption::empty(),
             finding: ArcSwapOption::empty(),
+            forwards: ArcSwap::default(),
+            forward_ids: AtomicU64::new(0),
             pastes: AtomicUsize::new(0),
             echoes: AtomicBool::new(false),
             input: ArcSwap::from_pointee(input),
@@ -502,6 +510,29 @@ impl Session {
     /// `None` if there is no log. Failures stay until the next log or [`Session::stop_log`].
     pub fn log(&self) -> Option<Arc<LogStatus>> {
         self.view.log.load_full()
+    }
+
+    /// Forwards a port while the session is connected over SSH, now and after connecting again.
+    /// Returns its ID. [`Session::forwards`] says how it goes.
+    pub fn add_forward(&self, forward: Forward) -> u64 {
+        let id = self.view.forward_ids.fetch_add(1, Ordering::Relaxed) + 1;
+        self.command(Command::AddForward(id, forward));
+        id
+    }
+
+    /// Also ends the connections that it carries.
+    pub fn remove_forward(&self, id: u64) {
+        self.command(Command::RemoveForward(id));
+    }
+
+    /// Tries again, for one that failed.
+    pub fn restart_forward(&self, id: u64) {
+        self.command(Command::RestartForward(id));
+    }
+
+    /// In the order they were added.
+    pub fn forwards(&self) -> Arc<Vec<SessionForward>> {
+        self.view.forwards.load_full()
     }
 
     /// Tells the caller when anything that can be read here has changed.

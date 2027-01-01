@@ -56,6 +56,16 @@ Built in task 2.4. The key in the icon strip opens a panel where the settings op
 - **In Quick Connect and the session editor,** "Credential" is a menu under the user name. If the credential has its own user name, the line there says that it is used instead.
 - **The login question** says when a saved password didn't work. "Keep this password until Sabot closes" is a check box under the field, off at first.
 
+## Port forwards in the sidebar
+
+Built in task 3.9. The section shows the forwards of the tab on screen.
+
+- **A row** has a mark, the port, an arrow and the target. The arrow points right when this computer listens, and left when the device does. The number at the right is how many connections are open.
+- **The mark** is filled green when the port is ready, hollow yellow while it starts, hollow red when it failed and hollow gray while the session isn't connected.
+- **A problem** is in red below its row.
+- **Double click** opens the browser, if the target's port is one that web pages use. The right-click menu also copies the address, tries again and removes.
+- **"+"** opens the form in the same place as Quick Connect. Its target field also takes the address of a web page.
+
 ## Tabs
 
 Built in task 1.6. A mark before the name shows what the connection is doing. It is filled while the device can be used, so that color isn't the only difference.

@@ -11,8 +11,8 @@ use engine::{
 };
 
 use settings::{
-    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedSession,
-    SessionSettings,
+    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedForward,
+    SavedSession, SessionSettings,
 };
 
 use crate::serial;
@@ -59,6 +59,8 @@ pub struct Settings {
     pub idle_text: Option<IdleText>,
     /// The ID of a saved credential. Only SSH asks for a login that it can answer.
     pub credential: Option<String>,
+    /// Only for SSH. The session gets them after it is opened.
+    pub forwards: Vec<SavedForward>,
 }
 
 impl Settings {
@@ -204,6 +206,7 @@ impl From<&SessionSettings> for Settings {
                     text: text.clone().into_bytes(),
                 }),
             credential: saved.credential.clone(),
+            forwards: saved.forwards.clone().unwrap_or_default(),
         }
     }
 }
@@ -230,6 +233,7 @@ impl Settings {
                 saved.port = self.port.filter(|port| *port != SshAddress::PORT);
                 saved.user = self.user.clone();
                 saved.credential = self.credential.clone();
+                saved.forwards = Some(self.forwards.clone()).filter(|all| !all.is_empty());
                 saved.old_algorithms = self.ssh.old_algorithms.then_some(true);
                 (saved.key, saved.key_file) = match &self.ssh.key {
                     LoginKey::Agent => (None, None),

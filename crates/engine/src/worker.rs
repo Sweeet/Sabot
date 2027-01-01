@@ -15,12 +15,13 @@ use vt::HistoryPart;
 
 use crate::echo::{LocalEcho, Typed};
 use crate::expect::{Expect, Heard, Listener};
+use crate::forwards::Forwards;
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
-    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Found, Highlights, IdleText,
-    Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll, Secret,
-    SelectionKind, Sent, Size, Status, Terminal, Transport, View, WindowSize,
+    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Forward, Found, Highlights,
+    IdleText, Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll,
+    Secret, SelectionKind, Sent, Size, Status, Terminal, Transport, View, WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -67,6 +68,9 @@ pub(crate) enum Command {
     CancelPaste,
     StartLog(CreateLog),
     StopLog,
+    AddForward(u64, Forward),
+    RemoveForward(u64),
+    RestartForward(u64),
     Select(SelectionKind, Place),
     ExtendSelection(Place),
     ClearSelection,
@@ -131,6 +135,11 @@ impl Publisher {
         self.changed.send_replace(());
     }
 
+    fn forwards(&self, forwards: &Forwards) {
+        self.view.forwards.store(Arc::new(forwards.list()));
+        self.changed.send_replace(());
+    }
+
     fn echoes(&self, echoes: bool) {
         self.view.echoes.store(echoes, Ordering::Relaxed);
         self.changed.send_replace(());
@@ -186,6 +195,7 @@ pub(crate) struct Worker {
     secrets: Vec<Secret>,
     /// Starts once the device prints something or is ready.
     waiting_log: Option<CreateLog>,
+    forwards: Forwards,
     publisher: Publisher,
     keep_alive: Option<Duration>,
     idle_text: Option<IdleText>,
@@ -237,6 +247,7 @@ impl Worker {
             log: None,
             secrets: Vec::new(),
             waiting_log: None,
+            forwards: Forwards::default(),
             publisher,
             keep_alive: Some(KEEP_ALIVE),
             idle_text: None,
@@ -316,6 +327,7 @@ impl Worker {
                         self.log_changed(status);
                     }
                 }
+                () = self.forwards.changed() => self.publisher.forwards(&self.forwards),
                 event = next_event(&mut self.connection),
                     if self.undelivered.is_empty()
                         && self.log.as_ref().is_none_or(Log::has_room) => {
@@ -460,6 +472,18 @@ impl Worker {
                 self.finish_log();
                 self.publisher.log(None);
             }
+            Command::AddForward(id, forward) => {
+                self.forwards.add(id, forward);
+                self.publisher.forwards(&self.forwards);
+            }
+            Command::RemoveForward(id) => {
+                self.forwards.remove(id);
+                self.publisher.forwards(&self.forwards);
+            }
+            Command::RestartForward(id) => {
+                self.forwards.restart(id);
+                self.publisher.forwards(&self.forwards);
+            }
             Command::Select(kind, at) => {
                 self.terminal.select(kind, at);
                 self.mark_changed();
@@ -512,6 +536,7 @@ impl Worker {
                 self.start_waiting_log();
                 self.publisher.status(Status::Open);
             }
+            Event::Forwarding(forwarder) => self.forwards.connected(forwarder),
             Event::Output(bytes) => {
                 self.start_waiting_log();
                 self.publisher.view.received.fetch_add(1, Ordering::Relaxed);
@@ -797,6 +822,8 @@ impl Worker {
         self.asking = None;
         self.publisher.question(None);
         self.end_pastes();
+        self.forwards.disconnected();
+        self.publisher.forwards(&self.forwards);
         self.finish_log();
         // A failure stays, so that it is seen.
         if let Some(LogStatus::Writing(_)) = self.publisher.view.log.load().as_deref() {

@@ -233,3 +233,12 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The history may grow a little past its limit while it is read,** by at most 32,768 lines, so that new output can't push out lines that are still to come.
 - **Saved output hides more than a log does.** A log sees the device wait at a password prompt, but old lines only show text. So everything after a colon that follows a word such as "password" in its line is hidden, also in lines that only look like a prompt. Hiding too much is better than a file with a password in it.
 - **The `zip` crate** (MIT) writes the zip, with only the usual way to compress.
+
+**39. How port forwarding works (2027-01-01).** Choices made while building task 3.9, which the [M3 spec](specs/M3.md) describes:
+
+- **Built before the rest of M3,** because it needs only SSH and the sidebar.
+- **Forwards are added to a session that is open,** not in the session editor. That is where people notice that they need one, and the form can save it for next time.
+- **Saving is off at first.** An open port is a way in, so one that opens with every connection should be a choice.
+- **Any free port is the default.** Nobody has to think of one, and the double click uses it anyway.
+- **Saved as short text,** such as `8443 to 192.0.2.1:443`, because a list of tables inside a session is hard to edit by hand.
+- **A connection from the device is matched to a forward by its port only.** Devices write the address they listen on in different ways.
