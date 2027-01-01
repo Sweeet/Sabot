@@ -100,6 +100,9 @@ pub struct SessionSettings {
     /// Sets it apart from other sessions, for example because it is in production.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<Mark>,
+    /// The ID of the button set for its terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub button_set: Option<String>,
     /// Each color by itself can come from somewhere else.
     #[serde(skip_serializing_if = "Colors::is_empty")]
     pub colors: Colors,
@@ -137,6 +140,7 @@ pub enum Setting {
     Forwards,
     AutoReconnect,
     Mark,
+    ButtonSet,
     Background,
     Text,
     Cursor,
@@ -145,7 +149,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    const MOST: [Self; 32] = [
+    const MOST: [Self; 33] = [
         Self::Protocol,
         Self::Port,
         Self::User,
@@ -175,6 +179,7 @@ impl Setting {
         Self::Forwards,
         Self::AutoReconnect,
         Self::Mark,
+        Self::ButtonSet,
         Self::Background,
         Self::Text,
         Self::Cursor,
@@ -219,6 +224,7 @@ macro_rules! with_field {
             Setting::Forwards => $do!(forwards),
             Setting::AutoReconnect => $do!(auto_reconnect),
             Setting::Mark => $do!(mark),
+            Setting::ButtonSet => $do!(button_set),
             Setting::Background => $do!(colors.background),
             Setting::Text => $do!(colors.text),
             Setting::Cursor => $do!(colors.cursor),

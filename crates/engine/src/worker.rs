@@ -18,7 +18,7 @@ use crate::expect::{Expect, Heard, Listener};
 use crate::forwards::Forwards;
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::logon::{Logon, LogonState, LogonStatus, LogonStep, LogonStop, Piece, Turn, next_turn};
-use crate::paste::{Pace, Paste, PasteDelays, Pastes};
+use crate::paste::{Pace, Paste, PasteDelays, Pastes, TypedPart};
 use crate::{
     Answer, Appearance, Clear, CloseReason, Direction, Event, Files, Finding, Forward, Found,
     Highlights, IdleText, Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question,
@@ -66,6 +66,11 @@ pub(crate) enum Command {
         text: String,
         delays: PasteDelays,
         bracketed: bool,
+    },
+    /// Counts as a paste.
+    TypeCommand {
+        parts: Vec<TypedPart>,
+        delays: PasteDelays,
     },
     CancelPaste,
     SetLogon(Vec<LogonStep>),
@@ -477,7 +482,10 @@ impl Worker {
                 text,
                 delays,
                 bracketed,
-            } => self.paste(&text, delays, bracketed),
+            } => self.paste(|| Paste::new(&text, delays, bracketed)),
+            Command::TypeCommand { parts, delays } => {
+                self.paste(|| Paste::command(parts, delays));
+            }
             Command::CancelPaste => self.cancel_paste(),
             Command::SetLogon(steps) => self.logon_steps = steps,
             Command::StopLogon => self.stop_logon(LogonStop::ByUser),
@@ -686,14 +694,14 @@ impl Worker {
         }
     }
 
-    fn paste(&mut self, text: &str, delays: PasteDelays, bracketed: bool) {
+    fn paste(&mut self, paste: impl FnOnce() -> Paste) {
         if self.connection.is_none() {
             self.publisher.view.pastes.fetch_sub(1, Ordering::Relaxed);
             return;
         }
         // Like typing.
         self.stop_logon(LogonStop::ByUser);
-        self.pastes.add(Paste::new(text, delays, bracketed));
+        self.pastes.add(paste());
         if let Pace::NotPasting = self.pace {
             self.paste_next();
         } else {
@@ -724,7 +732,9 @@ impl Worker {
         let sent = Sent::default();
         if let Some(connection) = &self.connection {
             // These fail only when the device has gone, and then the session is about to close.
-            let _ = connection.input.send(Input::Bytes(piece.bytes));
+            if !piece.bytes.is_empty() {
+                let _ = connection.input.send(Input::Bytes(piece.bytes));
+            }
             let _ = connection.input.send(Input::Report(sent.clone()));
         }
         self.pace = Pace::Sending {

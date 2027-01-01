@@ -3,6 +3,7 @@
 //! Everything here can wait for the disk, so never call it on the UI thread.
 
 mod color;
+mod commands;
 mod credentials;
 mod file;
 mod forward;
@@ -20,6 +21,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use color::{Color, Colors};
+pub use commands::{
+    ButtonList, ButtonPlace, ButtonSet, CommandPiece, CommandText, Does, Key, Library, LibraryFile,
+    SavedCommand, SetButton,
+};
 pub use credentials::{Credential, Credentials, CredentialsFile, SecretKind};
 pub use file::{SettingsFile, TEMPLATE};
 pub use forward::SavedForward;

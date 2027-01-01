@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use engine::{
     CloseReason, Event, Input, Link, LocalEcho, PasteDelays, Place, SelectionKind, Session,
-    SessionClosed, Status, create_terminal,
+    SessionClosed, Status, TypedPart, create_terminal,
 };
 
 const NONE: PasteDelays = PasteDelays {
@@ -253,4 +253,39 @@ async fn copies_what_is_selected_also_after_closing() {
     wait_for_screen(&session, |screen| screen.selection.first() == Some(&(4..7))).await;
     session.clear_selection();
     assert_eq!(session.copy().await, None);
+}
+
+#[tokio::test]
+async fn a_command_pauses_waits_its_turn_and_can_be_cancelled() {
+    let text = |text: &str| TypedPart::Text(text.into());
+    let pause = |time| TypedPart::Pause(Duration::from_millis(time));
+    let (session, mut link) = open().await;
+    session.paste("one\ntwo", line_delay(20)).unwrap();
+    let command = vec![text("\x03"), pause(100), text("show\r")];
+    session.type_command(command, NONE).unwrap();
+    for expected in ["one\r", "two", "\x03"] {
+        assert_eq!(next_text(&mut link).await, expected);
+    }
+    let started = Instant::now();
+    assert_eq!(next_text(&mut link).await, "show\r");
+    assert!(started.elapsed() >= Duration::from_millis(90));
+    let Some(Input::Report(sent)) = link.input.recv().await else {
+        panic!("expected to be asked for a report");
+    };
+    sent.report();
+    wait_for_paste_to_end(&session).await;
+
+    // Without pauses it leaves at once, so what is typed next can't overtake it.
+    session.type_command(vec![text("a\r")], NONE).unwrap();
+    session.send(*b"b").unwrap();
+    assert_eq!(next_text(&mut link).await, "a\r");
+    assert_eq!(next_text(&mut link).await, "b");
+
+    let never = vec![text("first"), pause(60_000), text("never")];
+    session.type_command(never, NONE).unwrap();
+    assert_eq!(next_text(&mut link).await, "first");
+    session.cancel_paste();
+    wait_for_paste_to_end(&session).await;
+    session.send(*b"c").unwrap();
+    assert_eq!(next_text(&mut link).await, "c");
 }

@@ -31,7 +31,7 @@ pub use forwards::SessionForward;
 pub use history::{History, HistoryText};
 pub use log::{LogFile, LogStatus, logs_finished};
 pub use logon::{LogonPart, LogonState, LogonStatus, LogonStep, LogonStop, WaitFor};
-pub use paste::{PasteDelays, PasteProgress};
+pub use paste::{PasteDelays, PasteProgress, TypedPart};
 pub use tl1::{Tl1Code, Tl1Reply};
 /// Files on a device, and copying them.
 pub use transport::{
@@ -321,16 +321,38 @@ impl Session {
         self.send_text(text, delays, false)
     }
 
+    /// Types a saved command, with its control characters and pauses. Otherwise it is like
+    /// [`Session::type_text`]: it waits for pastes before it, and can be cancelled with them.
+    pub fn type_command(
+        &self,
+        parts: Vec<TypedPart>,
+        delays: PasteDelays,
+    ) -> Result<(), SessionClosed> {
+        let at_once = Paste::command(parts.clone(), delays).at_once();
+        self.send_paste(at_once, Command::TypeCommand { parts, delays })
+    }
+
     fn send_text(
         &self,
         text: &str,
         delays: PasteDelays,
         bracketed: bool,
     ) -> Result<(), SessionClosed> {
-        // A short one goes straight to the writer, so that Enter pressed next can't overtake it.
-        if text.len() <= PIECE
-            && self.view.pastes.load(Ordering::Relaxed) == 0
-            && let Some(bytes) = Paste::new(text, delays, bracketed).at_once()
+        let short = text.len() <= PIECE;
+        let at_once = short.then(|| Paste::new(text, delays, bracketed).at_once());
+        let text = text.into();
+        let paste = Command::Paste {
+            text,
+            delays,
+            bracketed,
+        };
+        self.send_paste(at_once.flatten(), paste)
+    }
+
+    /// A short one goes straight to the writer, so that Enter pressed next can't overtake it.
+    fn send_paste(&self, at_once: Option<Vec<u8>>, paste: Command) -> Result<(), SessionClosed> {
+        if self.view.pastes.load(Ordering::Relaxed) == 0
+            && let Some(bytes) = at_once
         {
             return self.send(bytes);
         }
@@ -338,11 +360,7 @@ impl Session {
             return Err(SessionClosed);
         }
         self.view.pastes.fetch_add(1, Ordering::Relaxed);
-        self.command(Command::Paste {
-            text: text.into(),
-            delays,
-            bracketed,
-        });
+        self.command(paste);
         Ok(())
     }
 

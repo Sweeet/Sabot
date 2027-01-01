@@ -1,0 +1,334 @@
+# Saved commands, and the sets of buttons that hold them. You can edit this file while the app runs.
+# In an entry you add, the id can be any text that no other entry uses.
+# In the text to send, \r is Enter, \p waits for a second, and {ask:Port} asks for "Port" first. Text
+# with a backslash goes in single quotes.
+# Don't put passwords here.
+
+[[command]]
+id = "reconnect-all"
+name = "Reconnect all disconnected"
+action = "reconnect_all"
+color = "blue"
+
+[[command]]
+id = "disconnect-all"
+name = "Disconnect all connected"
+action = "disconnect_all"
+color = "blue"
+
+[[command]]
+id = "close-disconnected"
+name = "Close all disconnected tabs"
+action = "close_disconnected"
+color = "blue"
+
+[[command]]
+id = "save-all-output"
+name = "Save output of all tabs"
+action = "save_all_output"
+color = "blue"
+
+[[command]]
+id = "reconnect"
+name = "Reconnect"
+action = "reconnect"
+color = "blue"
+
+[[command]]
+id = "send-break"
+name = "Send break"
+action = "send_break"
+color = "blue"
+
+[[command]]
+id = "clear"
+name = "Clear"
+action = "clear_both"
+color = "blue"
+
+[[command]]
+id = "save-output"
+name = "Save output"
+action = "save_output"
+color = "blue"
+
+[[command]]
+id = "ios-interfaces"
+name = "Interfaces"
+send = "show ip interface brief"
+color = "green"
+
+[[command]]
+id = "ios-log"
+name = "Log"
+send = "show logging"
+color = "green"
+
+[[command]]
+id = "ios-version"
+name = "Version"
+send = "show version"
+color = "green"
+
+[[command]]
+id = "ios-bgp"
+name = "BGP summary"
+send = "show ip bgp summary"
+color = "green"
+
+[[command]]
+id = "ios-config"
+name = "Running config"
+send = "show running-config"
+color = "green"
+
+[[command]]
+id = "ios-interface"
+name = "Interface"
+send = "show interfaces {ask:Interface}"
+color = "green"
+
+[[command]]
+id = "ios-ospf"
+name = "OSPF neighbors"
+send = "show ip ospf neighbor"
+color = "green"
+
+[[command]]
+id = "ios-no-paging"
+name = "No paging"
+send = "terminal length 0"
+color = "blue"
+
+[[command]]
+id = "ios-shut"
+name = "Shut"
+send = 'configure terminal\rinterface {ask:Interface}\rshutdown\rend'
+color = "yellow"
+confirm = true
+
+[[command]]
+id = "ios-no-shut"
+name = "No shut"
+send = 'configure terminal\rinterface {ask:Interface}\rno shutdown\rend'
+color = "yellow"
+confirm = true
+
+[[command]]
+id = "ios-save"
+name = "Save config"
+send = "write memory"
+color = "yellow"
+
+[[command]]
+id = "junos-interfaces"
+name = "Interfaces"
+send = "show interfaces terse"
+color = "green"
+
+[[command]]
+id = "junos-log"
+name = "Log"
+send = "show log messages | last 50"
+color = "green"
+
+[[command]]
+id = "junos-version"
+name = "Version"
+send = "show version"
+color = "green"
+
+[[command]]
+id = "junos-bgp"
+name = "BGP summary"
+send = "show bgp summary"
+color = "green"
+
+[[command]]
+id = "junos-config"
+name = "Configuration"
+send = "show configuration"
+color = "green"
+
+[[command]]
+id = "junos-interface"
+name = "Interface"
+send = "show interfaces {ask:Interface}"
+color = "green"
+
+[[command]]
+id = "junos-ospf"
+name = "OSPF neighbors"
+send = "show ospf neighbor"
+color = "green"
+
+[[command]]
+id = "junos-no-paging"
+name = "No paging"
+send = "set cli screen-length 0"
+color = "blue"
+
+[[command]]
+id = "junos-compare"
+name = "Compare"
+send = "show | compare"
+color = "green"
+
+[[command]]
+id = "junos-commit"
+name = "Commit confirmed"
+send = "commit confirmed {ask:Minutes=10}"
+color = "yellow"
+confirm = true
+
+[[command]]
+id = "linux-disks"
+name = "Disks"
+send = "df -h"
+color = "green"
+
+[[command]]
+id = "linux-memory"
+name = "Memory"
+send = "free -h"
+color = "green"
+
+[[command]]
+id = "linux-addresses"
+name = "Addresses"
+send = "ip -br address"
+color = "green"
+
+[[command]]
+id = "linux-ports"
+name = "Open ports"
+send = "ss -tln"
+color = "green"
+
+[[command]]
+id = "linux-uptime"
+name = "Uptime"
+send = "uptime"
+color = "green"
+
+[[command]]
+id = "linux-log"
+name = "Log"
+send = "journalctl -n 50 --no-pager"
+color = "green"
+
+[[command]]
+id = "linux-failed"
+name = "Failed services"
+send = "systemctl --failed"
+color = "green"
+
+[[command]]
+id = "linux-service"
+name = "Service"
+send = "systemctl status {ask:Service}"
+color = "green"
+
+[[command]]
+id = "linux-restart"
+name = "Restart service"
+send = "sudo systemctl restart {ask:Service}"
+color = "yellow"
+confirm = true
+
+[[command]]
+id = "tl1-alarms"
+name = "Alarms"
+send = "RTRV-ALM-ALL:::{tag};"
+enter = false
+color = "green"
+
+[[command]]
+id = "tl1-conditions"
+name = "Conditions"
+send = "RTRV-COND-ALL:::{tag};"
+enter = false
+color = "green"
+
+[[command]]
+id = "tl1-header"
+name = "Header"
+send = "RTRV-HDR:::{tag};"
+enter = false
+color = "green"
+
+[[command]]
+id = "tl1-equipment"
+name = "Equipment"
+send = "RTRV-EQPT::{ask:Unit=ALL}:{tag};"
+enter = false
+color = "green"
+
+[[command]]
+id = "tl1-log-out"
+name = "Log out"
+send = "CANC-USER::{ask:User name}:{tag};"
+enter = false
+color = "blue"
+
+[[set]]
+id = "general"
+name = "General"
+default = true
+buttons = [
+    { name = "All tabs", color = "blue", commands = ["reconnect-all", "disconnect-all", "close-disconnected", "save-all-output"] },
+    "reconnect",
+    "save-output",
+    "clear",
+    "send-break",
+]
+
+[[set]]
+id = "cisco-ios"
+name = "Cisco IOS"
+buttons = [
+    { name = "Show", color = "green", commands = ["ios-interfaces", "ios-log", "ios-version", "ios-bgp", "ios-config"] },
+    "ios-interface",
+    "ios-ospf",
+    { name = "Shut / no shut", color = "yellow", commands = ["ios-shut", "ios-no-shut"] },
+    "ios-save",
+    "ios-no-paging",
+    { name = "All tabs", color = "blue", commands = ["reconnect-all", "disconnect-all", "close-disconnected", "save-all-output"] },
+]
+
+[[set]]
+id = "juniper-junos"
+name = "Juniper Junos"
+buttons = [
+    { name = "Show", color = "green", commands = ["junos-interfaces", "junos-log", "junos-version", "junos-bgp", "junos-config"] },
+    "junos-interface",
+    "junos-ospf",
+    "junos-compare",
+    "junos-commit",
+    "junos-no-paging",
+    { name = "All tabs", color = "blue", commands = ["reconnect-all", "disconnect-all", "close-disconnected", "save-all-output"] },
+]
+
+[[set]]
+id = "linux"
+name = "Linux"
+buttons = [
+    { name = "Show", color = "green", commands = ["linux-disks", "linux-memory", "linux-addresses", "linux-ports", "linux-uptime"] },
+    "linux-log",
+    "linux-failed",
+    "linux-service",
+    "linux-restart",
+    { name = "All tabs", color = "blue", commands = ["reconnect-all", "disconnect-all", "close-disconnected", "save-all-output"] },
+]
+
+[[set]]
+id = "tl1"
+name = "TL1"
+buttons = [
+    "tl1-alarms",
+    "tl1-conditions",
+    "tl1-equipment",
+    "tl1-header",
+    "tl1-log-out",
+    { name = "All tabs", color = "blue", commands = ["reconnect-all", "disconnect-all", "close-disconnected", "save-all-output"] },
+]

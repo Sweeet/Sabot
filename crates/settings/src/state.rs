@@ -19,6 +19,12 @@ pub struct State {
     pub open_folders: Vec<String>,
     /// Show names that start with a dot in the file browser.
     pub hidden_files: bool,
+    pub button_bar: bool,
+    pub button_rows: u8,
+    /// The ID of a button set that stays when another terminal is used. Without it, the bar follows
+    /// the terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_button_set: Option<String>,
 }
 
 impl Default for State {
@@ -29,6 +35,9 @@ impl Default for State {
             open_sections: vec!["Sessions".into()],
             open_folders: vec![],
             hidden_files: false,
+            button_bar: true,
+            button_rows: 1,
+            kept_button_set: None,
         }
     }
 }

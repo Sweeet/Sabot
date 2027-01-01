@@ -25,6 +25,15 @@ pub struct PasteDelays {
     pub prompt: bool,
 }
 
+/// A piece of a command that is typed for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypedPart {
+    /// Sent as it is, also control characters. `\r` is Enter.
+    Text(String),
+    /// Nothing is sent for this long.
+    Pause(Duration),
+}
+
 /// How far a paste is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasteProgress {
@@ -58,6 +67,8 @@ impl Piece {
 pub(crate) struct Paste {
     text: String,
     sent: usize,
+    /// How long to wait at which places in the text.
+    pauses: VecDeque<(usize, Duration)>,
     delays: PasteDelays,
     /// The program wants to know where pasted text starts and ends.
     bracketed: bool,
@@ -70,10 +81,22 @@ impl Paste {
         Self {
             text: clean(text),
             sent: 0,
+            pauses: VecDeque::new(),
             delays,
             bracketed,
             open: false,
         }
+    }
+
+    pub(crate) fn command(parts: Vec<TypedPart>, delays: PasteDelays) -> Self {
+        let mut command = Self::new("", delays, false);
+        for part in parts {
+            match part {
+                TypedPart::Text(text) => command.text.push_str(&text),
+                TypedPart::Pause(time) => command.pauses.push_back((command.text.len(), time)),
+            }
+        }
+        command
     }
 
     /// The whole paste, if it is short and needs no delay.
@@ -82,7 +105,7 @@ impl Paste {
         let last_line = !self.text.trim_end_matches('\r').contains('\r');
         let no_delay = (self.delays.character.is_zero() || one_character)
             && (self.delays.line.is_zero() && !self.delays.prompt || last_line);
-        if !no_delay || self.text.len() > PIECE {
+        if !no_delay || !self.pauses.is_empty() || self.text.len() > PIECE {
             return None;
         }
         let text = self.text.as_bytes();
@@ -99,7 +122,11 @@ impl Paste {
 
     /// `None` at the end.
     fn next(&mut self) -> Option<Piece> {
-        let rest = &self.text[self.sent..];
+        if let Some((_, time)) = self.pauses.pop_front_if(|(at, _)| *at == self.sent) {
+            return Some(Piece::new(&[], time));
+        }
+        let end = self.pauses.front().map_or(self.text.len(), |(at, _)| *at);
+        let rest = &self.text[self.sent..end];
         if rest.is_empty() {
             return self.finish().map(|end| Piece::new(end, Duration::ZERO));
         }
@@ -345,6 +372,25 @@ mod tests {
         assert_eq!(pastes.progress().unwrap().lines_sent, 1);
         assert_eq!(pastes.cancel(), Some(END));
         assert!(pastes.next().is_none());
+    }
+
+    #[test]
+    fn a_command_waits_at_its_pauses() {
+        let text = |text: &str| TypedPart::Text(text.into());
+        let pause = |seconds| TypedPart::Pause(Duration::from_secs(seconds));
+        let parts = vec![pause(1), text("a\r"), pause(2), pause(3), text("b\x03")];
+        let expected = [
+            (String::new(), Duration::from_secs(1)),
+            ("a\r".into(), Duration::ZERO),
+            (String::new(), Duration::from_secs(2)),
+            (String::new(), Duration::from_secs(3)),
+            ("b\x03".into(), Duration::ZERO),
+        ];
+        let command = Paste::command(parts, NONE);
+        assert!(command.at_once().is_none());
+        assert_eq!(pieces(command), expected);
+        let command = Paste::command(vec![text("a\x1b"), text("\r")], NONE);
+        assert_eq!(command.at_once().unwrap(), b"a\x1b\r");
     }
 
     #[test]
