@@ -190,3 +190,11 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The preview always shows,** because a file is picked by its name and the wrong one could change a device.
 - **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
 - **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
+
+**35. How import and export work (2027-01-01).** Choices made while building task 2.7, beyond the M2 spec:
+
+- **Importing a file again adds only what is new.** The new folder is named after the file, and a folder with that name is used again. A session that was changed here keeps its changes.
+- **Serial sessions in `.mxtsessions` files are skipped.** The format isn't documented, and descriptions of it disagree about them.
+- **Old algorithms aren't turned on by an import.** The app asks at the first connection, as for any session.
+- **Settings that we don't have are named only when somebody is likely to miss them,** such as jump hosts and logon steps. Exports can have hundreds for each session.
+- **XML is read with `roxmltree` and old text encodings with `encoding_rs`.** GPUI brings in both already. It follows no links to other files, so an import can't read anything else.

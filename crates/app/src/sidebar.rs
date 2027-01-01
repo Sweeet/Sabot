@@ -1,8 +1,8 @@
 //! The sidebar's sections, such as Sessions. Each folds away by a click on its heading.
 
 use gpui::{
-    AnyView, App, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, AnyView, App, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
@@ -21,7 +21,7 @@ pub struct Section {
     /// The heading. The window's state knows the section by it too.
     pub name: &'static str,
     /// On the right of the heading while the section is open. Make them with [`header_button`].
-    pub buttons: Vec<Button>,
+    pub buttons: Vec<AnyElement>,
     pub body: AnyView,
 }
 
@@ -77,7 +77,7 @@ pub fn set_open(name: &'static str, open: bool, cx: &mut App) {
     );
 }
 
-fn header(name: &'static str, open: bool, buttons: Vec<Button>, cx: &App) -> Div {
+fn header(name: &'static str, open: bool, buttons: Vec<AnyElement>, cx: &App) -> Div {
     let arrow = match open {
         true => IconName::ChevronDown,
         false => IconName::ChevronRight,

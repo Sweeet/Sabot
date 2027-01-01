@@ -26,7 +26,7 @@ use crate::connection::{Connection, IDLE_MINUTES, Protocol, Settings, typed_path
 use crate::panel::small_button;
 use crate::saved::Saved;
 use crate::theme::TEXT_SIZE;
-use crate::tree::sort_key;
+use crate::tree::folder_paths;
 
 pub enum QuickConnectEvent {
     Connect(Box<Connection>, Option<IdleText>),
@@ -651,11 +651,7 @@ impl QuickConnect {
             .h(px(22.))
             .px_2()
             .dropdown_menu(move |menu, _, cx| {
-                let sessions = cx.global::<Saved>().sessions().clone();
-                let mut folders: Vec<_> = (sessions.folders.iter())
-                    .map(|folder| (sessions.path(&folder.id).join(" / "), &folder.id))
-                    .collect();
-                folders.sort_by_cached_key(|(path, _)| sort_key(path));
+                let folders = folder_paths(cx.global::<Saved>().sessions());
                 let item = |label: String, folder: Option<String>| {
                     let this = this.clone();
                     PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -670,7 +666,7 @@ impl QuickConnect {
                 };
                 let menu = menu.scrollable(true).max_h(px(320.));
                 (folders.into_iter()).fold(menu.item(item("None".into(), None)), |menu, folder| {
-                    menu.item(item(folder.0, Some(folder.1.clone())))
+                    menu.item(item(folder.0, Some(folder.1)))
                 })
             });
         let top = vec![

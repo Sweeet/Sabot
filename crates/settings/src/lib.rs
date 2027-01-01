@@ -4,6 +4,7 @@
 
 mod color;
 mod file;
+mod import;
 mod sessions;
 mod state;
 mod text_file;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use color::{Color, Colors};
 pub use file::{SettingsFile, TEMPLATE};
+pub use import::{Added, Column, Columns, Destination, Found, Import, Table};
 pub use sessions::{
     Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
     Sessions, SessionsFile, new_id,

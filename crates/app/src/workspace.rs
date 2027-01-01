@@ -1,11 +1,12 @@
 //! The window: the title bar, the sidebar, the tabs and the session of the current tab.
 
 use std::io;
+use std::path::PathBuf;
 
 use engine::{Clear, IdleText};
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
-    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    Anchor, AnyElement, AnyView, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
+    Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowDecorations,
     WindowOptions, actions, div, prelude::FluentBuilder as _, px,
@@ -19,6 +20,7 @@ use gpui_kit::component::{
 use settings::SavedSession;
 
 use crate::connection::Connection;
+use crate::import_panel::{ImportEvent, ImportPanel};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
@@ -161,7 +163,8 @@ pub struct Workspace {
     active: usize,
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
     /// Never open together with Quick Connect.
-    settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// Holds an import instead while there is one.
+    settings: Option<(AnyView, Subscription)>,
     sessions: Entity<SessionTree>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
@@ -312,6 +315,10 @@ impl Workspace {
             TreeEvent::Open(id) => self.open_saved(id, window, cx),
             TreeEvent::Edit { session, is_new } => {
                 self.edit_session((**session).clone(), *is_new, window, cx);
+            }
+            TreeEvent::Import { file, folder } => {
+                let folder = folder.as_ref().map(ToString::to_string);
+                self.import(file.clone(), folder, window, cx);
             }
             TreeEvent::Leave if self.quick_connect.is_some() || self.settings.is_some() => {}
             TreeEvent::Leave => self.show_active(window, cx),
@@ -471,7 +478,8 @@ impl Workspace {
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        let open = self.settings.take();
+        if open.is_some_and(|(view, _)| view.downcast::<SettingsPanel>().is_ok()) {
             self.close_settings(window, cx);
             return;
         }
@@ -481,7 +489,32 @@ impl Workspace {
         let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
             this.close_settings(window, cx);
         });
-        self.settings = Some((panel, dismissed));
+        self.settings = Some((panel.into(), dismissed));
+        cx.notify();
+    }
+
+    /// Shows what is in a file, before any of it is saved.
+    fn import(
+        &mut self,
+        file: PathBuf,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_connect = None;
+        self.hide_active(window, cx);
+        let panel = cx.new(|cx| ImportPanel::new(file, folder, window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.close_settings(window, cx);
+            if let ImportEvent::Imported { folder } = event {
+                window_state::change(|state| state.sidebar = true, cx);
+                sidebar::set_open(SessionTree::NAME, true, cx);
+                if let Some(folder) = folder {
+                    (this.sessions).update(cx, |sessions, cx| sessions.reveal(folder, cx));
+                }
+            }
+        });
+        self.settings = Some((panel.into(), events));
         cx.notify();
     }
 
@@ -1689,6 +1722,80 @@ mod tests {
         expect(&mut first, "\r");
         cx.simulate_keystrokes("ctrl-tab enter");
         expect(&mut second, "vlan 1\r");
+    }
+
+    /// Opens the menu beside the heading of the sessions and presses these keys.
+    fn sessions_menu(keys: &str, cx: &mut VisualTestContext) {
+        let width = cx.update(|_, cx| window_state::get(cx).sidebar_width);
+        let menu = point(STRIP_WIDTH + px(width - 15.), TITLE_BAR_HEIGHT + px(12.));
+        cx.simulate_click(menu, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_exported_folder_can_be_imported_again(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Lab devices.toml");
+        save_device("a", "lab-rtr", "192.0.2.1", cx);
+        save_device("b", "other", "192.0.2.2", cx);
+
+        // The second item exports everything.
+        sessions_menu("down down enter", cx);
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        cx.run_until_parked();
+
+        // The first one imports. Escape changes nothing.
+        let before = sessions(cx);
+        for key in ["escape", "enter"] {
+            sessions_menu("down enter", cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+            assert_eq!(sessions(cx), before);
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
+        }
+        let after = sessions(cx);
+        assert_eq!(after.sessions.len(), 4);
+        // It is named after the file.
+        assert_eq!(after.folders[0].name, "Lab devices");
+        assert_eq!(after.count_in(&after.folders[0].id), 2);
+
+        // Again, there is nothing to add, so Enter does nothing.
+        sessions_menu("down enter", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        assert_eq!(sessions(cx), after);
+        cx.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_imported_changes_nothing(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("notes.csv");
+        for text in ["", "one,two\nthree,four\n"] {
+            std::fs::write(&file, text).unwrap();
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.import(file.clone(), None, window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(sessions(cx), settings::Sessions::default());
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        }
+        // The settings take the place of an import, and close from there.
+        cx.dispatch_action(OpenSettings);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        cx.dispatch_action(OpenSettings);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
     }
 
     /// Waits for the screen of the tab in use.
