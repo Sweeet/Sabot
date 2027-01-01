@@ -18,7 +18,7 @@ use russh::server::{
 };
 use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Pty};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use crate::file_server::{self, FileSupport};
@@ -42,6 +42,8 @@ pub struct Device {
     pub no_login: bool,
     /// Prints without end once the shell starts.
     pub flood: bool,
+    /// Answers TL1 commands, and accepts only [`PASSWORD`].
+    pub tl1: bool,
     /// Answers a group exchange with a group of 1024 bits, whatever it is asked for.
     pub small_group: bool,
     /// Connects to other places for the client, and listens for it.
@@ -61,6 +63,7 @@ impl Default for Device {
             two_steps: false,
             no_login: false,
             flood: false,
+            tl1: false,
             small_group: false,
             forwards: true,
             preferred: russh::Preferred::default(),
@@ -112,6 +115,14 @@ pub struct Seen {
 pub struct Running {
     pub address: SocketAddr,
     pub seen: watch::Receiver<Seen>,
+    hang_up: Arc<Notify>,
+}
+
+impl Running {
+    /// Ends all connections without a word.
+    pub fn hang_up(&self) {
+        self.hang_up.notify_waiters();
+    }
 }
 
 impl Device {
@@ -126,6 +137,8 @@ impl Device {
         config.auth_rejection_time = Duration::from_millis(1);
         config.preferred = self.preferred.clone();
         let config = Arc::new(config);
+        let hang_up = Arc::new(Notify::new());
+        let hanging_up = hang_up.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 sender.send_modify(|seen| seen.connections += 1);
@@ -140,15 +153,29 @@ impl Device {
                     shell: None,
                 };
                 let (config, sender) = (config.clone(), sender.clone());
+                let hang_up = hanging_up.clone();
+                // russh runs on after the session is dropped, so the connection is cut before it.
+                let (mut stream, inside) = (stream, tokio::io::duplex(64 * 1024));
+                let (inside, mut outside) = inside;
                 tokio::spawn(async move {
-                    if let Ok(session) = russh::server::run_stream(config, stream, login).await {
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut stream, &mut outside) => {}
+                        () = hang_up.notified() => {}
+                    }
+                });
+                tokio::spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, inside, login).await {
                         let _ = session.await;
                     }
                     sender.send_modify(|seen| seen.ended += 1);
                 });
             }
         });
-        Running { address, seen }
+        Running {
+            address,
+            seen,
+            hang_up,
+        }
     }
 }
 
@@ -303,7 +330,8 @@ impl Handler for Login {
         _: &mut Session,
     ) -> Result<(), Self::Error> {
         if !self.device.forwards {
-            // Dropping `reply` refuses.
+            // As OpenSSH does.
+            (reply.reject(ChannelOpenFailure::AdministrativelyProhibited)).await;
             return Ok(());
         }
         let (target, seen) = ((host.to_owned(), port as u16), self.seen.clone());
@@ -479,6 +507,19 @@ impl Handler for Login {
                 session.close(channel)
             }
             b"q" => session.close(channel),
+            data if self.device.tl1 && data.ends_with(b";") => {
+                let command = String::from_utf8_lossy(data).into_owned();
+                let code = match command.ends_with(&format!("::{PASSWORD};")) {
+                    true => "COMPLD",
+                    false => "DENY\r\n   PICC\r\n   /* Wrong password */",
+                };
+                let tag = command.split(':').nth(3).unwrap_or_default();
+                let header = "\r\n\n   NODE 27-01-01 00:00:00\r\n";
+                session.data(
+                    channel,
+                    format!("{command}{header}M  {tag} {code}\r\n;\r\n< "),
+                )
+            }
             data => session.data(channel, data.to_vec()),
         }
     }

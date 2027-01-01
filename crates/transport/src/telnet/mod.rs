@@ -3,14 +3,14 @@
 mod protocol;
 
 use std::collections::VecDeque;
-use std::io::ErrorKind;
+use std::sync::Arc;
 
-use tokio::io::AsyncWriteExt as _;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
+use crate::stream::{ReadSome, Stream};
 use crate::{
-    CloseReason, Event, Input, Link, MAX_OUTPUT, Sent, TelnetAddress, TerminalName, Transport,
-    dial, runtime,
+    CloseReason, Event, Input, JumpHost, Link, MAX_OUTPUT, Sent, TelnetAddress, TerminalName,
+    Transport, dial, runtime, ssh,
 };
 pub use protocol::Enter;
 use protocol::Protocol;
@@ -25,6 +25,8 @@ pub struct Telnet {
     pub address: TelnetAddress,
     pub enter: Enter,
     pub terminal: TerminalName,
+    /// Connect through this one.
+    pub jump: Option<Arc<JumpHost>>,
 }
 
 impl Transport for Telnet {
@@ -50,31 +52,55 @@ impl Transport for Telnet {
 impl Telnet {
     async fn run(self, link: Link) -> CloseReason {
         let TelnetAddress { host, port } = &self.address;
+        let (host, port) = (host.as_str(), *port);
         let mut closing = link.size.clone();
         let session_closed = async { while closing.changed().await.is_ok() {} };
+        let mut hop = None;
+        let connecting = async {
+            let Some(jump) = &self.jump else {
+                let direct = dial::connect(host, port, &link.events).await;
+                return direct.map(Stream::Direct).map_err(CloseReason::Lost);
+            };
+            let hop = hop.insert(ssh::open_jump_host(jump, &link.events).await?);
+            hop.reach(host, port, &link.events).await
+        };
         let stream = tokio::select! {
-            stream = dial::connect(host, *port, &link.events) => stream,
+            stream = connecting => stream,
             () = session_closed => return CloseReason::Requested,
         };
-        match stream {
-            Ok(stream) => talk(stream, self, link).await,
-            Err(error) => CloseReason::Lost(error),
+        let reason = match stream {
+            Ok(Stream::Direct(mut stream)) => {
+                // Some devices send part of a Telnet command as urgent data, which would otherwise
+                // go missing.
+                let _ = socket2::SockRef::from(&stream).set_out_of_band_inline(true);
+                let (reader, writer) = stream.split();
+                Ok(talk(reader, writer, self, link).await)
+            }
+            Ok(Stream::Jumped(stream)) => {
+                let (reader, writer) = tokio::io::split(stream);
+                Ok(talk(reader, writer, self, link).await)
+            }
+            Err(reason) => Err(reason),
+        };
+        match ssh::explain_lost_jump(hop.as_deref(), reason) {
+            Ok(reason) | Err(reason) => reason,
         }
     }
 }
 
 /// One loop in which nothing waits for anything else: a device that doesn't read can't hold up
 /// its output, and a session that is behind with output can't hold up keys.
-async fn talk(mut stream: TcpStream, telnet: Telnet, link: Link) -> CloseReason {
+async fn talk(
+    mut reader: impl ReadSome,
+    mut writer: impl AsyncWrite + Unpin,
+    telnet: Telnet,
+    link: Link,
+) -> CloseReason {
     let Link {
         events,
         mut input,
         mut size,
     } = link;
-    // Some devices send part of a Telnet command as urgent data, which would otherwise go missing.
-    let _ = socket2::SockRef::from(&stream).set_out_of_band_inline(true);
-    let (reader, mut writer) = stream.split();
-
     let mut protocol = Protocol::new(telnet.enter, telnet.terminal, *size.borrow_and_update());
     let mut buffer = vec![0; MAX_OUTPUT];
     let mut waiting = VecDeque::from([Event::Log("Connected".into()), Event::Opened]);
@@ -115,11 +141,8 @@ async fn talk(mut stream: TcpStream, telnet: Telnet, link: Link) -> CloseReason 
                 (Ok(room), Some(event)) => room.send(event),
                 _ => return CloseReason::Requested,
             },
-            // Not `read`: it takes a short read to mean that nothing is left. A read also stops
-            // short at urgent data, and what follows would only appear with the next output.
-            _ = reader.readable(), if waiting.is_empty() && answers < MAX_OUTGOING => match reader
-                .try_read(&mut buffer)
-            {
+            read = reader.read_some(&mut buffer),
+                if waiting.is_empty() && answers < MAX_OUTGOING => match read {
                 Ok(0) => return CloseReason::Ended,
                 Ok(count) => {
                     let before = protocol.outgoing.len();
@@ -134,7 +157,6 @@ async fn talk(mut stream: TcpStream, telnet: Telnet, link: Link) -> CloseReason 
                         waiting.push_back(Event::Output(text));
                     }
                 }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => {
                     dial::log(&events, format!("The connection broke: {error}")).await;
                     return dial::connection_lost();

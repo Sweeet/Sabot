@@ -28,6 +28,19 @@ pub enum Question {
         device: String,
         needed: Vec<OldAlgorithm>,
     },
+    /// The logon steps need this. It comes from the app, after the device is ready.
+    Logon(LogonValue),
+}
+
+/// A user name or password that logon steps send.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LogonValue {
+    /// The caller's own name for what is asked. The same one is only asked once.
+    pub id: String,
+    /// What to call it.
+    pub text: String,
+    /// Whether it is a password, which is never shown or logged.
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,7 +66,7 @@ pub struct Prompt {
 pub enum Answer {
     /// For [`Question::NewHostKey`]. Without `save`, the next connection asks again.
     TrustKey { save: bool },
-    /// For [`Question::Login`], with one text for each prompt.
+    /// For [`Question::Login`], with one text for each prompt, and for [`Question::Logon`].
     Login(Vec<Secret>),
     /// For [`Question::Passphrase`].
     Passphrase(Secret),
@@ -67,6 +80,7 @@ impl Question {
         match (self, answer) {
             (Self::NewHostKey { .. }, Answer::TrustKey { .. }) => true,
             (Self::Login(login), Answer::Login(texts)) => login.prompts.len() == texts.len(),
+            (Self::Logon(_), Answer::Login(texts)) => texts.len() == 1,
             (Self::Passphrase { .. }, Answer::Passphrase(_)) => true,
             (Self::AllowOldAlgorithms { .. }, Answer::AllowOldAlgorithms) => true,
             _ => false,

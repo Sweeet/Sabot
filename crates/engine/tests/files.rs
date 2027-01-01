@@ -58,6 +58,7 @@ impl Setup {
             agents: vec![],
             terminal: TerminalName::default(),
             files_only,
+            jump: None,
         };
         let session = Session::open(ssh, SIZE, create_terminal).unwrap();
         let mut changes = session.changes();

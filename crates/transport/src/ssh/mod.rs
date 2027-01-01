@@ -6,6 +6,7 @@
 mod algorithms;
 mod files;
 mod forward;
+mod jump;
 mod keys;
 mod overheard;
 mod tied;
@@ -24,6 +25,7 @@ use tokio::time::timeout;
 
 use crate::dial::{self, log};
 use crate::known_hosts::{SavedKeys, Verdict};
+use crate::stream::Stream;
 use crate::{
     Answer, CloseReason, Event, Input, KeyInfo, KnownHosts, Link, LoginPrompts, MAX_OUTPUT, Prompt,
     Question, Secret, SshAddress, TerminalName, Transport, WindowSize, runtime,
@@ -43,6 +45,8 @@ pub use forward::{
     Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
     InvalidForwardTarget,
 };
+pub use jump::JumpHost;
+pub(crate) use jump::{Hop, open as open_jump_host};
 pub use keys::{Agent, LoginKey};
 
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
@@ -73,6 +77,8 @@ pub struct Ssh {
     pub terminal: TerminalName,
     /// Start no shell, for a session that is only used for its files.
     pub files_only: bool,
+    /// Connect through this one.
+    pub jump: Option<Arc<JumpHost>>,
 }
 
 impl Transport for Ssh {
@@ -127,15 +133,32 @@ impl Ssh {
             size,
         } = link;
         let mut closing = size.clone();
+        let mut hop = None;
+        let logging_in = async {
+            if let Some(jump) = &self.jump {
+                hop = Some(jump::open(jump, &events).await?);
+            }
+            self.log_in(hop.as_ref(), &events).await
+        };
         let connection = tokio::select! {
-            connection = self.log_in(&events) => connection?,
+            connection = logging_in => connection,
             () = session_closed(&mut closing) => return Ok(CloseReason::Requested),
         };
-        let terminal = (!self.files_only).then_some(&*self.terminal.0);
-        run(connection, terminal, events, input, size).await
+        let reason = match connection {
+            Ok(connection) => {
+                let terminal = (!self.files_only).then_some(&*self.terminal.0);
+                run(connection, terminal, events, input, size).await
+            }
+            Err(reason) => Err(reason),
+        };
+        explain_lost_jump(hop.as_deref(), reason)
     }
 
-    async fn log_in(&self, events: &mpsc::Sender<Event>) -> Result<Connection> {
+    async fn log_in(
+        &self,
+        hop: Option<&Arc<Hop>>,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<Connection> {
         if let Some(name) = algorithms::unknown_name(&self.settings.algorithms) {
             return Err(failed(format!(
                 "This app has no algorithm called {name}\nCorrect it in this connection's \
@@ -149,7 +172,13 @@ impl Ssh {
         // Every new try allows old algorithms or gives up group exchange, so there are at most
         // three.
         let mut connection = loop {
-            let stream = dial::connect(host, port, events).await.map_err(lost)?;
+            let stream = match hop {
+                Some(hop) => hop.reach(host, port, events).await?,
+                None => {
+                    let direct = dial::connect(host, port, events).await;
+                    Stream::Direct(direct.map_err(lost)?)
+                }
+            };
             let offer = algorithms::offered(&settings, group_exchange, saved.algorithms());
             let (why, heard) = match self
                 .shake_hands(stream, offer, saved.clone(), events)
@@ -228,7 +257,7 @@ impl Ssh {
     /// with what the device said.
     async fn shake_hands(
         &self,
-        stream: tokio::net::TcpStream,
+        stream: Stream,
         offer: Preferred,
         saved: SavedKeys,
         events: &mpsc::Sender<Event>,
@@ -944,7 +973,7 @@ async fn run(
 ) -> Result<CloseReason> {
     let Connection {
         handle,
-        mut ended,
+        ended,
         device_ports,
         _open,
     } = connection;
@@ -955,6 +984,11 @@ async fn run(
         Some(terminal) => run_shell(&handle, end, ports, terminal, events, input, size).await,
         None => run_without_shell(&handle, end, ports, events, input, size).await,
     };
+    say_goodbye(&handle, ended).await;
+    reason
+}
+
+async fn say_goodbye(handle: &Handle<Client>, mut ended: watch::Receiver<Option<End>>) {
     let goodbye = async {
         let sent = handle.disconnect(Disconnect::ByApplication, "", "").await;
         if sent.is_ok() {
@@ -962,7 +996,22 @@ async fn run(
         }
     };
     let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
-    reason
+}
+
+/// When a jump host is lost, all that a device behind it shows is the end of its connection.
+pub(crate) fn explain_lost_jump(
+    hop: Option<&Hop>,
+    reason: Result<CloseReason>,
+) -> Result<CloseReason> {
+    let (Ok(why) | Err(why)) = &reason;
+    let unexpected = matches!(
+        why,
+        CloseReason::Ended | CloseReason::Lost(_) | CloseReason::Failed(_)
+    );
+    match hop.and_then(Hop::lost) {
+        Some(lost) if unexpected => Err(lost),
+        _ => reason,
+    }
 }
 
 /// The device is ready. Ports are forwarded while the result runs.

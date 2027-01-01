@@ -50,6 +50,7 @@ impl Setup {
             agents: vec![],
             terminal: TerminalName::default(),
             files_only: false,
+            jump: None,
         };
         let session = Session::open(ssh.clone(), SIZE, create_terminal).unwrap();
         wait_for_status(&session, |status| *status == Status::Open).await;

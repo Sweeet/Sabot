@@ -9,6 +9,7 @@ mod expect;
 mod forwards;
 mod history;
 mod log;
+mod logon;
 mod mask;
 mod paste;
 mod tl1;
@@ -29,6 +30,7 @@ pub use expect::{Expect, Expected, Matched, NoMatch};
 pub use forwards::SessionForward;
 pub use history::{History, HistoryText};
 pub use log::{LogFile, LogStatus, logs_finished};
+pub use logon::{LogonPart, LogonState, LogonStatus, LogonStep, LogonStop, WaitFor};
 pub use paste::{PasteDelays, PasteProgress};
 pub use tl1::{Tl1Code, Tl1Reply};
 /// Files on a device, and copying them.
@@ -40,10 +42,10 @@ pub use transport::{
     Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
     Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
     HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidForwardTarget,
-    InvalidTelnetAddress, KeyInfo, KnownHosts, Link, LocalShell, LoginKey, LoginPrompts,
-    MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question, Secret, Sent, Serial, SerialPort,
-    SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits, Telnet, TelnetAddress,
-    TerminalName, Transport, WindowSize, installed_shells, serial_ports,
+    InvalidTelnetAddress, JumpHost, KeyInfo, KnownHosts, Link, LocalShell, LoginKey, LoginPrompts,
+    LogonValue, MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question, Secret, Sent, Serial,
+    SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits, Telnet,
+    TelnetAddress, TerminalName, Transport, WindowSize, installed_shells, serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES, Highlight,
@@ -97,6 +99,8 @@ impl std::error::Error for NotAsked {}
 pub struct PendingQuestion {
     /// Differs for every question in a session, so a late answer can't reach the next one.
     pub id: u64,
+    /// The [`JumpHost::id`], if a jump host on the way asks, and not the device.
+    pub jump_host: Option<String>,
     pub question: Question,
 }
 
@@ -139,6 +143,7 @@ struct View {
     connection_log: ArcSwap<Vec<Arc<str>>>,
     files: ArcSwapOption<Files>,
     log: ArcSwapOption<LogStatus>,
+    logon: ArcSwapOption<LogonStatus>,
     paste: ArcSwapOption<PasteProgress>,
     finding: ArcSwapOption<Finding>,
     forwards: ArcSwap<Vec<SessionForward>>,
@@ -213,6 +218,7 @@ impl Session {
             connection_log: ArcSwap::default(),
             files: ArcSwapOption::empty(),
             log: ArcSwapOption::empty(),
+            logon: ArcSwapOption::empty(),
             paste: ArcSwapOption::empty(),
             finding: ArcSwapOption::empty(),
             forwards: ArcSwap::default(),
@@ -287,6 +293,10 @@ impl Session {
         // The transport can take a moment to stop listening after the session has closed.
         if matches!(**self.view.status.load(), Status::Closed(_)) {
             return Err(SessionClosed);
+        }
+        // Two that type at once would mix up their text.
+        if self.is_logging_on() {
+            self.stop_logon();
         }
         if !typed.is_empty() && self.echoes_locally() {
             // First, so that the device's answer can't overtake it.
@@ -492,6 +502,29 @@ impl Session {
         }
         self.command(Command::Answer(id, answer));
         Ok(())
+    }
+
+    /// What to do by itself once the device is ready, for this connection if it isn't ready yet, and
+    /// for the next ones. Typing something stops it.
+    pub fn set_logon(&self, steps: Vec<LogonStep>) {
+        self.command(Command::SetLogon(steps));
+    }
+
+    /// How the logon steps of this connection are going, if it has any and they have started.
+    pub fn logon(&self) -> Option<Arc<LogonStatus>> {
+        self.view.logon.load_full()
+    }
+
+    /// Sends no more steps. Also refuses a [`Question::Logon`].
+    pub fn stop_logon(&self) {
+        self.command(Command::StopLogon);
+    }
+
+    fn is_logging_on(&self) -> bool {
+        let logon = self.view.logon.load();
+        logon
+            .as_ref()
+            .is_some_and(|logon| logon.state == LogonState::Running)
     }
 
     /// The steps of connecting so far, oldest first. It holds addresses, but never passwords.

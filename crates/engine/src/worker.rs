@@ -11,12 +11,13 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until};
-use vt::HistoryPart;
+use vt::{HistoryPart, MASK};
 
 use crate::echo::{LocalEcho, Typed};
 use crate::expect::{Expect, Heard, Listener};
 use crate::forwards::Forwards;
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
+use crate::logon::{Logon, LogonState, LogonStatus, LogonStep, LogonStop, Piece, Turn, next_turn};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
     Answer, Appearance, Clear, CloseReason, Direction, Event, Files, Finding, Forward, Found,
@@ -67,6 +68,8 @@ pub(crate) enum Command {
         bracketed: bool,
     },
     CancelPaste,
+    SetLogon(Vec<LogonStep>),
+    StopLogon,
     StartLog(CreateLog),
     StopLog,
     AddForward(u64, Forward),
@@ -141,6 +144,11 @@ impl Publisher {
         self.changed.send_replace(());
     }
 
+    fn logon(&self, status: Option<LogonStatus>) {
+        self.view.logon.store(status.map(Arc::new));
+        self.changed.send_replace(());
+    }
+
     fn forwards(&self, forwards: &Forwards) {
         self.view.forwards.store(Arc::new(forwards.list()));
         self.changed.send_replace(());
@@ -203,6 +211,9 @@ pub(crate) struct Worker {
     /// Starts once the device prints something or is ready.
     waiting_log: Option<CreateLog>,
     forwards: Forwards,
+    /// For each connection, once it is ready.
+    logon_steps: Vec<LogonStep>,
+    logon: Option<Logon>,
     publisher: Publisher,
     keep_alive: Option<Duration>,
     idle_text: Option<IdleText>,
@@ -255,6 +266,8 @@ impl Worker {
             secrets: Vec::new(),
             waiting_log: None,
             forwards: Forwards::default(),
+            logon_steps: Vec::new(),
+            logon: None,
             publisher,
             keep_alive: Some(KEEP_ALIVE),
             idle_text: None,
@@ -294,6 +307,7 @@ impl Worker {
         self.device_echoes = None;
         self.update_echo();
         self.publisher.clear_connection_log();
+        self.publisher.logon(None);
         self.publish();
         let (input, link_input) = mpsc::unbounded_channel();
         self.publisher.view.input.store(Arc::new(input));
@@ -335,6 +349,7 @@ impl Worker {
                     }
                 }
                 () = self.forwards.changed() => self.publisher.forwards(&self.forwards),
+                turn = next_turn(&mut self.logon) => self.log_on(turn),
                 event = next_event(&mut self.connection),
                     if self.undelivered.is_empty()
                         && self.log.as_ref().is_none_or(Log::has_room) => {
@@ -446,14 +461,7 @@ impl Worker {
                 self.local_echo = echo;
                 self.update_echo();
             }
-            Command::Hide(secret) => {
-                if !secret.text().is_empty() && !self.secrets.contains(&secret) {
-                    if let Some(log) = &self.log {
-                        log.hide(secret.clone());
-                    }
-                    self.secrets.push(secret);
-                }
-            }
+            Command::Hide(secret) => self.hide(secret),
             Command::Echo(bytes) => {
                 if self.connection.is_some() {
                     let log = self.log.as_ref();
@@ -469,6 +477,8 @@ impl Worker {
                 bracketed,
             } => self.paste(&text, delays, bracketed),
             Command::CancelPaste => self.cancel_paste(),
+            Command::SetLogon(steps) => self.logon_steps = steps,
+            Command::StopLogon => self.stop_logon(LogonStop::ByUser),
             Command::StartLog(create) => {
                 self.waiting_log = Some(create);
                 if **self.publisher.view.status.load() == Status::Open {
@@ -530,7 +540,12 @@ impl Worker {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Log(line) => self.publisher.connection_log(line),
-            Event::Question(question, sender) => self.ask(question, sender),
+            Event::Question(question, sender) => self.ask(None, question, sender),
+            Event::JumpHostQuestion {
+                id,
+                question,
+                answer,
+            } => self.ask(Some(id), question, answer),
             Event::DeviceEchoes(echoes) => {
                 self.device_echoes = Some(echoes);
                 self.update_echo();
@@ -541,6 +556,13 @@ impl Worker {
                     connection.kept_alive_at = Some(connection.idle_since);
                 }
                 self.start_waiting_log();
+                if !self.logon_steps.is_empty() {
+                    let steps = self.logon_steps.clone();
+                    let (logon, listener) = Logon::start(steps, &self.searches);
+                    self.listen(listener);
+                    self.logon = Some(logon);
+                    self.log_on(Turn::Step(1));
+                }
                 self.publisher.status(Status::Open);
             }
             Event::Forwarding(forwarder) => self.forwards.connected(forwarder),
@@ -659,6 +681,8 @@ impl Worker {
             self.publisher.view.pastes.fetch_sub(1, Ordering::Relaxed);
             return;
         }
+        // Like typing.
+        self.stop_logon(LogonStop::ByUser);
         self.pastes.add(Paste::new(text, delays, bracketed));
         if let Pace::NotPasting = self.pace {
             self.paste_next();
@@ -760,14 +784,106 @@ impl Worker {
         });
     }
 
-    fn ask(&mut self, question: Question, sender: oneshot::Sender<Answer>) {
+    fn hide(&mut self, secret: Secret) {
+        if !secret.text().is_empty() && !self.secrets.contains(&secret) {
+            if let Some(log) = &self.log {
+                log.hide(secret.clone());
+            }
+            self.secrets.push(secret);
+        }
+    }
+
+    /// Does what the logon steps want next.
+    fn log_on(&mut self, turn: Turn) {
+        let Some(logon) = &mut self.logon else {
+            return;
+        };
+        let state = match turn {
+            Turn::Step(step) => {
+                logon.step = step;
+                LogonState::Running
+            }
+            Turn::Ask(question, answer) => {
+                self.ask(None, question, answer);
+                return;
+            }
+            Turn::Send(pieces) => {
+                self.send_pieces(pieces);
+                return;
+            }
+            Turn::End(state) => state,
+        };
+        let (step, count) = (logon.step, logon.count);
+        let line = match &state {
+            LogonState::Running => format!("Logon step {step} of {count}"),
+            LogonState::Done => "The logon steps are done".into(),
+            LogonState::Stopped(why) => {
+                format!("The logon steps stopped at step {step} of {count}. {why}")
+            }
+        };
+        if state != LogonState::Running {
+            self.logon = None;
+        }
+        self.publisher.connection_log(line);
+        self.publisher
+            .logon(Some(LogonStatus { step, count, state }));
+    }
+
+    fn stop_logon(&mut self, why: LogonStop) {
+        if self.logon.is_none() {
+            return;
+        }
+        self.log_on(Turn::End(LogonState::Stopped(why)));
+        // While the steps run, the connection itself has no questions.
+        if self.asking.take().is_some() {
+            self.publisher.question(None);
+        }
+    }
+
+    fn send_pieces(&mut self, pieces: Vec<Piece>) {
+        let (mut bytes, mut shown) = (vec![], String::new());
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => {
+                    bytes.extend_from_slice(text.as_bytes());
+                    shown.push_str(&text);
+                }
+                Piece::Secret(secret) => {
+                    bytes.extend_from_slice(secret.text().as_bytes());
+                    shown.push_str(MASK);
+                    // First, so that the device's answer can't overtake it.
+                    self.hide(secret);
+                }
+            }
+        }
+        if self.publisher.view.echoes.load(Ordering::Relaxed) {
+            let log = self.log.as_ref();
+            self.typed.echo(shown.as_bytes(), &mut *self.terminal, log);
+            self.mark_changed();
+        }
+        self.publisher.view.note_input();
+        if let Some(connection) = &self.connection {
+            // This fails only when the device has gone, and then the session is about to close.
+            let _ = connection.input.send(Input::Bytes(bytes));
+        }
+    }
+
+    fn ask(
+        &mut self,
+        jump_host: Option<String>,
+        question: Question,
+        sender: oneshot::Sender<Answer>,
+    ) {
         self.questions += 1;
         let id = self.questions;
         self.asking = Some((id, sender));
         // What the device printed before it asked, such as a banner, belongs with the question.
         self.publish();
-        self.publisher
-            .question(Some(PendingQuestion { id, question }));
+        self.publisher.question(Some(PendingQuestion {
+            id,
+            jump_host,
+            question,
+        }));
     }
 
     fn release_held(&mut self) {
@@ -825,6 +941,7 @@ impl Worker {
         if self.connection.take().is_none() {
             return;
         }
+        self.stop_logon(LogonStop::Closed);
         self.subscribers.clear();
         self.undelivered.clear();
         self.asking = None;

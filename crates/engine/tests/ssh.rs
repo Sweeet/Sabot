@@ -66,6 +66,7 @@ impl Computer {
             agents: self.agents.clone(),
             terminal: TerminalName("vt220".into()),
             files_only: false,
+            jump: None,
         };
         Session::open(ssh, SIZE, create_terminal).unwrap()
     }

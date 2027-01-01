@@ -27,6 +27,7 @@ async fn open(host: &str, enter: Enter) -> (Session, TcpStream) {
         address,
         enter,
         terminal: TerminalName("vt220".into()),
+        jump: None,
     };
     let session = Session::open(telnet, SIZE, create_terminal).unwrap();
     let (device, _) = within_limit("a connection", listener.accept())
@@ -237,6 +238,7 @@ async fn says_how_it_ended() {
         address: address.parse().unwrap(),
         enter: Enter::default(),
         terminal: TerminalName::default(),
+        jump: None,
     };
     let session = Session::open(telnet, SIZE, create_terminal).unwrap();
     wait_for_status(&session, |status| match status {

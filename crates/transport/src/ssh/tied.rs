@@ -4,17 +4,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 use super::overheard::Overheard;
+use crate::stream::Stream;
 
 /// A connection that ends when the other half of `open` is dropped, whatever the code that uses
 /// it is waiting for. Old devices allow few logins at once, so none may be left behind.
 ///
 /// It also passes a copy of what the device sends to [`Overheard`].
 pub(super) struct Tied {
-    stream: TcpStream,
+    stream: Stream,
     open: oneshot::Receiver<()>,
     ended: bool,
     overheard: Arc<Mutex<Overheard>>,
@@ -22,7 +22,7 @@ pub(super) struct Tied {
 
 impl Tied {
     pub(super) fn new(
-        stream: TcpStream,
+        stream: Stream,
         overheard: Arc<Mutex<Overheard>>,
     ) -> (Self, oneshot::Sender<()>) {
         let (keep_open, open) = oneshot::channel();
