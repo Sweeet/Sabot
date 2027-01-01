@@ -22,7 +22,7 @@ pub use credentials::{Credential, Credentials, CredentialsFile, SecretKind};
 pub use file::{SettingsFile, TEMPLATE};
 pub use forward::SavedForward;
 pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
-pub use import::{Added, Column, Columns, Destination, Found, Import, Table};
+pub use import::{Added, Asked, Column, Columns, Destination, Found, Import, Table};
 pub use sessions::{
     Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
     Sessions, SessionsFile, new_id,

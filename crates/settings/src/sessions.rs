@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use toml_edit::DocumentMut;
 
+use crate::credentials::Credentials;
 use crate::folder;
 use crate::forward::SavedForward;
 use crate::text_file::{Entry, TextFile, mistake, parse, write_entries};
@@ -309,10 +310,17 @@ impl Sessions {
         }
     }
 
-    /// Writes them to a file of their own, which can be imported again. The error is a sentence for
-    /// the user.
-    pub fn export(&self, path: &Path) -> Result<(), String> {
-        let text = toml::to_string(self).map_err(|error| format!("Could not export: {error}."))?;
+    /// Writes them to a file of their own, which can be imported again. Credentials are there by
+    /// name, because their IDs mean nothing elsewhere. The error is a sentence for the user.
+    pub fn export(&self, path: &Path, credentials: &Credentials) -> Result<(), String> {
+        let mut sessions = self.clone();
+        for session in &mut sessions.sessions {
+            let id = session.settings.credential.take();
+            let credential = id.and_then(|id| credentials.get(&id));
+            session.settings.credential = credential.map(|credential| credential.name.clone());
+        }
+        let text =
+            toml::to_string(&sessions).map_err(|error| format!("Could not export: {error}."))?;
         TextFile::at(path.into()).write(&format!("{EXPORT_HEADING}{text}"))
     }
 
