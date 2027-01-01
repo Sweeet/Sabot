@@ -1388,6 +1388,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(Preferences::default());
             cx.set_global(Saved::default());
+            cx.set_global(crate::window_state::WindowState::default());
             crate::theme::init(cx);
             crate::terminal_view::init(cx);
             let mut keychain = logins::set_fake(None, cx);
