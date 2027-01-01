@@ -38,6 +38,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 107 | Use a device or cable that needs hardware flow control | Long output arrives complete | 1.5 |
 | 108 | ⚠ Paste a 500-line configuration into a lab device's console, then compare it with what the device saved | Nothing is lost or out of order. If lines are missing, raise the delay in the preview and try again. Report the delay that worked | 1.7 |
 | 109 | With two or more USB cables plugged in, pick a port from the list | Each port has a name you can recognize | 1.6 |
+| 110 | ⚠ Choose "Send text file…" in the "..." menu and send a full configuration file to a lab device's console, then compare it with what the device saved | The preview names the file, nothing is lost or out of order, and the last line waits for Enter only if the file doesn't end with a line break | 3.7 |
 
 ## 200: Telnet and TL1
 

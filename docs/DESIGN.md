@@ -71,7 +71,7 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - The current tab always shows its close button. Others show it while the mouse is over them. Middle click closes too.
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
 - **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
-- **The "..." menu** at the right end has Find and the three ways to clear, for the terminal in use.
+- **The "..." menu** at the right end has Find, the three ways to clear and "Send text file…", for the terminal in use.
 
 ## Connection messages
 
@@ -84,8 +84,8 @@ Built in task 1.12. They are in a strip along the bottom of the terminal.
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
-- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel.
-- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds.
+- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel. A text file gets the same strip, with its name in the heading and Send instead of Paste.
+- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when sending takes longer than 0.3 seconds. A text file that can't be sent says why in the same place, in a red outline.
 
 ## Find
 
@@ -131,7 +131,7 @@ Menus, shortcuts and buttons share one list of actions, so each is built once. W
 | "Disconnect others" and "Close others", in the same menu | Other tabs in its group | All but this tab, tabs to the left, tabs to the right |
 | "..." menu of a tab group | Tabs in that group | Split down, reconnect all disconnected, disconnect all connected, close disconnected tabs, save output of these tabs, close tab group |
 | File menu, and the ready-made "All tabs" button | Every open tab | Reconnect all disconnected, disconnect all connected, close all disconnected tabs, save output of all tabs |
-| Other menus | The terminal in use | Copy, paste, select all, select all and copy, find, clear screen, clear scrollback, clear both, reset, send break, open the file browser, open a web page or program with this device's address |
+| Other menus | The terminal in use | Copy, paste, select all, select all and copy, find, clear screen, clear scrollback, clear both, send text file, reset, send break, open the file browser, open a web page or program with this device's address |
 | Shortcuts | | Next and previous tab, tabs 1 to 9, new window, page up and down, top and bottom of the history |
 
 Quick Connect and full screen are in the menus too.
