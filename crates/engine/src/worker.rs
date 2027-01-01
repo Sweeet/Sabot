@@ -14,8 +14,8 @@ use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
     Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Found, IdleText, Input,
-    Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll, SelectionKind,
-    Sent, Size, Status, Terminal, Transport, View, WindowSize,
+    Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll, Secret,
+    SelectionKind, Sent, Size, Status, Terminal, Transport, View, WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -43,6 +43,8 @@ pub(crate) enum Command {
     Subscribe(Subscriber),
     Answer(u64, Answer),
     SetLocalEcho(LocalEcho),
+    /// From now on, in logs.
+    Hide(Secret),
     /// Something typed, to show it.
     Echo(Vec<u8>),
     SetKeepAlive(Option<Duration>),
@@ -159,6 +161,8 @@ pub(crate) struct Worker {
     undelivered: Vec<(Subscriber, Arc<[u8]>)>,
     /// Can still be finishing after it was stopped.
     log: Option<Log>,
+    /// Passwords that were sent, to hide them.
+    secrets: Vec<Secret>,
     /// Starts once the device prints something or is ready.
     waiting_log: Option<CreateLog>,
     publisher: Publisher,
@@ -206,6 +210,7 @@ impl Worker {
             subscribers,
             undelivered: Vec::new(),
             log: None,
+            secrets: Vec::new(),
             waiting_log: None,
             publisher,
             keep_alive: Some(KEEP_ALIVE),
@@ -384,6 +389,14 @@ impl Worker {
                 self.local_echo = echo;
                 self.update_echo();
             }
+            Command::Hide(secret) => {
+                if !secret.text().is_empty() && !self.secrets.contains(&secret) {
+                    if let Some(log) = &self.log {
+                        log.hide(secret.clone());
+                    }
+                    self.secrets.push(secret);
+                }
+            }
             Command::Echo(bytes) => {
                 if self.connection.is_some() {
                     let log = self.log.as_ref();
@@ -514,7 +527,8 @@ impl Worker {
     fn start_waiting_log(&mut self) {
         if let Some(create) = self.waiting_log.take() {
             // A log that this replaces finishes by itself.
-            self.log = Some(Log::start(create, self.terminal.plain_text()));
+            let text = self.terminal.plain_text();
+            self.log = Some(Log::start(create, text, self.secrets.clone()));
         }
     }
 

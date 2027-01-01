@@ -37,6 +37,7 @@ pub use vt::{
 };
 
 use paste::{PIECE, Paste};
+use vt::MASK;
 use worker::{Command, Worker};
 
 /// Pieces of device output that may wait for the terminal, up to `MAX_OUTPUT` bytes each. When
@@ -234,16 +235,32 @@ impl Session {
         self.send_input(Input::Break)
     }
 
+    /// Sends a password without Enter. From now on it is hidden in logs wherever it appears, also
+    /// when the device repeats it in a place where nobody expects one.
+    pub fn send_secret(&self, secret: &Secret) -> Result<(), SessionClosed> {
+        // First, so that the device's answer can't overtake it.
+        self.command(Command::Hide(secret.clone()));
+        let sent = Input::Bytes(secret.text().into());
+        self.send_showing(sent, MASK.as_bytes())
+    }
+
     fn send_input(&self, input: Input) -> Result<(), SessionClosed> {
+        let typed = match &input {
+            Input::Bytes(bytes) => bytes.clone(),
+            _ => vec![],
+        };
+        self.send_showing(input, &typed)
+    }
+
+    /// With local echo, `typed` is what appears.
+    fn send_showing(&self, input: Input, typed: &[u8]) -> Result<(), SessionClosed> {
         // The transport can take a moment to stop listening after the session has closed.
         if matches!(**self.view.status.load(), Status::Closed(_)) {
             return Err(SessionClosed);
         }
-        if let Input::Bytes(bytes) = &input
-            && self.echoes_locally()
-        {
+        if !typed.is_empty() && self.echoes_locally() {
             // First, so that the device's answer can't overtake it.
-            self.command(Command::Echo(bytes.clone()));
+            self.command(Command::Echo(typed.into()));
         }
         self.view.note_input();
         let sent = self.view.input.load().send(input);

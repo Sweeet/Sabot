@@ -9,7 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::echo::Echo;
 use crate::mask::{Masker, asks_for_secret};
-use crate::{OUTPUT_QUEUE, PlainText, Size};
+use crate::{OUTPUT_QUEUE, PlainText, Secret, Size};
 
 /// Where a log goes.
 pub struct LogFile {
@@ -33,6 +33,7 @@ enum Entry {
     Output(Arc<[u8]>, OwnedSemaphorePermit),
     Echo(Echo),
     Resize(Size, u16),
+    Hide(Secret),
 }
 
 /// The session's end of a log.
@@ -45,7 +46,7 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    pub(crate) fn start(create: CreateLog, text: PlainText) -> Self {
+    pub(crate) fn start(create: CreateLog, text: PlainText, secrets: Vec<Secret>) -> Self {
         let (entries, waiting) = std_mpsc::channel();
         let (report, statuses) = mpsc::unbounded_channel();
         let running = Running::new();
@@ -54,7 +55,7 @@ impl Log {
             .name("log".into())
             .spawn(move || {
                 let _running = running;
-                if let Err(error) = write(create, text, &waiting, &report) {
+                if let Err(error) = write(create, text, secrets, &waiting, &report) {
                     let _ = report.send(LogStatus::Failed(error));
                 }
             });
@@ -94,6 +95,10 @@ impl Log {
         self.send(Entry::Echo(echo));
     }
 
+    pub(crate) fn hide(&self, secret: Secret) {
+        self.send(Entry::Hide(secret));
+    }
+
     pub(crate) fn resize(&self, size: Size, row: u16) {
         self.send(Entry::Resize(size, row));
     }
@@ -129,6 +134,7 @@ pub(crate) async fn next_news(log: &mut Option<Log>) -> News {
 fn write(
     create: CreateLog,
     mut text: PlainText,
+    secrets: Vec<Secret>,
     entries: &std_mpsc::Receiver<Entry>,
     report: &mpsc::UnboundedSender<LogStatus>,
 ) -> Result<(), String> {
@@ -137,8 +143,8 @@ fn write(
     let failed = |error| format!("Could not write to {}: {error}.", path.display());
     let _ = report.send(LogStatus::Writing(path.clone()));
     let mut file = BufWriter::new(file);
-    let mut masker = Masker::default();
-    let mut write_lines = |text: &mut PlainText, file: &mut BufWriter<_>| {
+    let mut masker = Masker::new(secrets);
+    let write_lines = |masker: &mut Masker, text: &mut PlainText, file: &mut BufWriter<_>| {
         for line in text.take_lines() {
             file.write_all(masker.mask(line).as_bytes())?;
             file.write_all(b"\n")?;
@@ -167,11 +173,12 @@ fn write(
             }
             Some(Entry::Echo(echo)) => echo.log(&mut text),
             Some(Entry::Resize(size, row)) => text.resize(size, row),
+            Some(Entry::Hide(secret)) => masker.hide(secret),
         }
-        write_lines(&mut text, &mut file).map_err(failed)?;
+        write_lines(&mut masker, &mut text, &mut file).map_err(failed)?;
     }
     text.end();
-    write_lines(&mut text, &mut file).map_err(failed)?;
+    write_lines(&mut masker, &mut text, &mut file).map_err(failed)?;
     file.flush().map_err(failed)
 }
 

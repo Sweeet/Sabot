@@ -75,11 +75,12 @@ impl Question {
 }
 
 /// Text that may be a password. It is wiped from memory when dropped, and never printed.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Secret(Zeroizing<String>);
 
 impl Secret {
-    pub(crate) fn text(&self) -> &str {
+    /// Only for sending it or hiding it. Never print or save it.
+    pub fn text(&self) -> &str {
         &self.0
     }
 }
@@ -87,6 +88,12 @@ impl Secret {
 impl From<String> for Secret {
     fn from(text: String) -> Self {
         Self(Zeroizing::new(text))
+    }
+}
+
+impl From<Zeroizing<String>> for Secret {
+    fn from(text: Zeroizing<String>) -> Self {
+        Self(text)
     }
 }
 

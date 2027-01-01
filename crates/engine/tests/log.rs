@@ -308,3 +308,32 @@ async fn a_slow_disk_makes_only_the_device_wait() {
 
 /// The session had not taken these when the log was stopped.
 const OUTPUT_THAT_CAME_LATER: usize = 32;
+
+#[tokio::test]
+async fn a_password_that_the_app_sends_is_hidden_everywhere() {
+    let folder = tempfile::tempdir().unwrap();
+    let (session, mut link) = open().await;
+    session.set_local_echo(LocalEcho::On);
+    print(&link, "code? ").await;
+    wait_for_screen(&session, |screen| screen.lines[0] == "code?").await;
+    let first = folder.path().join("first");
+    start(&session, &first).await;
+    session.send_secret(&"s3cret".into()).unwrap();
+    session.send("\r").unwrap();
+    for expected in ["s3cret", "\r"] {
+        let input = link.input.recv().await;
+        assert_eq!(input, Some(Input::Bytes(expected.into())));
+    }
+    print(&link, "s3cret is wrong\r\nbye\r\n").await;
+    let text = read_when(&first, |text| text.contains("bye")).await;
+    assert_eq!(text, "code? ****\n**** is wrong\nbye\n");
+    wait_for_screen(&session, |screen| screen.lines[0] == "code? ****").await;
+
+    // Also in a log that starts later.
+    session.stop_log();
+    let second = folder.path().join("second");
+    start(&session, &second).await;
+    print(&link, "you sent s3cret\r\n").await;
+    let text = read_when(&second, |text| text.contains("sent")).await;
+    assert!(text.ends_with("you sent ****\n"), "{text:?}");
+}

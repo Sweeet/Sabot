@@ -2,6 +2,8 @@
 
 use vt::MASK;
 
+use crate::Secret;
+
 /// TL1 commands that carry a password: logging in, such as `ACT-USER:TID:USER:CTAG::PASSWORD;`,
 /// adding and changing users, and changing one's own password. Vendors have more, which are added
 /// as we meet them.
@@ -118,12 +120,14 @@ impl TypedCommand {
     }
 }
 
-/// Hides the passwords in TL1 commands, line by line.
+/// Hides passwords, line by line: the ones in TL1 commands, and the ones that we sent.
 #[derive(Default)]
 pub(crate) struct Masker {
     /// A command that goes on in the next line, and for how many lines it still can.
     open: Option<(Position, usize)>,
     message: Message,
+    /// The longest first, because one can be a part of another.
+    sent: Vec<Secret>,
 }
 
 /// Devices report alarms at any time, also in the middle of a command. Such a message comes after
@@ -137,7 +141,30 @@ enum Message {
 }
 
 impl Masker {
-    pub(crate) fn mask(&mut self, line: String) -> String {
+    pub(crate) fn new(sent: Vec<Secret>) -> Self {
+        let mut masker = Self::default();
+        sent.into_iter().for_each(|secret| masker.hide(secret));
+        masker
+    }
+
+    /// Hides this wherever it appears. Nobody can tell where a device repeats it.
+    pub(crate) fn hide(&mut self, secret: Secret) {
+        if !secret.text().is_empty() {
+            self.sent.push(secret);
+            (self.sent).sort_by_key(|secret| std::cmp::Reverse(secret.text().len()));
+        }
+    }
+
+    pub(crate) fn mask(&mut self, mut line: String) -> String {
+        for secret in &self.sent {
+            if line.contains(secret.text()) {
+                line = line.replace(secret.text(), MASK);
+            }
+        }
+        self.mask_commands(line)
+    }
+
+    fn mask_commands(&mut self, line: String) -> String {
         if self.open.is_some() {
             let trimmed = line.trim();
             match self.message {
@@ -254,6 +281,18 @@ mod tests {
         ] {
             assert_eq!(mask(&[line]), [expected]);
         }
+    }
+
+    #[test]
+    fn what_was_sent_is_hidden_everywhere() {
+        let sent = ["pass", "pass;word:1", ""].map(Secret::from);
+        let mut masker = Masker::new(sent.into());
+        let mut mask = |line: &str| masker.mask(line.into());
+        assert_eq!(mask("login=pass;word:1, or pass?"), "login=****, or ****?");
+        assert_eq!(mask("ACT-USER::T:1::pass;word:1;"), "ACT-USER::T:1::****;");
+        assert_eq!(mask("nothing"), "nothing");
+        masker.hide("nothing".into());
+        assert_eq!(masker.mask("nothing".into()), MASK);
     }
 
     #[test]
