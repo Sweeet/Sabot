@@ -183,3 +183,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A misspelled setting in `sessions.toml` is a mistake,** as in the settings file. The message names the session.
 - **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
 - **An open tab keeps the name of a session that is deleted,** and can still reconnect.
+
+**34. How credentials work (2027-01-01).** Choices made while building task 2.4, beyond the M2 spec:
+
+- **We use `keyring-core` and the store for each system directly,** not the `keyring` crate around them. We can then keep secrets on this computer only, where Windows could otherwise copy them to others on the same network, and try again if the keychain wasn't ready.
+- **A credential is either a password or a key's passphrase.** Otherwise a passphrase could be sent to a device that asks for a password.
+- **The credential's user name wins over the session's,** because the password belongs to it.
+- **Each secret is sent by itself once per connection, and not again after it was refused,** in any tab, until it is changed or the user presses "Use the saved one". Many tabs with one wrong password could lock an account.
+- **Prompts for codes, tokens and new passwords are left to the user,** even though they hide what is typed.
+- **A typed password is kept only if the device accepted it.** It goes before the saved one, because it is newer.
+- **Deleting a credential leaves its sessions pointing at nothing,** and they ask. They must not silently take another one from their folder.
+- **A password that was sent is hidden everywhere in the log.** This adds to 30, which hides the answer to a prompt only by its place. If a password is also a common word, that word is hidden too. We accept that for passwords the app sends, because a device may repeat them anywhere.

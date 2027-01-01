@@ -125,6 +125,12 @@ Joe tests on Windows. These fill the biggest gaps:
 | 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |
 | 715 | Save an old device as a session without allowing old algorithms, and connect twice | You are asked only the first time | 2.2 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
+| 716 | Save a credential, use it in two sessions, then change its password once. Delete it at the end | Both sessions log in with the new password. Deleting says that two sessions use it, and they ask for a password afterwards | 2.4 |
+| 717 | Save a wrong password and connect. Use a lab device that doesn't lock accounts | It is tried once. You are asked, and the message names the credential | 2.4 |
+| 718 | Save the passphrase of a key file and connect with that key | You aren't asked for it | 2.4 |
+| 719 | Type a password, tick "Keep this password until Sabot closes", reconnect, and open another tab to the same device. Then restart the app | You are asked only once before the restart, and again after it | 2.4 |
+| 720 | On Linux, lock the keyring and connect with a saved password. Then try a desktop that has no keyring | The system asks to unlock it and other tabs keep working. Without a keyring, the app says so and asks for the password | 2.4 |
+| 721 | On macOS, connect with a saved password, also after updating the app | Login works. Report it if macOS asks for permission each time | 2.4 |
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
 | 705 | ⚠ Send one harmless command to several lab devices at once | The count is right before sending, and each device gets it once | 3.3 |

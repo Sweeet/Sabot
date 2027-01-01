@@ -21,7 +21,7 @@ The layout follows VS Code.
 | Part | What it holds |
 | --- | --- |
 | Title bar | Menus, a centered box to find a session or type an address, layout buttons, window buttons |
-| Icon strip | Sessions, search, saved commands, logs. Settings at the bottom. Clicking the current icon hides the sidebar |
+| Icon strip | Sessions, search, saved commands, logs. Credentials and settings at the bottom. Clicking the current icon hides the sidebar |
 | Sidebar | Sections that fold: Sessions, Templates, Files, Port forwards. Sessions takes the free height, and folded sections sit at the bottom |
 | Terminals | Splits, each with its own tabs. A blue line marks the tab you are typing in |
 | Button bar | Saved commands, under the terminals. See [Button bar](#button-bar) |
@@ -42,8 +42,19 @@ Built in task 2.2.
 - **Pointing at a session** shows its address and notes.
 - **Deleting** asks at the bottom of the sidebar, and says how many sessions go with a folder.
 - **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it.
-- **Icon strip:** it has Sessions and the settings so far. The others come with their tasks.
+- **Icon strip:** it has Sessions, credentials and the settings so far. The others come with their tasks.
 - **More sections:** `sidebar.rs` stacks and folds them. The first open one takes the free height, and each other open one is 200 high.
+
+## Credentials
+
+Built in task 2.4. The key in the icon strip opens a panel where the settings open.
+
+- **The list** has a row for each credential, with its user name or "Key passphrase", and Edit and Delete.
+- **A saved password is never shown again.** When editing, an empty field says "Unchanged".
+- **Deleting** asks in the same place, and says how many sessions use the credential.
+- **One quiet line at the bottom** says where passwords are kept.
+- **In Quick Connect and the session editor,** "Credential" is a menu under the user name. If the credential has its own user name, the line there says that it is used instead.
+- **The login question** says when a saved password didn't work. "Keep this password until Sabot closes" is a check box under the field, off at first.
 
 ## Tabs
 
@@ -211,6 +222,7 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 ## Building it
 
 - Movable panels are GPUI Kit's dock (decision 14). Implement `DockAreaRenderer` and `TabGroupRenderer` from `gpui_kit::base::dock` to draw the tabs and dividers this way.
+- GPUI Kit bundles only some of its icons. Others have to be listed in `icons.rs`, or nothing is drawn.
 - The icon strip and sidebar are our own views, not dock panels.
 - To turn ligatures off, set `FontFeatures::disable_ligatures()` on the terminal font.
 - The settings open from the gear in the icon strip, or with Ctrl+Comma. The panel holds what people change often, and the settings file has the rest.
