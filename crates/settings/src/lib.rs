@@ -4,6 +4,9 @@
 
 mod color;
 mod file;
+mod sessions;
+mod state;
+mod text_file;
 
 use std::env;
 use std::path::PathBuf;
@@ -12,6 +15,11 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use color::{Color, Colors};
 pub use file::{SettingsFile, TEMPLATE};
+pub use sessions::{
+    Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
+    Sessions, SessionsFile, new_id,
+};
+pub use state::{State, StateFile};
 
 const FOLDER: &str = "sabot";
 

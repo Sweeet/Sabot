@@ -32,6 +32,19 @@ Left out on purpose:
 - **No path row above the terminal.** The tab has the name and the status bar has the address.
 - **No connection status in the session list.** Rows show the name and how you connect: SSH, Telnet or Serial. TL1 runs over SSH or Telnet, so it is never a label there. Tabs still show status (task 1.6).
 
+## Sessions in the sidebar
+
+Built in task 2.2.
+
+- **Filter:** always above the tree. Ctrl+Shift+E (Shift+Cmd+E on macOS) goes there from anywhere, Up and Down choose a row, and Enter connects. Escape clears the filter, and then goes back to the terminal.
+- **Mouse:** a click on a folder opens it, and a double click on a session connects. Everything else is in the right-click menu. Dragging moves a session or folder.
+- **Keys in the tree:** arrows, Enter, F2 to rename and Delete. Typing a letter starts the filter.
+- **Pointing at a session** shows its address and notes.
+- **Deleting** asks at the bottom of the sidebar, and says how many sessions go with a folder.
+- **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it.
+- **Icon strip:** it has Sessions and the settings so far. The others come with their tasks.
+- **More sections:** `sidebar.rs` stacks and folds them. The first open one takes the free height, and each other open one is 200 high.
+
 ## Tabs
 
 Built in task 1.6. A mark before the name shows what the connection is doing. It is filled while the device can be used, so that color isn't the only difference.
@@ -201,7 +214,7 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 - Movable panels are GPUI Kit's dock (decision 14). Implement `DockAreaRenderer` and `TabGroupRenderer` from `gpui_kit::base::dock` to draw the tabs and dividers this way.
 - The icon strip and sidebar are our own views, not dock panels.
 - To turn ligatures off, set `FontFeatures::disable_ligatures()` on the terminal font.
-- The settings open from a gear in the title bar, or with Ctrl+Comma, until there is an icon strip. The panel holds what people change often, and the settings file has the rest.
+- The settings open from the gear in the icon strip, or with Ctrl+Comma. The panel holds what people change often, and the settings file has the rest.
 
 ## Not decided yet
 

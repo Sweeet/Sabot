@@ -16,7 +16,7 @@ use crate::preferences::{self, Preferences};
 use crate::quick_connect::{choice_button, hint, row, small_input};
 use crate::session_log;
 use crate::theme::TEXT_SIZE;
-use crate::workspace::TITLE_BAR_HEIGHT;
+use crate::workspace::{STRIP_WIDTH, TITLE_BAR_HEIGHT};
 
 /// Common fonts with letters of equal width. The ones that are installed are offered.
 const FONTS: [&str; 14] = [
@@ -140,8 +140,8 @@ impl SettingsPanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The title bar moves the window, and its button closes this by itself.
-        if event.position.y > TITLE_BAR_HEIGHT {
+        // The title bar moves the window, and the button in the strip closes this by itself.
+        if event.position.y > TITLE_BAR_HEIGHT && event.position.x > STRIP_WIDTH {
             cx.emit(Dismiss);
         }
     }

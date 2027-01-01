@@ -26,6 +26,8 @@ impl EventEmitter<OldAlgorithmsAllowed> for QuestionForm {}
 pub struct QuestionForm {
     session: Session,
     asked: Arc<PendingQuestion>,
+    /// The answer about old algorithms is kept with the saved session.
+    is_saved: bool,
     /// Holds the keyboard when there is no text to type.
     focus: FocusHandle,
     inputs: Vec<Entity<InputState>>,
@@ -36,6 +38,7 @@ impl QuestionForm {
     pub fn new(
         session: Session,
         asked: Arc<PendingQuestion>,
+        is_saved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -66,6 +69,7 @@ impl QuestionForm {
         Self {
             session,
             asked,
+            is_saved,
             focus,
             inputs,
             _enter: enter,
@@ -167,6 +171,9 @@ impl Render for QuestionForm {
                             .text_color(quiet)
                             .child(names.join(", ")),
                     )
+                    .when(self.is_saved, |panel| {
+                        panel.child("Your choice is saved with this session.")
+                    })
                     .child(
                         buttons
                             .child(small_button("allow", "Allow and connect").on_click(

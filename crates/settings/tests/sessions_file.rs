@@ -1,0 +1,184 @@
+use std::fs;
+
+use settings::{Folder, Protocol, SavedSession, SessionSettings, Sessions, SessionsFile, new_id};
+
+const WRITTEN: &str = r#"# Mine.
+[[folder]]
+id = "lab"
+name = "Lab" # the small one
+
+[[session]]
+id = "a"
+name = "lab-rtr-01"
+folder = "rack"
+address = "192.0.2.1"
+user = "admin"   # shared
+
+[[folder]]
+id = "rack"
+name = "Rack 2"
+parent = "lab"
+
+# By hand.
+[[session]]
+id = "b"
+name = "Console"
+protocol = "serial"
+address = "COM3"
+baud_rate = 115200
+"#;
+
+fn file(text: Option<&str>) -> (tempfile::TempDir, SessionsFile) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = SessionsFile::at(folder.path().join("new").join("sessions.toml"));
+    if let Some(text) = text {
+        fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        fs::write(file.path(), text).unwrap();
+    }
+    (folder, file)
+}
+
+fn session(id: &str, folder: Option<&str>) -> SavedSession {
+    SavedSession {
+        id: id.into(),
+        name: format!("device {id}"),
+        folder: folder.map(Into::into),
+        address: "192.0.2.9".into(),
+        ..SavedSession::default()
+    }
+}
+
+#[test]
+fn starts_empty_and_keeps_what_is_saved() {
+    let (_folder, file) = file(None);
+    assert_eq!(file.read().unwrap(), Sessions::default());
+    let saved = SavedSession {
+        notes: "First line\n\"second\" # line".into(),
+        settings: SessionSettings {
+            protocol: Some(Protocol::Telnet),
+            port: Some(3083),
+            ..SessionSettings::default()
+        },
+        ..session("x", Some("f"))
+    };
+    let folder = Folder {
+        id: "f".into(),
+        name: "Lab".into(),
+        parent: None,
+    };
+    let add = |sessions: &mut Sessions| {
+        assert!(sessions.put_folder(folder.clone()));
+        sessions.put_session(saved.clone());
+    };
+    let all = file.change(add).unwrap();
+    assert_eq!(all.session("x"), Some(&saved));
+    assert_eq!(file.read().unwrap(), all);
+    let text = fs::read_to_string(file.path()).unwrap();
+    assert!(text.starts_with("# Saved sessions"), "{text}");
+    // Only what was chosen is there.
+    assert!(!text.contains("baud_rate"), "{text}");
+}
+
+#[test]
+fn a_change_touches_only_its_entry() {
+    let (_folder, file) = file(Some(WRITTEN));
+    file.change(|sessions| {
+        let mut session = sessions.session("a").unwrap().clone();
+        session.settings.user = Some("ops".into());
+        session.folder = None;
+        sessions.put_session(session);
+        sessions.put_session(self::session("c", Some("lab")));
+    })
+    .unwrap();
+    let expected = WRITTEN
+        .replace("\"admin\"", "\"ops\"")
+        .replace("folder = \"rack\"\n", "")
+        + "\n[[session]]\nid = \"c\"\nname = \"device c\"\nfolder = \"lab\"\naddress = \"192.0.2.9\"\n";
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), expected);
+
+    file.change(|sessions| sessions.remove("lab")).unwrap();
+    let text = fs::read_to_string(file.path()).unwrap();
+    assert!(text.contains("# By hand."), "{text}");
+    let left = file.read().unwrap();
+    assert_eq!(left.folders, []);
+    let ids: Vec<_> = left.sessions.iter().map(|session| &*session.id).collect();
+    assert_eq!(ids, ["a", "b"]);
+}
+
+#[test]
+fn lists_can_be_written_on_one_line() {
+    let text = r#"session = [{ id = "a", name = "One", address = "192.0.2.1" }]"#;
+    let (_folder, file) = file(Some(text));
+    file.change(|sessions| sessions.put_session(session("b", None)))
+        .unwrap();
+    assert_eq!(file.read().unwrap().sessions.len(), 2);
+}
+
+#[test]
+fn a_file_with_a_mistake_is_left_alone() {
+    let edit = |from: &str, to: &str| WRITTEN.replacen(from, to, 1);
+    for (text, expected) in [
+        (edit("name = \"Lab\"", "name = Lab"), "line 4"),
+        (edit("115200", "1"), "baud_rate must be a number"),
+        (edit("baud_rate", "baud"), "unknown setting, \"baud\""),
+        (edit("\"serial\"", "\"modem\""), "modem"),
+        (
+            edit("id = \"b\"", "id = \"rack\""),
+            "\"rack\" is there twice",
+        ),
+        (
+            edit("parent = \"lab\"", "parent = \"rack\""),
+            "inside itself",
+        ),
+        (
+            edit("parent = \"lab\"", "parent = \"no\""),
+            "which isn't there",
+        ),
+        (
+            edit("folder = \"rack\"", "folder = \"no\""),
+            "which isn't there",
+        ),
+        (edit("\"Console\"", "\"\""), "has no name"),
+    ] {
+        let (_folder, file) = file(Some(&text));
+        let error = file.read().unwrap_err();
+        assert!(error.starts_with("sessions.toml"), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(file.change(|sessions| sessions.remove("a")), Err(error));
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), text);
+    }
+}
+
+#[test]
+fn folders_never_end_up_inside_themselves() {
+    let (_folder, file) = file(Some(WRITTEN));
+    let mut sessions = file.read().unwrap();
+    assert!(!sessions.move_to("lab", Some("rack")));
+    assert!(!sessions.move_to("lab", Some("lab")));
+    assert!(!sessions.move_to("a", Some("no")));
+    assert_eq!(sessions, file.read().unwrap());
+    assert_eq!(sessions.path("rack"), ["Lab", "Rack 2"]);
+    assert_eq!((sessions.count_in("lab"), sessions.count_in("no")), (1, 0));
+
+    assert!(sessions.move_to("b", Some("lab")));
+    assert!(sessions.move_to("rack", None));
+    assert_eq!(
+        (sessions.count_in("lab"), sessions.count_in("rack")),
+        (1, 1)
+    );
+}
+
+#[test]
+fn changes_from_two_places_are_both_kept() {
+    let (_folder, file) = file(None);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let id = new_id();
+                file.change(|sessions| sessions.put_session(session(&id, None)))
+                    .unwrap();
+            });
+        }
+    });
+    assert_eq!(file.read().unwrap().sessions.len(), 8);
+}

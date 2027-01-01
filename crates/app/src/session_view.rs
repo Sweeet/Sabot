@@ -18,6 +18,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
+use settings::SavedSession;
 
 use crate::connection::Connection;
 use crate::connection_log;
@@ -28,12 +29,16 @@ use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent};
 use crate::preferences::Preferences;
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
+use crate::saved::{self, Saved};
 use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
 use crate::theme::FONT;
 
 pub struct SessionView {
     connection: Connection,
+    /// The ID of the saved session that it was opened from.
+    saved: Option<String>,
+    name: String,
     session: Session,
     terminal: Entity<TerminalView>,
     status: Arc<Status>,
@@ -87,6 +92,7 @@ impl SessionView {
     pub fn open(
         mut connection: Connection,
         idle_text: Option<IdleText>,
+        saved: Option<&SavedSession>,
         size: Size,
         window: &mut Window,
         cx: &mut App,
@@ -94,16 +100,31 @@ impl SessionView {
         connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
         let session = connection.open(size)?;
         session.set_idle_text(idle_text);
-        Ok(cx.new(|cx| Self::new(connection, session, size, window, cx)))
+        Ok(cx.new(|cx| Self::new(connection, session, saved, size, window, cx)))
     }
 
     fn new(
         connection: Connection,
         session: Session,
+        saved: Option<&SavedSession>,
         size: Size,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let name = saved.map_or_else(|| connection.name(), |saved| saved.name.clone());
+        let saved = saved.map(|saved| saved.id.clone());
+        if saved.is_some() {
+            cx.observe_global::<Saved>(|this, cx| {
+                // A session that was deleted keeps its last name here.
+                if let Some(name) = this.saved_session(cx).map(|saved| saved.name.clone())
+                    && name != this.name
+                {
+                    this.name = name;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         let terminal = cx.new(|cx| TerminalView::new(session.clone(), size, window, cx));
         cx.subscribe_in(&terminal, window, |this, _, event, window, cx| {
             let PasteRequested(text) = event;
@@ -113,9 +134,15 @@ impl SessionView {
         Self::choose_keys(&connection, &terminal, cx);
         let logs = cx.global::<Preferences>().log().every_connection;
         if logs {
-            start_log(&session, &connection, cx);
+            start_log(
+                &session,
+                labels(&connection, &name, saved.as_deref(), cx),
+                cx,
+            );
         }
         Self {
+            saved,
+            name,
             logs,
             log_status: None,
             status: session.status(),
@@ -147,13 +174,24 @@ impl SessionView {
         terminal.update(cx, |terminal, _| terminal.use_vt_keys(vt));
     }
 
+    fn saved_session<'a>(&self, cx: &'a App) -> Option<&'a SavedSession> {
+        cx.global::<Saved>()
+            .sessions()
+            .session(self.saved.as_deref()?)
+    }
+
+    /// What its tab is called.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
 
     /// For the names of files.
-    pub fn labels(&self) -> Labels {
-        labels(&self.connection)
+    pub fn labels(&self, cx: &App) -> Labels {
+        labels(&self.connection, &self.name, self.saved.as_deref(), cx)
     }
 
     /// Everything that the terminal holds now.
@@ -182,7 +220,7 @@ impl SessionView {
     pub fn toggle_log(&mut self, cx: &App) {
         self.logs = self.log_path().is_none();
         match self.logs {
-            true => start_log(&self.session, &self.connection, cx),
+            true => start_log(&self.session, self.labels(cx), cx),
             false => self.session.stop_log(),
         }
     }
@@ -211,6 +249,7 @@ impl SessionView {
     pub fn title(&self) -> String {
         match &self.title {
             Some(title) => title.to_string(),
+            None if self.saved.is_some() => self.name.clone(),
             None => (self.connection.address()).unwrap_or_else(|| self.connection.name()),
         }
     }
@@ -230,18 +269,22 @@ impl SessionView {
         self.active = true;
         match self.focused.take() {
             Some(focused) => focused.focus(window, cx),
-            None => self.focus_terminal(window, cx),
+            None => {
+                // A form that is made again takes the keyboard.
+                self.form = None;
+                self.focus_terminal(window, cx);
+            }
         }
         self.update(window, cx);
         cx.notify();
     }
 
-    /// Another tab was shown.
-    pub fn hide(&mut self, window: &Window, cx: &App) {
+    /// Another tab was shown. `elsewhere` means that something outside this tab had the keyboard.
+    pub fn hide(&mut self, elsewhere: bool, window: &Window, cx: &App) {
         // Quick Connect hides it before the next tab does, and then has the keyboard.
         if self.active {
             self.active = false;
-            self.focused = window.focused(cx);
+            self.focused = window.focused(cx).filter(|_| !elsewhere);
         }
     }
 
@@ -393,10 +436,20 @@ impl SessionView {
         }
         self.form = asked.map(|asked| {
             let session = self.session.clone();
-            let form = cx.new(|cx| QuestionForm::new(session, asked, window, cx));
+            let is_saved = self.saved_session(cx).is_some();
+            let form = cx.new(|cx| QuestionForm::new(session, asked, is_saved, window, cx));
             // It lives as long as the form.
-            cx.subscribe(&form, |this, _, _: &OldAlgorithmsAllowed, _| {
+            cx.subscribe(&form, |this, _, _: &OldAlgorithmsAllowed, cx| {
                 this.connection.allow_old_algorithms();
+                if let Some(id) = this.saved.clone() {
+                    let allow = move |all: &mut settings::Sessions| {
+                        if let Some(mut session) = all.session(&id).cloned() {
+                            session.settings.old_algorithms = Some(true);
+                            all.put_session(session);
+                        }
+                    };
+                    saved::change(allow, cx);
+                }
             })
             .detach();
             form
@@ -407,10 +460,17 @@ impl SessionView {
         cx.notify();
     }
 
-    fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forgetting = Forgetting::NotAsked;
+        // It may have been edited. If it can't be used now, the old one still can.
+        if let Some(Ok((connection, idle_text))) =
+            self.saved_session(cx).map(Connection::from_saved)
+        {
+            self.connection = connection;
+            self.session.set_idle_text(idle_text);
+        }
         if self.logs {
-            start_log(&self.session, &self.connection, cx);
+            start_log(&self.session, self.labels(cx), cx);
         }
         self.show_log = false;
         let name = &cx.global::<Preferences>().terminal().name;
@@ -626,16 +686,21 @@ impl SessionView {
     }
 }
 
-/// The name and the folder come with saved sessions (task 2.2).
-fn labels(connection: &Connection) -> Labels {
+/// For the names of files. `saved` is the ID of the saved session, if it is one.
+fn labels(connection: &Connection, name: &str, saved: Option<&str>, cx: &App) -> Labels {
+    let sessions = cx.global::<Saved>().sessions();
+    let folder =
+        (saved.and_then(|id| sessions.session(id))).and_then(|session| session.folder.as_deref());
+    let folders = folder.map_or_else(Vec::new, |folder| sessions.path(folder));
     Labels {
+        session: saved.map(|_| name.into()),
+        folders: folders.into_iter().map(Into::into).collect(),
         address: connection.place(),
-        ..Labels::default()
     }
 }
 
-fn start_log(session: &Session, connection: &Connection, cx: &App) {
-    let (folder, labels) = (session_log::folder(cx), labels(connection));
+fn start_log(session: &Session, labels: Labels, cx: &App) {
+    let folder = session_log::folder(cx);
     let settings = cx.global::<Preferences>().log().clone();
     session.start_log(move || session_log::create(folder, &labels, &settings));
 }

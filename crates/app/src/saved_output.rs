@@ -70,7 +70,7 @@ impl OutputSaver {
 
     pub fn save_one(&mut self, tab: &Entity<SessionView>, cx: &mut Context<Self>) {
         let now = ZonedDateTime::now();
-        let name = file_names::for_output(&tab.read(cx).labels(), &now);
+        let name = file_names::for_output(&tab.read(cx).labels(cx), &now);
         self.choose(vec![tab.downgrade()], format!("{name}.txt"), false, cx);
     }
 
@@ -138,7 +138,7 @@ impl OutputSaver {
         let outputs = tabs.map(|tab| {
             let tab = tab.read(cx);
             Output {
-                name: file_names::for_output(&tab.labels(), &now),
+                name: file_names::for_output(&tab.labels(cx), &now),
                 history: tab.history(),
             }
         });

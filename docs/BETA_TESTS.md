@@ -120,7 +120,10 @@ Joe tests on Windows. These fill the biggest gaps:
 | No. | Do this | It passes if | Ready after |
 | --- | --- | --- | --- |
 | 701 | Import your own session export from another client. Keep the file to yourself | Folders, names and addresses are right. Report what didn't come across | 2.7 |
-| 702 | Find and open a device in your full session list | Filtering is instant | 2.2 |
+| 702 | Find and open a device in your full session list, with Ctrl+Shift+E, part of its name or notes, and Enter | Filtering is instant | 2.2 |
+| 713 | Save a few devices, from + and from Save in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
+| 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |
+| 715 | Save an old device as a session without allowing old algorithms, and connect twice | You are asked only the first time | 2.2 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
