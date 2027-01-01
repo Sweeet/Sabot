@@ -99,6 +99,19 @@ fn failed(why: impl Into<String>) -> CloseReason {
     CloseReason::Failed(why.into())
 }
 
+/// For what may work later.
+fn lost(why: impl Into<String>) -> CloseReason {
+    CloseReason::Lost(why.into())
+}
+
+/// For a failure that no login has been part of, or that came after it worked.
+fn may_work_later(reason: CloseReason) -> CloseReason {
+    match reason {
+        CloseReason::Failed(why) => CloseReason::Lost(why),
+        reason => reason,
+    }
+}
+
 impl Ssh {
     async fn run(self, link: Link) -> Result<CloseReason> {
         let Link {
@@ -128,7 +141,7 @@ impl Ssh {
         // Every new try allows old algorithms or gives up group exchange, so there are at most
         // three.
         let mut connection = loop {
-            let stream = dial::connect(host, port, events).await.map_err(failed)?;
+            let stream = dial::connect(host, port, events).await.map_err(lost)?;
             let offer = algorithms::offered(&settings, group_exchange, saved.algorithms());
             let (why, heard) = match self
                 .shake_hands(stream, offer, saved.clone(), events)
@@ -244,7 +257,7 @@ impl Ssh {
             () = too_slow => {
                 log_overheard(&overheard, events).await;
                 let speaks_ssh = lock(&overheard).version.is_some();
-                return Err(failed(if speaks_ssh {
+                return Err(lost(if speaks_ssh {
                     "The device stopped answering\nIt may be busy. Try again in a moment."
                 } else {
                     "This port doesn't answer as SSH\nCheck the port. SSH is usually on 22."
@@ -267,7 +280,7 @@ impl Ssh {
         log_overheard(&overheard, events).await;
         let heard = std::mem::replace(&mut *lock(&overheard), Overheard::new(Offer::default()));
         let why = match end {
-            Some(End::Message(message)) => closed_by_device(&message),
+            Some(End::Message(message)) => may_work_later(closed_by_device(&message)),
             _ => {
                 // The log already shows both lists.
                 let known =
@@ -279,7 +292,7 @@ impl Ssh {
                     )
                     .await;
                 }
-                failed(explain_handshake(&error, &heard))
+                explain_handshake(&error, &heard)
             }
         };
         Ok(Err((why, heard)))
@@ -435,10 +448,12 @@ impl Login<'_> {
     async fn none(&mut self) -> Result<Outcome> {
         let reply = self.connection.handle.authenticate_none(&self.user);
         let outcome = in_time(reply).await;
-        let outcome = self.check(outcome).await?;
+        // Nothing secret was sent yet.
+        let outcome = self.check(outcome).await.map_err(may_work_later)?;
         if let Outcome::Refused { methods, .. } = &outcome {
             if methods.is_empty() {
-                return Err(ended_early(why_it_ended(&mut self.connection.ended).await));
+                let end = why_it_ended(&mut self.connection.ended).await;
+                return Err(may_work_later(ended_early(end)));
             }
             let names: Vec<&str> = methods.iter().map(Into::into).collect();
             let names = names.join(", ");
@@ -641,7 +656,9 @@ fn closed_by_device(message: &str) -> CloseReason {
 fn ended_early(end: Option<End>) -> CloseReason {
     match end {
         Some(End::Message(message)) => closed_by_device(&message),
-        Some(End::Broken) => dial::connection_lost(),
+        Some(End::Broken) => failed(
+            "The connection was lost during the login\nCheck your network or VPN, then reconnect.",
+        ),
         _ => failed(
             "The device closed the connection during the login\nIt may limit the time or the \
              number of tries. Reconnect to try again.",
@@ -649,50 +666,56 @@ fn ended_early(end: Option<End>) -> CloseReason {
     }
 }
 
-fn explain_handshake(error: &russh::Error, heard: &Overheard) -> String {
+fn explain_handshake(error: &russh::Error, heard: &Overheard) -> CloseReason {
     let only_version_1 =
         |version: &String| version.starts_with("SSH-1.") && !version.starts_with("SSH-1.99-");
     if heard.version.as_ref().is_some_and(only_version_1) {
-        return "The device only speaks SSH version 1\nThat version isn't secure, so this app \
-                doesn't have it. Turn on version 2 on the device."
-            .into();
+        return failed(
+            "The device only speaks SSH version 1\nThat version isn't secure, so this app doesn't \
+             have it. Turn on version 2 on the device.",
+        );
     }
     if heard.version.is_none()
         && let Some(greeting) = heard.greeting.first()
     {
-        return format!("The device did not start an SSH connection\nIt said: {greeting}");
+        // Such as that it has too many connections right now.
+        return lost(format!(
+            "The device did not start an SSH connection\nIt said: {greeting}"
+        ));
     }
     if let Some((_, Some(size))) = &heard.key
         && *size < MIN_RSA_KEY
     {
-        return format!(
+        return failed(format!(
             "The device's RSA key is too short, with only {size} bits\nGenerate a new one on the \
              device, with at least {MIN_RSA_KEY} bits."
-        );
+        ));
     }
     if let Some(size) = heard.group_bits
         && size < MIN_GROUP
     {
-        return format!(
+        return failed(format!(
             "The device's key exchange is too weak, with only {size} bits\nRaise it to at least \
              {MIN_GROUP} in the device's SSH settings."
-        );
+        ));
     }
     match error {
         // `log_in` knows more about every other kind.
-        russh::Error::NoCommonAlgo { .. } => {
-            "The device and this app have no algorithm in common\nThe log shows what each offers."
-                .into()
-        }
+        russh::Error::NoCommonAlgo { .. } => failed(
+            "The device and this app have no algorithm in common\nThe log shows what each offers.",
+        ),
         russh::Error::Version => {
-            "This port doesn't answer as SSH\nCheck the port. SSH is usually on 22.".into()
+            lost("This port doesn't answer as SSH\nCheck the port. SSH is usually on 22.")
         }
-        russh::Error::Disconnect | russh::Error::HUP => {
+        russh::Error::Disconnect | russh::Error::HUP => lost(
             "The device closed the connection before the login\nIt may have too many sessions \
-             open, or not allow your address."
-                .into()
+             open, or not allow your address.",
+        ),
+        // The device can go away at any point.
+        russh::Error::IO(_) => {
+            lost("The secure connection could not be set up\nThe log shows how far it got.")
         }
-        _ => "The secure connection could not be set up\nThe log shows how far it got.".into(),
+        _ => failed("The secure connection could not be set up\nThe log shows how far it got."),
     }
 }
 
@@ -738,7 +761,7 @@ fn offers(missing: &[Missing]) -> String {
 /// The last line of the connection log. Nobody reads it after closing the session.
 fn why_for_log(reason: &CloseReason) -> Option<String> {
     match reason {
-        CloseReason::Failed(why) => Some(why.replace('\n', ". ")),
+        CloseReason::Failed(why) | CloseReason::Lost(why) => Some(why.replace('\n', ". ")),
         CloseReason::HostKeyChanged(_) => {
             Some("The device's key is not the saved one, so the connection was stopped".into())
         }
@@ -937,11 +960,14 @@ async fn run_shell(
         Ok(channel) => channel,
         Err(russh::Error::ChannelOpenFailure(why)) => {
             log(&events, format!("The device refused a session: {why:?}")).await;
-            return Err(failed(
+            return Err(lost(
                 "The device refused to open a session\nIt may have too many open already.",
             ));
         }
-        Err(_) => return Err(ended_early(why_it_ended(&mut ended).await)),
+        Err(_) => {
+            let end = why_it_ended(&mut ended).await;
+            return Err(may_work_later(ended_early(end)));
+        }
     };
     // Some devices never confirm a shell, and a TL1 port can stay silent until it is spoken to,
     // so there is nothing to wait for.
@@ -988,7 +1014,7 @@ async fn run_shell(
             return Ok(CloseReason::Exited { code });
         }
         match why_it_ended(&mut ended).await {
-            Some(End::Message(message)) => Err(closed_by_device(&message)),
+            Some(End::Message(message)) => Err(may_work_later(closed_by_device(&message))),
             Some(End::Broken) => Err(dial::connection_lost()),
             _ => Ok(CloseReason::Ended),
         }

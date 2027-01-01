@@ -67,6 +67,14 @@ Built in task 3.9. The section shows the forwards of the tab on screen.
 - **Double click** opens the browser, if the target's port is one that web pages use. The right-click menu also copies the address, tries again and removes.
 - **"+"** opens the form in the same place as Quick Connect. Its target field also takes the address of a web page.
 
+## The box in the title bar
+
+Built in task 2.6. It finds saved sessions and connects to an address. Ctrl+Shift+O (Cmd+O on macOS) goes there.
+
+- **The list** opens below it, 440 wide with rows 24 high. A session shows its name, its address and folders in quiet text, and how it connects. At most 8 are shown.
+- **Order:** the session with exactly this name or address, names that start with the text, other names, and the rest. Then the address with SSH and with Telnet, and Quick Connect last. Text that is surely an address goes before sessions that only contain it.
+- **Keys:** Up and Down choose, Enter takes the chosen row, which is the first one to start, and Escape goes back to the terminal.
+
 ## Tabs
 
 Built in task 1.6. A mark before the name shows what the connection is doing. It is filled while the device can be used, so that color isn't the only difference.
@@ -92,6 +100,8 @@ Built in task 1.12. They are in a strip along the bottom of the terminal.
 - **A failure** has a red heading that says what went wrong, and one line below it that says what to do. Both together fit in a line or two.
 - **Details stay in the log,** behind a "Show log" button beside Reconnect. That includes lists of algorithms and errors from the system.
 - **A question** has a heading, one short line and its buttons.
+- **Waiting to reconnect** shows "Trying again in 12 s" in quiet text, with Stop and Try now.
+- **"Keep trying"** is beside Reconnect after a connection that may come back, and turns this on for that tab.
 
 ## Copy and paste
 

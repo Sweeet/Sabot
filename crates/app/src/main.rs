@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod boxes;
+mod connect_bar;
 mod connection;
 mod connection_log;
 mod credentials_panel;
@@ -17,6 +18,7 @@ mod paste;
 mod preferences;
 mod question_form;
 mod quick_connect;
+mod reconnect;
 mod saved;
 mod saved_output;
 mod scrollbar;

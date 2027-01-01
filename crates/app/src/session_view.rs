@@ -4,6 +4,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use engine::{
     Answer, Clear, CloseReason, Forward, History, HostKeyChange, IdleText, LogStatus, PasteDelays,
@@ -31,6 +32,7 @@ use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent, Source};
 use crate::preferences::Preferences;
 use crate::question_form::{Extras, QuestionForm, QuestionFormEvent};
+use crate::reconnect::{Countdown, Reconnect, may_come_back};
 use crate::saved::{self, Saved};
 use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
@@ -74,6 +76,7 @@ pub struct SessionView {
     title: Option<Arc<str>>,
     forgetting: Forgetting,
     show_log: bool,
+    reconnect: Reconnect,
     _follow: Task<()>,
 }
 
@@ -210,6 +213,7 @@ impl SessionView {
             title: None,
             forgetting: Forgetting::NotAsked,
             show_log: false,
+            reconnect: Reconnect::default(),
         }
     }
 
@@ -335,6 +339,11 @@ impl SessionView {
     #[cfg(test)]
     pub fn screen(&self) -> Arc<engine::Screen> {
         self.session.screen()
+    }
+
+    #[cfg(test)]
+    pub fn disconnect(&self) {
+        self.session.close();
     }
 
     #[cfg(test)]
@@ -572,13 +581,21 @@ impl SessionView {
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (status, log) = (self.session.status(), self.session.connection_log());
         if !Arc::ptr_eq(&status, &self.status) || !Arc::ptr_eq(&log, &self.log) {
+            let just_closed =
+                !Arc::ptr_eq(&status, &self.status) && matches!(*status, Status::Closed(_));
             (self.status, self.log) = (status, log);
+            if just_closed {
+                self.closed(window, cx);
+            }
             cx.notify();
         }
         let forwards = self.session.forwards();
         if !Arc::ptr_eq(&forwards, &self.forwards) {
             self.forwards = forwards;
             cx.notify();
+        }
+        if *self.status == Status::Open {
+            self.reconnect.opened(cx.background_executor().now());
         }
         let log_status = self.session.log();
         if log_status != self.log_status {
@@ -617,6 +634,10 @@ impl SessionView {
             Some(_) => {}
             None => self.login.hidden = false,
         }
+        // A question that a saved password answers needs nobody.
+        if asked.is_some() && !self.login.hidden {
+            self.reconnect.asked();
+        }
         self.login_ended(cx);
         let tab_status = self.current_tab_status();
         let screen = self.session.screen();
@@ -635,6 +656,13 @@ impl SessionView {
         if asked.as_ref().map(|asked| asked.id) == shown {
             return;
         }
+        // A connection that starts by itself must not take the keyboard from somebody who types
+        // in the sidebar, for example. What they type could be sent as a password.
+        let terminal_is_used = self.terminal.read(cx).has_keyboard(window);
+        let form_is_used =
+            (self.form.as_ref()).is_some_and(|form| form.read(cx).has_keyboard(window, cx));
+        let used_elsewhere = (window.focused(cx))
+            .filter(|_| self.reconnect.is_trying() && !terminal_is_used && !form_is_used);
         self.form = asked.map(|asked| {
             let session = self.session.clone();
             let extras = Extras {
@@ -661,7 +689,9 @@ impl SessionView {
             .detach();
             form
         });
-        if self.form.is_none() {
+        if let Some(used) = used_elsewhere {
+            used.focus(window, cx);
+        } else if self.form.is_none() {
             self.focus_terminal(window, cx);
         }
         cx.notify();
@@ -802,7 +832,73 @@ impl SessionView {
         self.login.typed.clear();
     }
 
+    /// Asked for by the user. While the tab is waiting to connect again, this is the next try.
     pub fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_log = false;
+        self.terminal.read(cx).show_newest();
+        self.start_connection(self.is_waiting(), cx);
+        self.focus_terminal(window, cx);
+    }
+
+    /// Whether it will connect again by itself.
+    pub fn is_waiting(&self) -> bool {
+        self.reconnect.countdown.is_some()
+    }
+
+    fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Status::Closed(reason) = &*self.status else {
+            return;
+        };
+        let wanted = (self.saved_session(cx))
+            .is_some_and(|saved| saved.settings.auto_reconnect == Some(true));
+        let now = cx.background_executor().now();
+        let wait = self.reconnect.closed(reason, wanted, now);
+        if let Some(seconds) = wait.filter(|_| !self.connection.is_local()) {
+            self.count_down(seconds, window, cx);
+        }
+    }
+
+    fn count_down(&mut self, seconds: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // This fails when the tab has closed.
+                let waits = this.update(cx, |this, cx| {
+                    let left = (this.reconnect.countdown.as_mut()).map(|countdown| {
+                        countdown.seconds = countdown.seconds.saturating_sub(1);
+                        countdown.seconds
+                    });
+                    if left == Some(0) {
+                        this.start_connection(true, cx);
+                    }
+                    cx.notify();
+                    left.is_some_and(|left| left > 0)
+                });
+                if !waits.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.reconnect.countdown = Some(Countdown {
+            seconds,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn keep_trying(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconnect.keep_trying = true;
+        let seconds = self.reconnect.next_wait();
+        self.count_down(seconds, window, cx);
+    }
+
+    pub fn stop_trying(&mut self, cx: &mut Context<Self>) {
+        self.reconnect.stop();
+        cx.notify();
+    }
+
+    fn start_connection(&mut self, by_itself: bool, cx: &mut Context<Self>) {
+        self.reconnect.started(by_itself);
         self.forgetting = Forgetting::NotAsked;
         // It may have been edited. If it can't be used now, the old one still can.
         if let Some(Ok((connection, idle_text))) =
@@ -814,7 +910,6 @@ impl SessionView {
         if self.logs {
             start_log(&self.session, self.labels(cx), cx);
         }
-        self.show_log = false;
         self.login.used.clear();
         self.login.typed.clear();
         use_credential(&mut self.connection, cx);
@@ -822,7 +917,6 @@ impl SessionView {
         self.connection.set_terminal_name(name);
         Self::choose_keys(&self.connection, &self.terminal, cx);
         self.connection.open_again(&self.session);
-        self.focus_terminal(window, cx);
         cx.notify();
     }
 
@@ -872,8 +966,7 @@ impl SessionView {
             CloseReason::Exited { code: 0 } if address.is_some() => "The session ended.".into(),
             reason => closed_message(reason),
         };
-        let again = self.connect_again_button(cx);
-        let failed = matches!(reason, CloseReason::Failed(_));
+        let failed = matches!(reason, CloseReason::Failed(_) | CloseReason::Lost(_));
         let danger = cx.theme().danger;
         let words = div().flex_1().min_w_0().flex().flex_col().gap_1();
         let words = match message.split_once('\n') {
@@ -902,12 +995,37 @@ impl SessionView {
                 cx.notify();
             }))
         });
-        let buttons = div().flex().flex_none().gap_2().children(log_button);
+        let (again, other) = match &self.reconnect.countdown {
+            Some(_) => {
+                let now = small_button("reconnect", "Try now")
+                    .on_click(cx.listener(|this, _, window, cx| this.connect_again(window, cx)));
+                let stop = small_button("stop-trying", "Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_trying(cx)));
+                (now, Some(stop))
+            }
+            None => {
+                let can_keep = address.is_some() && may_come_back(reason);
+                let keep = can_keep.then(|| {
+                    small_button("keep-trying", "Keep trying")
+                        .on_click(cx.listener(|this, _, window, cx| this.keep_trying(window, cx)))
+                });
+                (self.connect_again_button(cx), keep)
+            }
+        };
+        let quiet = cx.theme().muted_foreground;
+        let countdown = self.reconnect.countdown.as_ref().map(|countdown| {
+            let text = format!("Trying again in {} s", countdown.seconds);
+            div().flex_none().text_color(quiet).child(text)
+        });
+        let buttons = (div().flex().flex_none().gap_2())
+            .children(log_button)
+            .children(other);
         let row = div()
             .flex()
             .items_center()
             .gap_3()
             .child(words)
+            .children(countdown)
             .child(buttons.child(again));
         let log = (failed && self.show_log).then(|| connection_log::view(&self.log, cx));
         Some(
@@ -1120,7 +1238,7 @@ fn closed_message(reason: &CloseReason) -> String {
         CloseReason::Exited { code: 0 } => "The program ended.".into(),
         CloseReason::Exited { code } => format!("The program ended with code {code}."),
         CloseReason::Ended => "The device closed the connection.".into(),
-        CloseReason::Failed(reason) => reason.clone(),
+        CloseReason::Failed(reason) | CloseReason::Lost(reason) => reason.clone(),
         CloseReason::Requested => "The session is closed.".into(),
         CloseReason::HostKeyChanged(_) => "The device's key has changed.".into(),
     }

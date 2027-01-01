@@ -81,7 +81,7 @@ fn describe(error: &io::Error) -> String {
 
 pub(crate) fn connection_lost() -> CloseReason {
     let why = "The connection was lost\nCheck your network or VPN, then reconnect.";
-    CloseReason::Failed(why.into())
+    CloseReason::Lost(why.into())
 }
 
 /// This fails only when the session has closed, and then nobody reads the log.

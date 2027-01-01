@@ -12,13 +12,14 @@ use gpui::{
     WindowOptions, actions, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IconName, TitleBar,
     button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     tooltip::Tooltip,
 };
 use settings::SavedSession;
 
+use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
 use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
@@ -54,6 +55,7 @@ actions!(
     workspace,
     [
         OpenQuickConnect,
+        Connect,
         OpenSettings,
         OpenCredentials,
         FindSession,
@@ -79,6 +81,12 @@ const QUICK_CONNECT_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-k"
 } else {
     "ctrl-shift-k"
+};
+/// Goes to the box in the title bar.
+const CONNECT_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-o"
+} else {
+    "ctrl-shift-o"
 };
 const CLOSE_TAB_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-w"
@@ -108,6 +116,12 @@ const QUICK_CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
     "Ctrl+Shift+K"
 };
 
+const CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
+    "⌘O"
+} else {
+    "Ctrl+Shift+O"
+};
+
 const FIND_SESSION_LABEL: &str = if cfg!(target_os = "macos") {
     "⇧⌘E"
 } else {
@@ -134,6 +148,7 @@ macro_rules! main_key {
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(QUICK_CONNECT_KEYS, OpenQuickConnect, Some(CONTEXT)),
+        KeyBinding::new(CONNECT_KEYS, Connect, Some(CONTEXT)),
         KeyBinding::new(FIND_SESSION_KEYS, FindSession, Some(CONTEXT)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(CONTEXT)),
         KeyBinding::new(main_key!("-,"), OpenSettings, Some(CONTEXT)),
@@ -183,6 +198,7 @@ pub struct Workspace {
     forward_form: Option<(Entity<ForwardForm>, Subscription)>,
     sessions: Entity<SessionTree>,
     forwards: Entity<ForwardList>,
+    connect_bar: Entity<ConnectBar>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
     menu_tab: Option<usize>,
@@ -248,7 +264,11 @@ impl Workspace {
         let sessions = cx.new(|cx| SessionTree::new(window, cx));
         cx.subscribe_in(&sessions, window, Self::tree_event)
             .detach();
+        let connect_bar = cx.new(|cx| ConnectBar::new(sessions.clone(), CONNECT_LABEL, window, cx));
+        cx.subscribe_in(&connect_bar, window, Self::connect_bar_event)
+            .detach();
         Self {
+            connect_bar,
             sessions,
             tabs: vec![],
             active: 0,
@@ -352,6 +372,59 @@ impl Workspace {
         }
     }
 
+    fn connect_bar_event(
+        &mut self,
+        _: &Entity<ConnectBar>,
+        event: &ConnectBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ConnectBarEvent::Open(id) => self.open_saved(id, window, cx),
+            ConnectBarEvent::Connect(connection) => {
+                match self.open((**connection).clone(), None, window, cx) {
+                    Ok(()) => {
+                        self.quick_connect = None;
+                        self.settings = None;
+                    }
+                    Err(error) => saved::show_problem(format!("Could not connect. {error}"), cx),
+                }
+            }
+            ConnectBarEvent::QuickConnect(address) => {
+                self.open_quick_connect(address, window, cx);
+            }
+            // By mouse. The shortcut has done this before.
+            ConnectBarEvent::Entered => {
+                if self.close_forms(cx) {
+                    self.go_to_connect_bar(window, cx);
+                }
+            }
+            ConnectBarEvent::Leave => self.leave_connect_bar(window, cx),
+        }
+    }
+
+    fn leave_connect_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.quick_connect {
+            Some((form, _)) => form.update(cx, |form, cx| form.focus(window, cx)),
+            None => self.show_active(window, cx),
+        }
+    }
+
+    /// The list would cover them. A session that is being edited stays.
+    fn close_forms(&mut self, cx: &App) -> bool {
+        let is_connecting =
+            |(form, _): &mut (Entity<QuickConnect>, Subscription)| !form.read(cx).is_editing();
+        self.quick_connect.take_if(is_connecting).is_some() | self.settings.take().is_some()
+    }
+
+    fn go_to_connect_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_forms(cx);
+        if self.quick_connect.is_none() {
+            self.show_active(window, cx);
+        }
+        (self.connect_bar).update(cx, |bar, cx| bar.focus(window, cx));
+    }
+
     /// The sidebar's width, unless it is hidden.
     fn shown_sidebar(&self, window: &Window, cx: &App) -> Option<Pixels> {
         let state = window_state::get(cx);
@@ -385,8 +458,9 @@ impl Workspace {
 
     fn hide_active(&self, window: &Window, cx: &mut App) {
         if let Some(view) = self.active_view() {
-            let in_sidebar = self.sessions.read(cx).has_keyboard(window, cx);
-            view.update(cx, |view, cx| view.hide(in_sidebar, window, cx));
+            let elsewhere = self.sessions.read(cx).has_keyboard(window, cx)
+                || self.connect_bar.read(cx).has_keyboard(window, cx);
+            view.update(cx, |view, cx| view.hide(elsewhere, window, cx));
         }
     }
 
@@ -451,12 +525,16 @@ impl Workspace {
     pub fn toggle_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_connect.is_some() {
             self.close_quick_connect(window, cx);
-            return;
+        } else {
+            self.open_quick_connect("", window, cx);
         }
+    }
+
+    fn open_quick_connect(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.forward_form = None;
         self.hide_active(window, cx);
-        let form = cx.new(|cx| QuickConnect::new(window, cx));
+        let form = cx.new(|cx| QuickConnect::new(address, window, cx));
         self.show_form(form, window, cx);
     }
 
@@ -821,43 +899,13 @@ impl Workspace {
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let quiet = theme.muted_foreground;
-        let form = self.quick_connect.as_ref().map(|(form, _)| form.read(cx));
-        let is_connecting = form.is_some_and(|form| !form.is_editing());
-        let search = div()
-            .id("quick-connect-box")
-            .occlude()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .w(px(320.))
-            .h(px(20.))
-            .px_2()
-            .rounded(px(3.))
-            .border_1()
-            .border_color(if is_connecting {
-                theme.ring
-            } else {
-                theme.border
-            })
-            .bg(theme.button)
-            .text_color(quiet)
-            .hover(|style| style.bg(cx.theme().button_hover))
-            .cursor(CursorStyle::PointingHand)
-            .child(Icon::new(IconName::Search).xsmall())
-            .child(div().flex_1().child("Connect to an address or shell"))
-            .child(div().text_size(px(10.5)).child(QUICK_CONNECT_LABEL))
-            // The title bar must not take the press for moving the window.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
+        let quiet = cx.theme().muted_foreground;
         let bar = TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
             .bg(cx.theme().background)
             .text_size(TEXT_SIZE)
             .child(div().flex_1().text_color(quiet).child("Sabot"))
-            .child(search)
+            .child(self.connect_bar.clone())
             .child(div().flex_1());
         keeps_the_keyboard(div().flex_none().child(bar))
     }
@@ -870,6 +918,9 @@ impl Workspace {
         let place = view.connection().address().unwrap_or(name.to_string());
         let log = view.log_path().map(|path| path.display().to_string());
         let mut tooltip = format!("{place}: {}", describe(status));
+        if view.is_waiting() {
+            tooltip.push_str(", trying again soon");
+        }
         if let Some(path) = &log {
             tooltip = format!("{tooltip}, logging to {path}");
         }
@@ -1148,6 +1199,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenQuickConnect, window, cx| {
                 this.toggle_quick_connect(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Connect, window, cx| {
+                // Gives the keyboard back when it is already there.
+                if this.connect_bar.read(cx).has_keyboard(window, cx) {
+                    this.leave_connect_bar(window, cx);
+                } else {
+                    this.go_to_connect_bar(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.toggle_settings(window, cx);
             }))
@@ -1420,6 +1479,130 @@ mod tests {
         cx.simulate_keystrokes("ctrl-tab");
         cx.simulate_input("back");
         expect(&mut device, "back");
+    }
+
+    #[gpui::test]
+    fn the_title_bar_connects_to_sessions_and_addresses(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        save_device("a", "lab-rtr", "127.0.0.1", cx);
+        save_device("b", "lab-sw", "192.0.2.1", cx);
+        let with_port = move |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.settings.port = Some(address.port());
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(with_port, cx));
+        cx.run_until_parked();
+
+        // A click works as well as the shortcut, and the arrow keys go around.
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let middle = point(width / 2., TITLE_BAR_HEIGHT / 2.);
+        cx.simulate_click(middle, Modifiers::none());
+        cx.simulate_input("LAB");
+        cx.simulate_keystrokes("down up enter");
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_input("hi");
+        expect(&mut device, "hi");
+
+        // The address is surely one. SSH is first, and Telnet below it.
+        cx.simulate_keystrokes(CONNECT_KEYS);
+        cx.simulate_input(&address.to_string());
+        cx.simulate_keystrokes("down enter");
+        let mut other = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        cx.simulate_input("there");
+        expect(&mut other, "there");
+
+        // The row below the mouse. The first is SSH, and the third is Quick Connect.
+        cx.simulate_keystrokes(CONNECT_KEYS);
+        cx.simulate_input("device");
+        cx.run_until_parked();
+        let third = middle + point(px(0.), px(10. + 2. + 4. + 24. * 2.5));
+        cx.simulate_click(third, Modifiers::none());
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some()));
+        // Going to the box closes it, and Escape leads back to the terminal.
+        cx.simulate_keystrokes(CONNECT_KEYS);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_none()));
+        cx.simulate_input("typed here");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("again");
+        expect(&mut other, "again");
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.simulate_input("back");
+        expect(&mut device, "back");
+    }
+
+    #[gpui::test]
+    fn a_lost_connection_comes_back_by_itself(cx: &mut TestAppContext) {
+        use TabStatus::{Closed, Connected};
+
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        save_device("a", "rtr", "127.0.0.1", cx);
+        let reconnect = move |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.settings.port = Some(address.port());
+            session.settings.auto_reconnect = Some(true);
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(reconnect, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_saved("a", window, cx);
+        });
+        let device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[Connected], cx);
+
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[0].view.clone());
+        let is_waiting = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.is_waiting())
+        };
+        // Nobody answers the first try.
+        drop((device, listener));
+        wait_for(&workspace, &[Closed], cx);
+        assert!(is_waiting(cx));
+        let second = Duration::from_secs(1);
+        let pass = |seconds: usize, cx: &mut VisualTestContext| {
+            for _ in 0..seconds {
+                cx.executor().advance_clock(second);
+                cx.run_until_parked();
+            }
+        };
+        pass(4, cx);
+        assert!(is_waiting(cx));
+        pass(1, cx);
+        let started = Instant::now();
+        while !is_waiting(cx) {
+            assert!(started.elapsed() < Duration::from_secs(20), "it gave up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The device is back before the second one.
+        let listener = TcpListener::bind(address).unwrap();
+        pass(9, cx);
+        assert!(is_waiting(cx));
+        pass(1, cx);
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[Connected], cx);
+        cx.simulate_input("hi");
+        expect(&mut device, "hi");
+
+        // Stop leaves it closed, and so does closing it by hand.
+        drop(device);
+        wait_for(&workspace, &[Closed], cx);
+        view.update(cx, |view, cx| view.stop_trying(cx));
+        pass(100, cx);
+        assert_eq!(statuses(&workspace, cx), [Closed]);
+        view.update_in(cx, |view, window, cx| view.connect_again(window, cx));
+        let _device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[Connected], cx);
+        view.read_with(cx, |view, _| view.disconnect());
+        wait_for(&workspace, &[Closed], cx);
+        assert!(!is_waiting(cx));
     }
 
     #[gpui::test]

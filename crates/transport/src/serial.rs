@@ -141,10 +141,12 @@ async fn connect(serial: Serial, link: Link) {
             let _ = events.send(Event::Opened).await;
             match run(&mut port, &serial.settings, &events, input, size).await {
                 Ok(()) => CloseReason::Requested,
-                Err(lost) => CloseReason::Failed(lost.describe(&serial.port)),
+                Err(lost) => CloseReason::Lost(lost.describe(&serial.port)),
             }
         }
-        Err(message) => CloseReason::Failed(message),
+        Err(message) if serial.port.is_empty() => CloseReason::Failed(message),
+        // An adapter that is plugged in again has its port back.
+        Err(message) => CloseReason::Lost(message),
     };
     // This fails when the session closed first and nobody is listening.
     let _ = events.send(Event::Closed(reason)).await;

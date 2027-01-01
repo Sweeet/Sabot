@@ -61,6 +61,7 @@ pub struct Settings {
     pub credential: Option<String>,
     /// Only for SSH. The session gets them after it is opened.
     pub forwards: Vec<SavedForward>,
+    pub auto_reconnect: bool,
 }
 
 impl Settings {
@@ -207,6 +208,7 @@ impl From<&SessionSettings> for Settings {
                 }),
             credential: saved.credential.clone(),
             forwards: saved.forwards.clone().unwrap_or_default(),
+            auto_reconnect: saved.auto_reconnect.unwrap_or_default(),
         }
     }
 }
@@ -226,6 +228,7 @@ impl Settings {
             idle_minutes: (self.idle_text.as_ref())
                 .map(|idle| (idle.after.as_secs() / 60) as u32)
                 .filter(|minutes| *minutes != IDLE_MINUTES),
+            auto_reconnect: self.auto_reconnect.then_some(true),
             ..SessionSettings::default()
         };
         match self.protocol {
@@ -559,6 +562,7 @@ mod tests {
             },
             idle_text,
             credential: Some("a1b2".into()),
+            auto_reconnect: true,
             ..Settings::default()
         };
         let telnet = Settings {

@@ -131,7 +131,7 @@ async fn close_reason(session: &Session) -> CloseReason {
 
 async fn failure(session: &Session) -> String {
     match close_reason(session).await {
-        CloseReason::Failed(why) => {
+        CloseReason::Failed(why) | CloseReason::Lost(why) => {
             let lines: Vec<_> = why.lines().collect();
             let is_heading = !lines[0].ends_with('.') && lines[0].len() <= 80;
             assert!(lines.len() == 2 && is_heading, "{why}");
@@ -398,6 +398,11 @@ async fn repeated_wrong_passwords_end_the_login() {
         log_in(&session, &["wrong"]).await;
     }
     let why = failure(&session).await;
+    // Trying it again and again could lock the account.
+    assert!(matches!(
+        close_reason(&session).await,
+        CloseReason::Failed(_)
+    ));
     assert!(why.contains("did not accept"), "{why}");
 }
 
@@ -1249,6 +1254,7 @@ async fn a_refused_connection_says_which_address() {
     drop(listener);
     let session = Computer::new().connect_to(address.to_string().parse().unwrap());
     let why = failure(&session).await;
+    assert!(matches!(close_reason(&session).await, CloseReason::Lost(_)));
     assert_eq!(
         why,
         format!(

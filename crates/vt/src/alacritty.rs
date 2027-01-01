@@ -582,7 +582,6 @@ impl Terminal for Alacritty {
         if cursor.column > 0 {
             self.echo_enter();
         }
-        self.emulation.term.scroll_display(grid::Scroll::Bottom);
         self.restart_search();
         self.events.0.take();
         self.title = None;

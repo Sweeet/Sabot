@@ -117,6 +117,9 @@ pub struct SessionSettings {
     /// Ports that are forwarded whenever the session connects over SSH.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forwards: Option<Vec<SavedForward>>,
+    /// Connect again after the connection is lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_reconnect: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
