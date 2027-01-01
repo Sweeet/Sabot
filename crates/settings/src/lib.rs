@@ -5,6 +5,7 @@
 mod color;
 mod credentials;
 mod file;
+mod highlights;
 mod session_settings;
 mod sessions;
 mod state;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 pub use color::{Color, Colors};
 pub use credentials::{Credential, Credentials, CredentialsFile, SecretKind};
 pub use file::{SettingsFile, TEMPLATE};
+pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
 pub use session_settings::{
     Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol, SessionSettings, Setting,
 };
@@ -53,6 +55,8 @@ pub struct Settings {
     pub keys: Keys,
     pub paste: Paste,
     pub log: Log,
+    pub highlights: Highlights,
+    pub web: Web,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,6 +138,22 @@ impl Default for Paste {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    /// The address that the text to search for is added to.
+    #[serde(deserialize_with = "web_address")]
+    pub search: String,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self {
+            search: "https://www.google.com/search?q=".into(),
+        }
+    }
+}
+
 /// Logs of what appears in the terminal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -188,6 +208,15 @@ fn terminal_name<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error
         return Ok(name);
     }
     let message = "name must be a terminal name such as \"xterm-256color\" or \"vt220\"";
+    Err(de::Error::custom(message))
+}
+
+fn web_address<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    let address = String::deserialize(value)?;
+    if address.starts_with("https://") || address.starts_with("http://") {
+        return Ok(address);
+    }
+    let message = "search must be a web address that starts with \"https://\"";
     Err(de::Error::custom(message))
 }
 

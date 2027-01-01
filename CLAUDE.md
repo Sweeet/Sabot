@@ -7,7 +7,7 @@ This repository is public. Everything in it, and in its commits, pull requests a
 ## Where things are
 
 - `docs/PRD.md`: what and why. `docs/BUILD_PLAN.md`: tasks and their status. `docs/features.csv`: feature IDs.
-- `docs/specs/M0.md`, `M1.md`, `M2.md`: how each milestone works. Read the one for your task before starting it.
+- `docs/specs/M0.md`, `M1.md`, `M2.md`, `M3.md`: how each milestone works. Read the one for your task before starting it.
 - `docs/decisions.md`: choices already made. Add an entry when you make or change one.
 - `docs/DESIGN.md`: how the app looks. Read it before any interface work.
 - `docs/BETA_TESTS.md`: hands-on tests for beta testers later.

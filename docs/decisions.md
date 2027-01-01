@@ -184,7 +184,25 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
 - **An open tab keeps the name of a session that is deleted,** and can still reconnect.
 
-**34. How credentials work (2027-01-01).** Choices made while building task 2.4, beyond the M2 spec:
+**34. How text files are sent (2027-01-01).** Choices made while building task 3.7, which the [M3 spec](specs/M3.md) describes:
+
+- **A file is typed, not pasted.** A shell that asks for bracketed paste would otherwise hold the whole file as one command until Enter is pressed. The cost is that an editor such as vim may indent the lines again.
+- **The preview always shows,** because a file is picked by its name and the wrong one could change a device.
+- **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
+- **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
+
+**35. How highlights and links work (2027-01-01).** Choices made while building task 3.1:
+
+- **All patterns are one automaton,** from `regex-automata`, which the `regex` crate is made of. It reads each line once, however many patterns there are. The cost is that two highlights can't both color the same text: the one that starts first wins.
+- **The session's thread does it, for the lines in view,** with at most about 2 ms for each screen. A slow regex colors some lines late instead of holding up output.
+- **The starter lists are on at first.** Most people would never find them otherwise. The settings panel turns each one off.
+- **The device's own colors are never changed,** so editors and other full-screen programs look as they should.
+- **Own lists are written in the settings file,** not in a form. A form can come with the settings for folders (task 2.3).
+- **A link opens with Ctrl+click,** because a plain click selects. This works in programs that use the mouse too.
+- **Only `http` and `https` links open.** Output from a device must not be able to start another program.
+- **"Search the web" uses Google** unless the settings file names another search engine.
+
+**36. How credentials work (2027-01-01).** Choices made while building task 2.4, beyond the M2 spec:
 
 - **We use `keyring-core` and the store for each system directly,** not the `keyring` crate around them. We can then keep secrets on this computer only, where Windows could otherwise copy them to others on the same network, and try again if the keychain wasn't ready.
 - **A credential is either a password or a key's passphrase.** Otherwise a passphrase could be sent to a device that asks for a password.
@@ -195,7 +213,7 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Deleting a credential leaves its sessions pointing at nothing,** and they ask. They must not silently take another one from their folder.
 - **A password that was sent is hidden everywhere in the log.** This adds to 30, which hides the answer to a prompt only by its place. If a password is also a common word, that word is hidden too. We accept that for passwords the app sends, because a device may repeat them anywhere.
 
-**35. How settings from folders work (2027-01-01).** Choices made while building task 2.3, beyond the M2 spec:
+**37. How settings from folders work (2027-01-01).** Choices made while building task 2.3, beyond the M2 spec:
 
 - **A folder's port only counts for sessions with the folder's protocol.** Otherwise a Telnet session would try the SSH port of its folder.
 - **Each color comes from wherever it is set first,** so a folder can change only the background. The form has background, text and cursor. The 16 named colors can be set in `sessions.toml`.

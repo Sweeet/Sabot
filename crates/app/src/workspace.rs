@@ -64,7 +64,9 @@ actions!(
         Find,
         ClearScreen,
         ClearScrollback,
-        ClearBoth
+        ClearBoth,
+        SendTextFile,
+        SearchWeb
     ]
 );
 
@@ -536,9 +538,24 @@ impl Workspace {
         }
     }
 
+    fn send_text_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view()
+            && view.read(cx).is_open()
+        {
+            view.clone()
+                .update(cx, |view, cx| view.choose_text_file(window, cx));
+        }
+    }
+
     fn clear(&self, what: Clear, cx: &App) {
         if let Some(view) = self.active_view() {
             view.read(cx).clear(what);
+        }
+    }
+
+    fn search_web(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            view.clone().update(cx, |view, cx| view.search_web(cx));
         }
     }
 
@@ -550,17 +567,22 @@ impl Workspace {
             .ghost()
             .size(px(22.))
             .tab_stop(false)
-            .tooltip("Find and clear")
+            .tooltip("Find, clear, send and search the web")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let can_clear = workspace.upgrade().is_some_and(|workspace| {
-                    let view = workspace.read(cx).active_view();
-                    view.is_some_and(|view| view.read(cx).can_clear())
-                });
+                let workspace = workspace.upgrade();
+                let view = workspace.and_then(|w| w.read(cx).active_view().cloned());
+                let view = view.as_ref().map(|view| view.read(cx));
+                let can_clear = view.is_some_and(SessionView::can_clear);
+                let can_search = view.is_some_and(SessionView::has_selection);
+                let is_open = view.is_some_and(SessionView::is_open);
                 menu.menu("Find", Box::new(Find))
                     .separator()
                     .menu_with_disabled("Clear screen", Box::new(ClearScreen), !can_clear)
                     .menu_with_disabled("Clear scrollback", Box::new(ClearScrollback), !can_clear)
                     .menu_with_disabled("Clear both", Box::new(ClearBoth), !can_clear)
+                    .separator()
+                    .menu_with_disabled("Send text file…", Box::new(SendTextFile), !is_open)
+                    .menu_with_disabled("Search the web", Box::new(SearchWeb), !can_search)
             })
     }
 
@@ -841,7 +863,7 @@ impl Workspace {
                     return menu;
                 };
                 let (logs, can_log) =
-                    view.read_with(cx, |view, _| (view.log_path().is_some(), view.can_log()));
+                    view.read_with(cx, |view, _| (view.log_path().is_some(), view.is_open()));
                 let label = if logs {
                     "Stop logging"
                 } else {
@@ -1024,6 +1046,10 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ClearScrollback, _, cx| this.clear(Clear::History, cx)),
             )
             .on_action(cx.listener(|this, _: &ClearBoth, _, cx| this.clear(Clear::Both, cx)))
+            .on_action(cx.listener(|this, _: &SendTextFile, window, cx| {
+                this.send_text_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchWeb, _, cx| this.search_web(cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close(this.active, window, cx);
             }))
@@ -1782,6 +1808,71 @@ mod tests {
         expect(&mut device, "typed");
     }
 
+    /// Picks a file from the menu.
+    fn send_file(path: &std::path::Path, cx: &mut VisualTestContext) {
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let menu = point(width - px(15.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.);
+        cx.simulate_click(menu, Modifiers::none());
+        cx.simulate_keystrokes("up enter");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.into()]));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_text_file_is_shown_and_then_typed(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        cx.update(|_, cx| preferences::change(|settings| settings.paste.line_delay_ms = 10, cx));
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        // The program would like to be told about pastes.
+        print(&workspace, &mut device, "\x1b[?2004h$ ", "$", cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("router.cfg");
+        let lines = 20;
+        let config: String = (0..lines).map(|i| format!("vlan {i}\r\n")).collect();
+        std::fs::write(&file, &config).unwrap();
+
+        // Cancelled, then sent.
+        send_file(&file, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+        send_file(&file, cx);
+        let started = Instant::now();
+        cx.simulate_keystrokes("enter");
+        expect(&mut device, &config.replace("\r\n", "\r"));
+        assert!(started.elapsed() >= Duration::from_millis(10 * (lines - 1)));
+
+        // One line is shown too, because the file could be the wrong one.
+        std::fs::write(&file, "reload").unwrap();
+        send_file(&file, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+    }
+
+    #[gpui::test]
+    fn a_text_file_waits_for_its_own_tab(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut first = connect(&workspace, cx);
+        let mut second = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("router.cfg");
+        std::fs::write(&file, "vlan 1\n").unwrap();
+
+        // The other tab comes to the front while the file picker is open.
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[1].view.clone());
+        view.update_in(cx, |view, window, cx| view.choose_text_file(window, cx));
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.simulate_path_prompt_response(|_| Some(vec![file]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        expect(&mut first, "\r");
+        cx.simulate_keystrokes("ctrl-tab enter");
+        expect(&mut second, "vlan 1\r");
+    }
+
     /// Waits for the screen of the tab in use.
     #[track_caller]
     fn wait_for_screen(
@@ -1884,5 +1975,68 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         cx.simulate_input("$");
         wait_for_screen(&workspace, cx, |s| s.matches.iter().flatten().count() == 1);
+    }
+
+    #[gpui::test]
+    fn links_and_searches_open_in_the_browser(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        // Also where a program uses the mouse.
+        let text = "https://example.com/a?b=c d";
+        let output = format!("\x1b[?1000;1006h{text}");
+        print(&workspace, &mut device, &output, text, cx);
+        let main = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        click(cx, MouseButton::Left, Modifiers::none(), 1);
+        expect(&mut device, "\x1b[<0;1;1M\x1b[<0;1;1m");
+        assert_eq!(cx.opened_url(), None);
+        click(cx, MouseButton::Left, main, 1);
+        assert_eq!(cx.opened_url().unwrap(), "https://example.com/a?b=c");
+        // Letting go somewhere else opens nothing, and the device hears nothing of it.
+        device
+            .write_all(b"\x1b]8;;https://b.com\x07b\x1b]8;;\x07")
+            .unwrap();
+        wait_for_screen(&workspace, cx, |screen| screen.links.len() == 2);
+        cx.simulate_mouse_down(first_cell(), MouseButton::Left, main);
+        let end = first_cell() + point(px(400.), px(0.));
+        cx.simulate_mouse_up(end, MouseButton::Left, main);
+        assert_eq!(cx.opened_url().unwrap(), "https://example.com/a?b=c");
+        cx.simulate_input("k");
+        expect(&mut device, "k");
+
+        print(
+            &workspace,
+            &mut device,
+            "\x1b[?1000l50% up\r\n",
+            "50% up",
+            cx,
+        );
+        click(cx, MouseButton::Left, Modifiers::none(), 3);
+        wait_for_screen(&workspace, cx, |screen| !screen.selection.is_empty());
+        cx.dispatch_action(SearchWeb);
+        let started = Instant::now();
+        let expected = "https://www.google.com/search?q=50%25%20up";
+        while cx.opened_url().as_deref() != Some(expected) {
+            assert!(started.elapsed() < Duration::from_secs(20), "no search");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn highlights_follow_the_settings(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        print(&workspace, &mut device, "is down", "is down", cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            let list = settings::STARTER_LISTS[0].to_owned();
+            cx.update(|_, cx| preferences::toggle_highlights(list, cx));
+        };
+        // Off, and on again.
+        toggle(cx);
+        wait_for_screen(&workspace, cx, |screen| screen.runs[0].len() == 1);
+        toggle(cx);
+        wait_for_screen(&workspace, cx, |screen| screen.runs[0].len() == 2);
     }
 }

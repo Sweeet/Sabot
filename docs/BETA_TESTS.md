@@ -38,6 +38,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 107 | Use a device or cable that needs hardware flow control | Long output arrives complete | 1.5 |
 | 108 | ⚠ Paste a 500-line configuration into a lab device's console, then compare it with what the device saved | Nothing is lost or out of order. If lines are missing, raise the delay in the preview and try again. Report the delay that worked | 1.7 |
 | 109 | With two or more USB cables plugged in, pick a port from the list | Each port has a name you can recognize | 1.6 |
+| 110 | ⚠ Choose "Send text file…" in the "..." menu and send a full configuration file to a lab device's console, then compare it with what the device saved | The preview names the file, nothing is lost or out of order, and the last line waits for Enter only if the file doesn't end with a line break | 3.7 |
 
 ## 200: Telnet and TL1
 
@@ -102,6 +103,10 @@ Joe tests on Windows. These fill the biggest gaps:
 | 507 | Search a session you have used all day, with plain text and with regex. Use Enter and Shift+Enter to go through the matches | Matches are right, and output carries on meanwhile | 1.8 |
 | 514 | With a command half typed at a device's prompt, clear the screen, finish the command, then scroll up. Try "Clear both" too | The prompt moves to the top and typing goes on there. The old lines are in the history, or gone after "Clear both" | 1.8 |
 | 515 | On Windows, clear the screen in Command Prompt, PowerShell and WSL, then run a few commands | Report where the new output appears. It may land lower than the prompt | 1.8 |
+| 516 | Use your devices for a while with the highlights on, and run commands that show states, errors and alarms | The colors help. Report words that are colored and shouldn't be, and ones that are missing, with the device's model | 3.1 |
+| 517 | Hold Ctrl (Cmd on a Mac) over a web address in the output, then click it. Try a long one that wraps too | The note shows the whole address, and your browser opens it | 3.1 |
+| 518 | Select an error message and choose "Search the web" in the "..." menu | Your browser searches for it | 3.1 |
+| 519 | Choose "Open settings file" and add your own list of highlights, as the example there shows. Make a mistake in it on purpose too | The colors show when you come back to the app, and a mistake is explained | 3.1 |
 
 ## 600: Each operating system
 

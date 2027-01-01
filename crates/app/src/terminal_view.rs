@@ -8,16 +8,16 @@ use std::time::{Duration, Instant};
 
 use engine::{
     Appearance, Cursor, CursorShape, MouseEvents, Place, Rgb, Run, Screen, Scroll, SelectionKind,
-    Session, Size as GridSize, Status, Style, Underline,
+    Session, Size as GridSize, Status, Style, Underline, WebLink,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Font, FontFeatures, FontStyle, FontWeight, Hitbox, HitboxBehavior,
-    Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, LineLayout, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, ParentElement as _,
-    PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, Task,
-    TextRun, UTF16Selection, UnderlineStyle, Window, black, canvas, div, fill, font, outline,
-    point, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Font, FontFeatures, FontStyle, FontWeight,
+    Hitbox, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    LineLayout, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NoAction, ParentElement as _, PathBuilder, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Styled as _, Task, TextRun, UTF16Selection, UnderlineStyle, Window,
+    black, canvas, div, fill, font, outline, point, px, rgb, size,
 };
 
 use gpui_kit::component::ActiveTheme as _;
@@ -92,6 +92,12 @@ pub struct TerminalView {
     dragging_handle: Option<Pixels>,
     /// While text is being selected with the mouse.
     selecting: Option<Selecting>,
+    /// The cell that the mouse is over.
+    pointed: Option<(u16, u16)>,
+    /// The key that opens links is held.
+    opens_links: bool,
+    /// The link that the button went down on. It opens once the button comes up there.
+    pressed_link: Option<Arc<str>>,
     /// The device was told that this is a VT terminal.
     vt_keys: bool,
     /// How often the bell has rung, as far as we have noticed.
@@ -196,6 +202,14 @@ impl Layout {
     fn scrollbar(&self, screen: &Screen) -> Option<Scrollbar> {
         let height = self.scrollbar.size.height.into();
         Scrollbar::new(height, screen.size.rows.into(), screen.history_lines)
+    }
+
+    /// The cell at a position, or `None` if there is none.
+    fn cell_under(&self, position: Point<Pixels>) -> Option<(u16, u16)> {
+        let GridSize { columns, rows } = self.grid;
+        let all = self.cells(0, 0, columns).size.width;
+        let area = size(all, self.cell.height * f32::from(rows));
+        (Bounds::new(self.origin, area).contains(&position)).then(|| self.cell_at(position))
     }
 
     /// The nearest cell, also for a position outside the grid.
@@ -322,12 +336,15 @@ impl TerminalView {
             wheel: 0.,
             dragging_handle: None,
             selecting: None,
+            pointed: None,
+            opens_links: false,
+            pressed_link: None,
             vt_keys: false,
             bells: 0,
             rang_at: None,
             flash: None,
         };
-        this.update_session();
+        this.update_session(cx);
         this
     }
 
@@ -358,7 +375,7 @@ impl TerminalView {
         self.settings = cx.global::<Preferences>().for_session(&self.own);
         preferences::check_font(&self.settings.terminal.font, cx);
         self.update_look(cx);
-        self.update_session();
+        self.update_session(cx);
     }
 
     /// Makes the text larger or smaller by this many steps, or resets it.
@@ -385,7 +402,9 @@ impl TerminalView {
     }
 
     /// Passes on the settings that the session itself needs.
-    fn update_session(&self) {
+    fn update_session(&self, cx: &App) {
+        let highlights = cx.global::<Preferences>().highlights();
+        self.session.set_highlights(highlights.clone());
         let terminal = &self.settings.terminal;
         self.session.set_answerback(terminal.answerback.as_str());
         self.session.set_scroll_on_output(terminal.scroll_on_output);
@@ -514,6 +533,9 @@ impl TerminalView {
         layout: &Layout,
         cx: &mut Context<Self>,
     ) {
+        if self.mouse_on_link(action, event, layout, cx) {
+            return;
+        }
         // A drag stays with whatever it started on.
         let on_scrollbar =
             self.selecting.is_none() && self.mouse_on_scrollbar(action, event.position, layout, cx);
@@ -522,6 +544,57 @@ impl TerminalView {
         {
             self.mouse(action, layout.cell_at(event.position), event.held);
         }
+    }
+
+    /// The link under the mouse, unless the mouse is busy with something else.
+    fn link<'a>(&self, screen: &'a Screen) -> Option<&'a WebLink> {
+        let (column, row) = self.pointed?;
+        let busy = self.selecting.is_some() || self.dragging_handle.is_some();
+        screen.link_at(column, row).filter(|_| !busy)
+    }
+
+    /// Keeps track of what the mouse is over, and whether a click would open it.
+    fn point_at(&mut self, cell: Option<(u16, u16)>, held: Modifiers, cx: &mut Context<Self>) {
+        let screen = self.session.screen();
+        let before = (self.link(&screen).is_some()).then_some((self.pointed, self.opens_links));
+        self.pointed = cell;
+        self.opens_links = held == Modifiers::secondary_key(cx);
+        let now = (self.link(&screen).is_some()).then_some((self.pointed, self.opens_links));
+        if now != before {
+            cx.notify();
+        }
+    }
+
+    /// Opens links, or returns `false` if a mouse event isn't for one. This comes before the
+    /// device, because programs that use the mouse show links too.
+    fn mouse_on_link(
+        &mut self,
+        action: MouseAction,
+        event: MousePosition,
+        layout: &Layout,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.point_at(layout.cell_under(event.position), event.held, cx);
+        let screen = self.session.screen();
+        let address = self.link(&screen).map(|link| &link.address);
+        match action {
+            MouseAction::Press(MouseButton::Left) if self.opens_links => {
+                self.pressed_link = address.cloned();
+            }
+            MouseAction::Release(MouseButton::Left) => {
+                let pressed = self.pressed_link.take();
+                if let (Some(pressed), Some(address)) = (&pressed, address)
+                    && pressed == address
+                {
+                    cx.open_url(address);
+                }
+                return pressed.is_some();
+            }
+            // The button can also be let go where the window doesn't see it.
+            MouseAction::Move(None) => self.pressed_link = None,
+            _ => {}
+        }
+        self.pressed_link.is_some()
     }
 
     /// Uses a mouse event for the scroll bar, or returns `false` if it is meant for the device.
@@ -735,7 +808,12 @@ impl Render for TerminalView {
         let view = cx.entity();
         let measured = view.clone();
         let background = color(screen.colors.background);
+        let link = self.link(&screen).cloned();
+        let opens_link = self.opens_links && link.is_some();
         let painting = Painting {
+            link,
+            opens_link,
+            note: Note::new(cx),
             look: self.look.clone(),
             composing: self.composing.clone(),
             active: window.is_window_active() && self.focus.is_focused(window),
@@ -752,6 +830,9 @@ impl Render for TerminalView {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.point_at(this.pointed, event.modifiers, cx);
+            }))
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -764,6 +845,9 @@ impl Render for TerminalView {
                     },
                     move |bounds, (layout, hitbox), window, cx| {
                         painting.paint(bounds, &layout, window);
+                        if opens_link {
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, view.clone()),
@@ -831,6 +915,8 @@ fn listen_to_mouse(
                     clicks: 0,
                 };
                 view.update(cx, |this, cx| this.mouse_event(action, event, &layout, cx));
+            } else if phase.bubble() {
+                view.update(cx, |this, cx| this.point_at(None, event.modifiers, cx));
             }
         }
     });
@@ -854,6 +940,31 @@ struct Painting {
     selected: Hsla,
     /// Lit up for the bell.
     flash: bool,
+    /// Under the mouse.
+    link: Option<WebLink>,
+    /// A click would open it.
+    opens_link: bool,
+    note: Note,
+}
+
+/// The colors of the note that says where a link goes.
+struct Note {
+    accent: Hsla,
+    background: Hsla,
+    border: Hsla,
+    text: Hsla,
+}
+
+impl Note {
+    fn new(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            accent: theme.ring,
+            background: theme.popover,
+            border: theme.window_border,
+            text: theme.popover_foreground,
+        }
+    }
 }
 
 impl Painting {
@@ -912,11 +1023,58 @@ impl Painting {
                 self.paint_cursor(cursor, layout, window);
             }
             self.paint_scrollbar(layout, window);
+            if let Some(link) = &self.link {
+                self.paint_link(link, layout, window);
+            }
             if self.flash {
                 let light = color(self.screen.colors.foreground).opacity(0.2);
                 window.paint_quad(fill(bounds, light));
             }
         });
+    }
+
+    /// Underlines a link. If a click would open it, this also says where it goes, because a program
+    /// can put any text on a link.
+    fn paint_link(&self, link: &WebLink, layout: &Layout, window: &mut Window) {
+        let line = match self.opens_link {
+            true => self.note.accent,
+            false => color(self.screen.colors.foreground),
+        };
+        let thin = window.pixel_snap(px(1.));
+        for (row, columns) in &link.cells {
+            let mut cells = layout.cells(columns.start, *row, columns.end - columns.start);
+            cells.origin.y += (layout.baseline + thin * 2.).min(cells.size.height - thin);
+            cells.size.height = thin;
+            window.paint_quad(fill(cells, line));
+        }
+        let (Some((first, columns)), Some((last, _))) = (link.cells.first(), link.cells.last())
+        else {
+            return;
+        };
+        if !self.opens_link {
+            return;
+        }
+
+        // The start says which site it is, so a long one loses its end.
+        let most = usize::from(layout.grid.columns).saturating_sub(4).max(1);
+        let text = match link.address.char_indices().nth(most) {
+            Some((end, _)) => format!("{}…", &link.address[..end]),
+            None => link.address.to_string(),
+        };
+        let shaped = shape(&text, &self.look.font, self.look.size, window);
+        let gap = px(6.);
+        let area = size(shaped.width + gap * 2., layout.cell.height + px(2.));
+        let below = last + 1 < layout.grid.rows;
+        let mut origin = match below {
+            true => layout.position(columns.start, last + 1),
+            false => layout.position(columns.start, *first) - point(px(0.), area.height),
+        };
+        let right = layout.scrollbar.left() - area.width;
+        origin.x = origin.x.min(right).max(layout.origin.x);
+        let note = fill(Bounds::new(origin, area), self.note.background);
+        window.paint_quad(note.border_widths(px(1.)).border_color(self.note.border));
+        let position = origin + point(gap, px(1.));
+        paint_layout(&shaped, self.note.text, position, layout, None, window);
     }
 
     fn paint_scrollbar(&self, layout: &Layout, window: &mut Window) {

@@ -21,6 +21,8 @@ const MAX_WRAPPED: i32 = 50;
 /// Large enough for anything typed by hand, and small enough to be ready within milliseconds.
 const MAX_REGEX_BYTES: usize = 1 << 20;
 
+pub(crate) const TOO_LARGE: &str = "it is too large";
+
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pattern {
@@ -81,7 +83,7 @@ struct Search {
 }
 
 /// Both ends are part of the match.
-type Match = (Point, Point);
+pub(crate) type Match = (Point, Point);
 
 impl Finder {
     pub(crate) fn new(pattern: &Pattern) -> Result<Self, InvalidPattern> {
@@ -167,19 +169,10 @@ impl Finder {
         let mut line = top;
         while line <= bottom {
             let whole = whole_line(line, grid);
-            for (start, end) in matches(&self.regex, whole.clone(), grid) {
-                // A very long line can come up twice.
-                if end.line < line {
-                    continue;
-                }
-                for row in start.line.0.max(line.0)..=end.line.0.min(bottom.0) {
-                    let from = if start.line == row { start.column.0 } else { 0 };
-                    let to = if end.line == row {
-                        end.column.0 + 1
-                    } else {
-                        grid.columns()
-                    };
-                    in_view[(row - top.0) as usize].push(from as u16..to as u16);
+            // A very long line can come up twice, so only its rows from here on count.
+            for found in matches(&self.regex, whole.clone(), grid) {
+                for (row, columns) in rows_in_view(found, line, term) {
+                    in_view[row].push(columns);
                 }
             }
             line = whole.end;
@@ -252,17 +245,19 @@ impl Search {
 
 fn describe(error: &regex::Error) -> String {
     match error {
-        // The last line says what is wrong. The ones before it draw where.
-        regex::Error::Syntax(text) => {
-            let last = text.lines().last().unwrap_or_default();
-            last.trim_start_matches("error: ").into()
-        }
-        regex::Error::CompiledTooBig(_) => "it is too large".into(),
+        regex::Error::Syntax(text) => describe_syntax(text),
+        regex::Error::CompiledTooBig(_) => TOO_LARGE.into(),
         error => error.to_string(),
     }
 }
 
-fn top_of_view<T>(term: &Term<T>) -> Line {
+/// The last line says what is wrong. The ones before it draw where.
+pub(crate) fn describe_syntax(error: &str) -> String {
+    let last = error.lines().last().unwrap_or_default();
+    last.trim_start_matches("error: ").into()
+}
+
+pub(crate) fn top_of_view<T>(term: &Term<T>) -> Line {
     Line(-(term.grid().display_offset() as i32))
 }
 
@@ -281,7 +276,7 @@ fn wraps(line: Line, grid: &Grid<Cell>) -> bool {
 }
 
 /// The rows that a line covers, given one of them.
-fn whole_line(line: Line, grid: &Grid<Cell>) -> Range<Line> {
+pub(crate) fn whole_line(line: Line, grid: &Grid<Cell>) -> Range<Line> {
     let (mut start, mut last) = (line, line);
     let first = grid.topmost_line().max(line - MAX_WRAPPED);
     while start > first && wraps(start - 1, grid) {
@@ -296,21 +291,24 @@ fn whole_line(line: Line, grid: &Grid<Cell>) -> Range<Line> {
 
 /// The cells of a line that have text, from left to right, without the blank ones at the end.
 fn cells(rows: Range<Line>, grid: &Grid<Cell>) -> impl Iterator<Item = (Point, &Cell)> {
-    let last = rows.end - 1;
     (rows.start.0..rows.end.0).flat_map(move |line| {
         let line = Line(line);
-        let row = &grid[line][..];
-        let used = if line == last {
-            let blank = |cell: &&Cell| is_blank(cell);
-            row.len() - row.iter().rev().take_while(blank).count()
-        } else {
-            row.len()
-        };
         let skipped = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-        (row[..used].iter().enumerate())
+        (used(line, &rows, grid).iter().enumerate())
             .filter(move |(_, cell)| !cell.flags.intersects(skipped))
             .map(move |(column, cell)| (Point::new(line, Column(column)), cell))
     })
+}
+
+/// The part of a row that has text. Only the last row of a line can have blank cells at its end.
+fn used<'a>(line: Line, rows: &Range<Line>, grid: &'a Grid<Cell>) -> &'a [Cell] {
+    let row = &grid[line][..];
+    let blank = if line == rows.end - 1 {
+        row.iter().rev().take_while(|cell| is_blank(cell)).count()
+    } else {
+        0
+    };
+    &row[..row.len() - blank]
 }
 
 fn is_blank(cell: &Cell) -> bool {
@@ -325,38 +323,86 @@ fn text_of(cell: &Cell) -> impl Iterator<Item = char> {
 
 /// The matches in one line, from left to right.
 fn matches(regex: &Regex, rows: Range<Line>, grid: &Grid<Cell>) -> Vec<Match> {
-    let mut text = String::with_capacity((rows.end - rows.start).0 as usize * grid.columns());
-    // Several times faster than a loop, and this runs for every cell of the history.
-    cells(rows.clone(), grid).for_each(|(_, cell)| match cell.zerowidth() {
-        None if cell.c != '\t' => text.push(cell.c),
-        _ => text.extend(text_of(cell)),
-    });
-    let mut found = vec![];
+    let text = text_of_line(rows.clone(), grid);
+    // A pattern such as `a*` also matches nothing at all, which can't be shown.
+    let found = regex.find_iter(&text).map(|found| found.range());
+    places(found.filter(|bytes| !bytes.is_empty()), rows, grid)
+}
+
+pub(crate) fn text_of_line(rows: Range<Line>, grid: &Grid<Cell>) -> String {
+    let columns = grid.columns();
+    let mut text = String::with_capacity((rows.end - rows.start).0 as usize * columns);
+    let skipped = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+    // The same cells as in `cells`. This is faster, and it runs for every cell of the history and
+    // for every screen.
+    for line in rows.start.0..rows.end.0 {
+        for cell in used(Line(line), &rows, grid) {
+            if cell.flags.intersects(skipped) {
+                continue;
+            }
+            match cell.zerowidth() {
+                None if cell.c != '\t' => text.push(cell.c),
+                _ => text.extend(text_of(cell)),
+            }
+        }
+    }
+    text
+}
+
+/// Where pieces of a line's text are. They must come from left to right and not be empty.
+pub(crate) fn places(
+    pieces: impl Iterator<Item = Range<usize>>,
+    rows: Range<Line>,
+    grid: &Grid<Cell>,
+) -> Vec<Match> {
     let mut cells = cells(rows, grid);
     // The bytes of the text that the last cell covers.
     let mut covered = 0..0;
     let mut at = Point::default();
     let mut wide = false;
-    // A pattern such as `a*` also matches nothing at all, which can't be shown.
-    for bytes in (regex.find_iter(&text).map(|found| found.range())).filter(|m| !m.is_empty()) {
-        let mut cell_with = |byte: usize| {
-            while byte >= covered.end {
-                let Some((point, cell)) = cells.next() else {
-                    break;
-                };
-                let length: usize = text_of(cell).map(char::len_utf8).sum();
-                covered = covered.end..covered.end + length;
-                at = point;
-                wide = cell.flags.contains(Flags::WIDE_CHAR);
-            }
-            (at, wide)
-        };
-        let (start, _) = cell_with(bytes.start);
-        let (mut end, wide) = cell_with(bytes.end - 1);
-        if wide {
-            end.column += 1;
+    let mut cell_with = |byte: usize| {
+        while byte >= covered.end {
+            let Some((point, cell)) = cells.next() else {
+                break;
+            };
+            let length: usize = text_of(cell).map(char::len_utf8).sum();
+            covered = covered.end..covered.end + length;
+            at = point;
+            wide = cell.flags.contains(Flags::WIDE_CHAR);
         }
-        found.push((start, end));
-    }
-    found
+        (at, wide)
+    };
+    pieces
+        .map(|bytes| {
+            let (start, _) = cell_with(bytes.start);
+            let (mut end, wide) = cell_with(bytes.end - 1);
+            if wide {
+                end.column += 1;
+            }
+            (start, end)
+        })
+        .collect()
+}
+
+/// The columns that a match covers in each row from `first` to the bottom of the view.
+pub(crate) fn rows_in_view<T>(
+    (start, end): Match,
+    first: Line,
+    term: &Term<T>,
+) -> impl Iterator<Item = (usize, Range<u16>)> {
+    let (top, columns) = (top_of_view(term), term.columns());
+    let bottom = top + (term.screen_lines() as i32 - 1);
+    (start.line.0.max(first.0)..=end.line.0.min(bottom.0)).map(move |line| {
+        let from = if start.line == line {
+            start.column.0
+        } else {
+            0
+        };
+        let to = if end.line == line {
+            end.column.0 + 1
+        } else {
+            columns
+        };
+        ((line - top.0) as usize, from as u16..to as u16)
+    })
 }
