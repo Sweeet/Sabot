@@ -165,3 +165,12 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Clearing the screen keeps the cursor's line and moves the rest into the history,** so nothing is lost by accident. Only "Clear scrollback" and "Clear both" delete anything.
 - **Clear screen has a key and the other two don't,** because they can't be undone.
 - **A small "..." menu in the tab bar** holds these until there are real menus.
+
+**32. How sessions are saved (2027-01-01).** Choices made in the [M2 spec](specs/M2.md):
+
+- **All folders and sessions are in one text file,** `sessions.toml`, instead of one file each. Moving a folder is then one safe step, and the file is easy to copy. The cost is that one mistake, made by hand, holds up changes to all of them until it is fixed.
+- **Sessions are linked by an ID, not by their path,** so a jump host still works after it is renamed or moved.
+- **The file holds only what somebody chose.** What is left out comes from the folder and then from the default, so a change to a folder reaches everything that didn't choose otherwise.
+- **A session made from a template keeps what the template sets, and that wins over its folder.** This settles the question in 20. The template was picked on purpose, and was made to get that device to log in. Values that the folder would give anyway are left out, so those go on following the folder.
+- **The tree is always sorted by name.** An order by hand would need its own place in the file, and with many sessions people use the filter.
+- **Saved passwords are tried once.** A wrong one that is sent again and again can lock an account.
