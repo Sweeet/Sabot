@@ -123,7 +123,7 @@ async fn speed_of_reading_the_history() {
         print(&link, "\r\n").await;
         best = best.min(read);
     }
-    check("reading the history", best, limit(200., 72.));
+    check("reading the history", best, limit(65., 72.));
 }
 
 /// The session's thread makes this copy for every frame it publishes.
