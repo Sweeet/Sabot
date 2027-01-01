@@ -12,6 +12,8 @@ use tokio::net::{TcpStream, tcp};
 
 use crate::ssh::Hop;
 
+// There is one for each connection, so its size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Stream {
     Direct(TcpStream),
     Jumped(Jumped),

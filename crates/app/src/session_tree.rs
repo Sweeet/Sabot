@@ -867,6 +867,9 @@ impl SessionTree {
 
     fn confirmation(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let sessions = cx.global::<Saved>().sessions();
+        // A session can be selected together with a folder around it.
+        let mut left = (**sessions).clone();
+        (self.deleting.iter()).for_each(|row| left.remove(&row.id));
         let what = match &self.deleting[..] {
             [] => return None,
             [row] => match (&row.kind, sessions.count_in(&row.id)) {
@@ -878,10 +881,7 @@ impl SessionTree {
                     row.name
                 ),
             },
-            rows => {
-                // A session can be selected together with a folder around it.
-                let mut left = (**sessions).clone();
-                rows.iter().for_each(|row| left.remove(&row.id));
+            _ => {
                 let folders = sessions.folders.len() - left.folders.len();
                 let sessions = sessions.sessions.len() - left.sessions.len();
                 match folders {
@@ -893,6 +893,13 @@ impl SessionTree {
                     ),
                 }
             }
+        };
+        let cut_off: Option<String> = match left.count_cut_off(sessions) {
+            0 => None,
+            1 => Some("One session goes through it, and can't connect then.".into()),
+            count => Some(format!(
+                "{count} sessions go through it, and can't connect then."
+            )),
         };
         let delete = small_button("delete", "Delete")
             .danger()
@@ -911,6 +918,7 @@ impl SessionTree {
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .child(what)
+                .children(cut_off)
                 .child(div().flex().gap_2().child(delete).child(cancel)),
         )
     }

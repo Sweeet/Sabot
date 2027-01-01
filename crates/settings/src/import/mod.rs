@@ -8,7 +8,7 @@ mod table;
 mod xml;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map};
 use std::fs;
 use std::path::Path;
 
@@ -128,17 +128,26 @@ fn own(text: &str) -> Result<Found, String> {
     }
     (sessions.check()).map_err(|error| format!("This file has a mistake: {error}."))?;
     // The same IDs may be in use here.
-    let ids: HashMap<String, String> = (sessions.folders.iter())
-        .map(|folder| (folder.id.clone(), new_id()))
+    let ids: HashMap<String, String> = (sessions.folders.iter().map(|folder| &folder.id))
+        .chain(sessions.sessions.iter().map(|session| &session.id))
+        .map(|id| (id.clone(), new_id()))
         .collect();
     let new = |id: &String| ids.get(id).cloned();
+    // A jump host that isn't in the file may still be here.
+    let change = |settings: &mut SessionSettings| {
+        if let Some(new) = settings.jump_host.as_ref().and_then(new) {
+            settings.jump_host = Some(new);
+        }
+    };
     for folder in &mut sessions.folders {
         folder.id = new(&folder.id).unwrap_or_else(new_id);
         folder.parent = folder.parent.as_ref().and_then(new);
+        change(&mut folder.settings);
     }
     for session in &mut sessions.sessions {
-        session.id = new_id();
+        session.id = new(&session.id).unwrap_or_else(new_id);
         session.folder = session.folder.as_ref().and_then(new);
+        change(&mut session.settings);
     }
     found.sessions = sessions;
     Ok(found)
@@ -350,23 +359,44 @@ impl Sessions {
             }
         }
 
-        let mut there: HashSet<(Option<String>, String, String)> = (self.sessions.iter())
+        let mut there: HashMap<(Option<String>, String, String), String> = (self.sessions.iter())
             .map(|session| {
                 let (name, address) = (session.name.clone(), session.address.clone());
-                (session.folder.clone(), name, address)
+                let place = (session.folder.clone(), name, address);
+                (place, session.id.clone())
             })
             .collect();
+        // The ones that are here already, by their ID in the file.
+        let mut known: HashMap<&str, String> = HashMap::new();
         for session in &found.sessions {
             let folder = match &session.folder {
                 Some(folder) => ids.get(folder.as_str()).cloned().or_else(|| top.clone()),
                 None => top.clone(),
             };
             let (name, address) = (session.name.clone(), session.address.clone());
-            if there.insert((folder.clone(), name, address)) {
-                self.sessions.push(SavedSession {
-                    folder,
-                    ..session.clone()
-                });
+            match there.entry((folder.clone(), name, address)) {
+                hash_map::Entry::Occupied(here) => {
+                    known.insert(&session.id, here.get().clone());
+                }
+                hash_map::Entry::Vacant(place) => {
+                    place.insert(session.id.clone());
+                    self.sessions.push(SavedSession {
+                        folder,
+                        ..session.clone()
+                    });
+                }
+            }
+        }
+        let new = (self.folders[folders_before..].iter_mut())
+            .map(|folder| &mut folder.settings)
+            .chain(
+                self.sessions[sessions_before..]
+                    .iter_mut()
+                    .map(|s| &mut s.settings),
+            );
+        for jump_host in new.filter_map(|settings| settings.jump_host.as_mut()) {
+            if let Some(here) = known.get(jump_host.as_str()) {
+                jump_host.clone_from(here);
             }
         }
         let sessions = self.sessions.len() - sessions_before;

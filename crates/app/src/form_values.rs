@@ -172,6 +172,11 @@ impl Values {
         &self.protocols
     }
 
+    /// Whether the user chose a value for it, instead of going back to the folder's.
+    pub fn is_touched_and_set(&self, setting: Setting) -> bool {
+        self.is_touched(setting) && self.chosen.has(setting)
+    }
+
     pub fn is_touched(&self, setting: Setting) -> bool {
         self.touched.contains(&setting)
     }

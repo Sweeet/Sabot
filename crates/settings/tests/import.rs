@@ -473,3 +473,36 @@ fn an_exported_folder_keeps_what_it_gets_from_above() {
     assert_eq!(settings.user.as_deref(), Some("admin"));
     assert_eq!(settings.port, Some(22));
 }
+
+#[test]
+fn jump_hosts_still_lead_to_the_same_session_after_an_import() {
+    let text = "[[folder]]\nid = \"f\"\nname = \"Lab\"\njump_host = \"a\"\n\
+        [[session]]\nid = \"a\"\nname = \"Jump\"\naddress = \"192.0.2.1\"\n\
+        [[session]]\nid = \"b\"\nname = \"B\"\naddress = \"192.0.2.2\"\nfolder = \"f\"\n\
+        [[session]]\nid = \"c\"\nname = \"C\"\naddress = \"192.0.2.3\"\njump_host = \"a\"\n\
+        [[session]]\nid = \"d\"\nname = \"D\"\naddress = \"192.0.2.3\"\njump_host = \"here\"\n";
+    let found = sessions(text.as_bytes());
+    let goes_through = |all: &Sessions, name: &str| {
+        let session = all.sessions.iter().find(|session| session.name == name);
+        all.jump_host_of(session.unwrap()).map(str::to_owned)
+    };
+    let id = |all: &Sessions| {
+        let jump = all.sessions.iter().find(|session| session.name == "Jump");
+        jump.map(|session| session.id.clone())
+    };
+    // Also if the jump host is here already, with another ID.
+    let mut here = Sessions::default();
+    here.put_session(SavedSession {
+        id: "mine".into(),
+        name: "Jump".into(),
+        address: "192.0.2.1".into(),
+        ..SavedSession::default()
+    });
+    for mut all in [Sessions::default(), here] {
+        all.import(&found.sessions, &Destination::Folder(None));
+        assert!(id(&all).is_some_and(|id| id != "a"));
+        assert_eq!(goes_through(&all, "B"), id(&all));
+        assert_eq!(goes_through(&all, "C"), id(&all));
+        assert_eq!(goes_through(&all, "D").as_deref(), Some("here"));
+    }
+}

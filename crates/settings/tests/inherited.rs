@@ -1,6 +1,6 @@
 use settings::{
     Backspace, Color, Colors, Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol,
-    SavedSession, SessionSettings, Sessions, SessionsFile, Setting, Settings,
+    SavedSession, SavedStep, SessionSettings, Sessions, SessionsFile, Setting, Settings,
 };
 
 /// Every setting, each different from `everything` with another number.
@@ -48,6 +48,11 @@ fn everything(number: u8) -> SessionSettings {
         font: text("font"),
         font_size: Some(10. + f32::from(number)),
         credential: text("credential"),
+        jump_host: text("jump"),
+        logon_steps: Some(vec![SavedStep {
+            send: format!("{number}"),
+            ..SavedStep::default()
+        }]),
         forwards: Some(vec![format!("{number} to 192.0.2.1:80").parse().unwrap()]),
         auto_reconnect: Some(odd),
         colors,

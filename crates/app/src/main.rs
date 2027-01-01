@@ -17,8 +17,10 @@ mod form_values;
 mod forwards;
 mod icons;
 mod import_panel;
+mod jump_picker;
 mod keys;
 mod logins;
+mod logon;
 mod panel;
 mod paste;
 mod preferences;
@@ -40,6 +42,7 @@ mod speed;
 #[cfg(test)]
 #[path = "../../engine/tests/common/ssh_server.rs"]
 mod ssh_server;
+mod step_rows;
 mod terminal_view;
 mod text_file;
 mod theme;

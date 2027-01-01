@@ -155,13 +155,65 @@ impl Sessions {
     /// How many sessions log in with a credential, their own or a folder's.
     pub fn count_using(&self, credential: &str) -> usize {
         let uses = |session: &&SavedSession| {
-            let folder = session.folder.as_deref();
-            let mut folders = folder.into_iter().flat_map(|folder| self.way_up(folder));
-            let own = session.settings.credential.as_ref();
-            let used = own.or_else(|| folders.find_map(|f| f.settings.credential.as_ref()));
+            let used = self.nearest(session, |settings| settings.credential.as_ref());
+            let steps = self.nearest(session, |settings| settings.logon_steps.as_ref());
             used.is_some_and(|used| used == credential)
+                || (steps.into_iter().flatten())
+                    .any(|step| step.credential.as_deref() == Some(credential))
         };
         self.sessions.iter().filter(uses).count()
+    }
+
+    pub fn protocol_of(&self, session: &SavedSession) -> Protocol {
+        (self.nearest(session, |settings| settings.protocol)).unwrap_or_default()
+    }
+
+    /// One setting of a session, without putting all of them together.
+    fn nearest<'a, T>(
+        &'a self,
+        session: &'a SavedSession,
+        get: impl Fn(&'a SessionSettings) -> Option<T>,
+    ) -> Option<T> {
+        get(&session.settings).or_else(|| {
+            let folder = session.folder.as_deref()?;
+            self.way_up(folder).find_map(|folder| get(&folder.settings))
+        })
+    }
+
+    /// The ID of the session that this one goes through, which may have been deleted. A folder's
+    /// jump host can be in the folder itself, so one that leads back here doesn't count.
+    pub fn jump_host_of<'a>(&'a self, session: &'a SavedSession) -> Option<&'a str> {
+        let chosen = |session: &'a SavedSession| {
+            let id = self.nearest(session, |settings| settings.jump_host.as_deref());
+            id.filter(|id| !id.is_empty())
+        };
+        let jump_host = chosen(session)?;
+        if session.settings.jump_host.is_some() {
+            return Some(jump_host);
+        }
+        let mut passed = HashSet::new();
+        let mut at = Some(jump_host);
+        while let Some(id) = at.filter(|id| passed.insert(*id)) {
+            if id == session.id {
+                return None;
+            }
+            at = self.session(id).and_then(chosen);
+        }
+        Some(jump_host)
+    }
+
+    /// How many of these sessions go through one that is only in `before`.
+    pub fn count_cut_off(&self, before: &Self) -> usize {
+        let here: HashSet<&str> = self.sessions.iter().map(|session| &*session.id).collect();
+        let gone: HashSet<&str> = (before.sessions.iter().map(|session| &*session.id))
+            .filter(|id| !here.contains(id))
+            .collect();
+        let through = |session: &&SavedSession| {
+            // Cheap, and enough for almost all of them.
+            let chosen = self.nearest(session, |settings| settings.jump_host.as_deref());
+            chosen.is_some_and(|id| gone.contains(id)) && self.jump_host_of(session) == chosen
+        };
+        self.sessions.iter().filter(through).count()
     }
 
     /// The names from the top down to a folder.
@@ -311,6 +363,26 @@ impl Sessions {
                     return Err(format!("the folder \"{name}\" is inside itself"));
                 }
                 at = *next;
+            }
+        }
+        self.check_jump_hosts()
+    }
+
+    /// The error is the rest of a sentence, without its period.
+    pub fn check_jump_hosts(&self) -> Result<(), String> {
+        // What a folder says can't lead back here. See [`Self::jump_host_of`].
+        let jump_hosts: HashMap<&str, &str> = (self.sessions.iter())
+            .filter_map(|session| Some((&*session.id, session.settings.jump_host.as_deref()?)))
+            .collect();
+        for session in &self.sessions {
+            let (mut at, mut steps) = (jump_hosts.get(&*session.id), 0);
+            while let Some(jump_host) = at {
+                steps += 1;
+                if *jump_host == session.id || steps > jump_hosts.len() {
+                    let name = &session.name;
+                    return Err(format!("the jump hosts of \"{name}\" lead back to it"));
+                }
+                at = jump_hosts.get(jump_host);
             }
         }
         Ok(())
