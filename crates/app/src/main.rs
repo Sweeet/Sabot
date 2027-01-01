@@ -6,6 +6,7 @@ mod connection;
 mod connection_log;
 mod credentials_panel;
 mod find;
+mod icons;
 mod keys;
 mod logins;
 mod panel;
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
     }
 
     gpui_platform::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Icons)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
