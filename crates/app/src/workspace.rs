@@ -63,7 +63,8 @@ actions!(
         Find,
         ClearScreen,
         ClearScrollback,
-        ClearBoth
+        ClearBoth,
+        SendTextFile
     ]
 );
 
@@ -538,6 +539,15 @@ impl Workspace {
         }
     }
 
+    fn send_text_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view()
+            && view.read(cx).is_open()
+        {
+            view.clone()
+                .update(cx, |view, cx| view.choose_text_file(window, cx));
+        }
+    }
+
     fn clear(&self, what: Clear, cx: &App) {
         if let Some(view) = self.active_view() {
             view.read(cx).clear(what);
@@ -552,17 +562,22 @@ impl Workspace {
             .ghost()
             .size(px(22.))
             .tab_stop(false)
-            .tooltip("Find and clear")
+            .tooltip("Find, clear and send")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let can_clear = workspace.upgrade().is_some_and(|workspace| {
-                    let view = workspace.read(cx).active_view();
-                    view.is_some_and(|view| view.read(cx).can_clear())
-                });
+                let (can_clear, is_open) = workspace
+                    .upgrade()
+                    .and_then(|workspace| {
+                        let view = workspace.read(cx).active_view()?.read(cx);
+                        Some((view.can_clear(), view.is_open()))
+                    })
+                    .unwrap_or_default();
                 menu.menu("Find", Box::new(Find))
                     .separator()
                     .menu_with_disabled("Clear screen", Box::new(ClearScreen), !can_clear)
                     .menu_with_disabled("Clear scrollback", Box::new(ClearScrollback), !can_clear)
                     .menu_with_disabled("Clear both", Box::new(ClearBoth), !can_clear)
+                    .separator()
+                    .menu_with_disabled("Send text file…", Box::new(SendTextFile), !is_open)
             })
     }
 
@@ -840,7 +855,7 @@ impl Workspace {
                     return menu;
                 };
                 let (logs, can_log) =
-                    view.read_with(cx, |view, _| (view.log_path().is_some(), view.can_log()));
+                    view.read_with(cx, |view, _| (view.log_path().is_some(), view.is_open()));
                 let label = if logs {
                     "Stop logging"
                 } else {
@@ -1017,6 +1032,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ClearScrollback, _, cx| this.clear(Clear::History, cx)),
             )
             .on_action(cx.listener(|this, _: &ClearBoth, _, cx| this.clear(Clear::Both, cx)))
+            .on_action(cx.listener(|this, _: &SendTextFile, window, cx| {
+                this.send_text_file(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close(this.active, window, cx);
             }))
@@ -1663,6 +1681,71 @@ mod tests {
         expect(&mut device, "first\rsecond\r");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+    }
+
+    /// Picks a file from the menu.
+    fn send_file(path: &std::path::Path, cx: &mut VisualTestContext) {
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let menu = point(width - px(15.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.);
+        cx.simulate_click(menu, Modifiers::none());
+        cx.simulate_keystrokes("up enter");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.into()]));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_text_file_is_shown_and_then_typed(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        cx.update(|_, cx| preferences::change(|settings| settings.paste.line_delay_ms = 10, cx));
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        // The program would like to be told about pastes.
+        print(&workspace, &mut device, "\x1b[?2004h$ ", "$", cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("router.cfg");
+        let lines = 20;
+        let config: String = (0..lines).map(|i| format!("vlan {i}\r\n")).collect();
+        std::fs::write(&file, &config).unwrap();
+
+        // Cancelled, then sent.
+        send_file(&file, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+        send_file(&file, cx);
+        let started = Instant::now();
+        cx.simulate_keystrokes("enter");
+        expect(&mut device, &config.replace("\r\n", "\r"));
+        assert!(started.elapsed() >= Duration::from_millis(10 * (lines - 1)));
+
+        // One line is shown too, because the file could be the wrong one.
+        std::fs::write(&file, "reload").unwrap();
+        send_file(&file, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+    }
+
+    #[gpui::test]
+    fn a_text_file_waits_for_its_own_tab(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut first = connect(&workspace, cx);
+        let mut second = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("router.cfg");
+        std::fs::write(&file, "vlan 1\n").unwrap();
+
+        // The other tab comes to the front while the file picker is open.
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[1].view.clone());
+        view.update_in(cx, |view, window, cx| view.choose_text_file(window, cx));
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.simulate_path_prompt_response(|_| Some(vec![file]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        expect(&mut first, "\r");
+        cx.simulate_keystrokes("ctrl-tab enter");
+        expect(&mut second, "vlan 1\r");
     }
 
     /// Waits for the screen of the tab in use.
