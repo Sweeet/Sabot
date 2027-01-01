@@ -322,8 +322,9 @@ impl Workspace {
         match event {
             TreeEvent::Open(id) => self.open_saved(id, window, cx),
             TreeEvent::Edit { session, is_new } => {
-                self.edit_session(session.clone(), *is_new, window, cx);
+                self.edit_session((**session).clone(), *is_new, window, cx);
             }
+            TreeEvent::Leave if self.quick_connect.is_some() || self.settings.is_some() => {}
             TreeEvent::Leave => self.show_active(window, cx),
         }
     }
@@ -346,8 +347,10 @@ impl Workspace {
     }
 
     pub fn find_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.quick_connect = None;
-        self.settings = None;
+        let covered = self.quick_connect.take().is_some() | self.settings.take().is_some();
+        if covered {
+            self.show_active(window, cx);
+        }
         window_state::change(|state| state.sidebar = true, cx);
         sidebar::set_open(SessionTree::NAME, true, cx);
         (self.sessions).update(cx, |sessions, cx| sessions.focus_filter(window, cx));
@@ -356,7 +359,8 @@ impl Workspace {
 
     fn hide_active(&self, window: &Window, cx: &mut App) {
         if let Some(view) = self.active_view() {
-            view.update(cx, |view, cx| view.hide(window, cx));
+            let in_sidebar = self.sessions.read(cx).has_keyboard(window, cx);
+            view.update(cx, |view, cx| view.hide(in_sidebar, window, cx));
         }
     }
 
@@ -678,6 +682,8 @@ impl Workspace {
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let quiet = theme.muted_foreground;
+        let form = self.quick_connect.as_ref().map(|(form, _)| form.read(cx));
+        let is_connecting = form.is_some_and(|form| !form.is_editing());
         let search = div()
             .id("quick-connect-box")
             .occlude()
@@ -690,7 +696,7 @@ impl Workspace {
             .px_2()
             .rounded(px(3.))
             .border_1()
-            .border_color(if self.quick_connect.is_some() {
+            .border_color(if is_connecting {
                 theme.ring
             } else {
                 theme.border
@@ -1233,6 +1239,14 @@ mod tests {
         wait_for_screen(&workspace, cx, |screen| {
             screen.lines.iter().any(|line| line.contains("echo"))
         });
+
+        // A tab that was left from the sidebar has the keyboard when it is back.
+        cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        cx.simulate_keystrokes("enter");
+        let _other = listener.accept().unwrap().0;
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.simulate_input("back");
+        expect(&mut device, "back");
     }
 
     #[gpui::test]
@@ -1333,8 +1347,10 @@ mod tests {
         cx.dispatch_action(ToggleSidebar);
         let wide = columns(cx);
         assert!(wide > normal + 20, "{normal} to {wide}");
-        // Finding a session shows it again.
+        // Finding a session shows it again, and closes what covers the terminal.
+        cx.simulate_keystrokes(QUICK_CONNECT_KEYS);
         cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_none()));
         assert_eq!(columns(cx), normal);
 
         let left = MouseButton::Left;

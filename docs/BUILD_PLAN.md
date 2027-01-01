@@ -64,7 +64,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | Task | What to build | Features | Done when | Status |
 | --- | --- | --- | --- | --- |
 | 2.1 | Command API and expect engine | AUTO-03, 04 | Tests match a normal prompt and a TL1 reply by its tag | To do |
-| 2.2 | Session tree with folders, filter, notes and clone | SESS-01, 02, 09, 10 | 1,000 sessions filter instantly | In progress |
+| 2.2 | Session tree with folders, filter, notes and clone | SESS-01, 02, 09, 10 | 1,000 sessions filter instantly | Built |
 | 2.3 | Settings inherited from folders, and bulk edit | SESS-03, 04 | One folder change updates every session under it | To do |
 | 2.4 | Shared credentials in the system keychain | CONN-03, 04, 05 · SSH-19 | No secret appears in any settings file | To do |
 | 2.5 | Logon steps, including a login after SSH has connected, and chained jump hosts | CONN-08, 12 | Enable login works automatically through two jump hosts, and a TL1 device that asks for its login after SSH connects is logged in automatically | To do |

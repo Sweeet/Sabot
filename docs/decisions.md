@@ -174,3 +174,12 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A session made from a template keeps what the template sets, and that wins over its folder.** This settles the question in 20. The template was picked on purpose, and was made to get that device to log in. Values that the folder would give anyway are left out, so those go on following the folder.
 - **The tree is always sorted by name.** An order by hand would need its own place in the file, and with many sessions people use the filter.
 - **Saved passwords are tried once.** A wrong one that is sent again and again can lock an account.
+
+**33. How the session tree works (2027-01-01).** Choices made while building task 2.2, beyond the M2 spec:
+
+- **With saved sessions, the app opens with the keyboard in the filter,** instead of with Quick Connect. Typing part of a name and Enter is then all it takes.
+- **Ctrl+Shift+E finds a session.** Ctrl+E without Shift goes to the device, which often uses it for the end of a line.
+- **The filter also looks at folder names and notes,** so "lab rtr" finds the routers in the folder Lab.
+- **A misspelled setting in `sessions.toml` is a mistake,** as in the settings file. The message names the session.
+- **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
+- **An open tab keeps the name of a session that is deleted,** and can still reconnect.

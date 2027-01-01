@@ -284,18 +284,22 @@ impl SessionView {
         self.active = true;
         match self.focused.take() {
             Some(focused) => focused.focus(window, cx),
-            None => self.focus_terminal(window, cx),
+            None => {
+                // A form that is made again takes the keyboard.
+                self.form = None;
+                self.focus_terminal(window, cx);
+            }
         }
         self.update(window, cx);
         cx.notify();
     }
 
-    /// Another tab was shown.
-    pub fn hide(&mut self, window: &Window, cx: &App) {
+    /// Another tab was shown. `elsewhere` means that something outside this tab had the keyboard.
+    pub fn hide(&mut self, elsewhere: bool, window: &Window, cx: &App) {
         // Quick Connect hides it before the next tab does, and then has the keyboard.
         if self.active {
             self.active = false;
-            self.focused = window.focused(cx);
+            self.focused = window.focused(cx).filter(|_| !elsewhere);
         }
     }
 
