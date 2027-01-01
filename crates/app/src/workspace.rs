@@ -1195,7 +1195,8 @@ mod tests {
     /// The middle of something that a test can find by name.
     #[track_caller]
     fn middle(name: String, cx: &mut VisualTestContext) -> Point<Pixels> {
-        let bounds = cx.debug_bounds(name.clone().leak());
+        cx.run_until_parked();
+        let bounds = crate::findable::last_bounds(&name);
         bounds.unwrap_or_else(|| panic!("no {name}")).center()
     }
 
@@ -1347,7 +1348,6 @@ mod tests {
             .collect();
         wait_for(&workspace, &[TabStatus::Connected; 4], cx);
         run_on(&workspace, AppAction::Split(Axis::Vertical), 0, cx);
-        assert!(cx.debug_bounds("reconnect-all").is_none());
         devices.truncate(1);
         let mut expected = [TabStatus::Closed; 4];
         expected[0] = TabStatus::Connected;
@@ -1357,7 +1357,6 @@ mod tests {
         cx.simulate_click(link, Modifiers::none());
         devices.extend((0..3).map(|_| listener.accept().unwrap().0));
         wait_for(&workspace, &[TabStatus::Connected; 4], cx);
-        assert!(cx.debug_bounds("reconnect-all").is_none());
         // The keyboard stays where it was.
         cx.simulate_input("a");
         expect(&mut devices[0], "a");

@@ -21,6 +21,7 @@ use gpui_kit::component::{
 
 use super::actions::{AppAction, shortcut};
 use super::{Workspace, keeps_the_keyboard, menus};
+use crate::findable::Findable as _;
 use crate::quick_connect::small_input;
 use crate::session_view::{SessionView, TabStatus};
 use crate::theme::{self, TEXT_SIZE};
@@ -184,9 +185,9 @@ impl Workspace {
         };
         div()
             .id(("tab", id))
-            .debug_selector(|| format!("tab {id}"))
             .group("tab")
             .relative()
+            .findable(|| format!("tab {id}"))
             .flex()
             .flex_none()
             .items_center()

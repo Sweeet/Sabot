@@ -26,6 +26,7 @@ use settings::SavedSession;
 use crate::connection::Connection;
 use crate::connection_log;
 use crate::find::{FindBar, FindClosed};
+use crate::findable::Findable as _;
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent, Source};
@@ -974,9 +975,9 @@ impl Render for SessionView {
         let id = cx.entity_id();
         uses(div(), cx)
             .track_focus(&self.inside)
-            .debug_selector(|| format!("pane {id}"))
             .size_full()
             .relative()
+            .findable(|| format!("pane {id}"))
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))

@@ -10,6 +10,7 @@ use gpui_kit::component::ActiveTheme as _;
 
 use super::actions::{AppAction, Tabs};
 use super::{Workspace, keeps_the_keyboard};
+use crate::findable::Findable as _;
 use crate::session_view::{SessionView, TabStatus};
 
 pub const HEIGHT: Pixels = px(20.);
@@ -118,7 +119,8 @@ impl Workspace {
         let accent = cx.theme().ring;
         let link = div()
             .id("reconnect-all")
-            .debug_selector(|| "reconnect-all".into())
+            .relative()
+            .findable(|| "reconnect-all".into())
             .text_color(accent)
             .cursor_pointer()
             .hover(|style| style.underline())
