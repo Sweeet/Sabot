@@ -40,6 +40,9 @@ const MENU_BORDER: u32 = 0x4d5469;
 pub const GREEN: Rgba = hex(0x73daca);
 pub const YELLOW: Rgba = hex(0xe0af68);
 
+/// What the sidebar is drawn on.
+pub const SIDEBAR: Rgba = hex(0x303543);
+
 const fn hex(value: u32) -> Rgba {
     Rgba {
         r: ((value >> 16) & 0xff) as f32 / 255.,

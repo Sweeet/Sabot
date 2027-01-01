@@ -106,6 +106,10 @@ impl FindBar {
             cx.emit(FindClosed);
             cx.stop_propagation();
         }
+        // It was handled, and would now replace selected text.
+        if event.keystroke.key == "enter" {
+            cx.stop_propagation();
+        }
     }
 
     /// What there is to say, and whether something is wrong.

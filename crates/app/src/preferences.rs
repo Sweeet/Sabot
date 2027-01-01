@@ -1,7 +1,11 @@
 //! The user's settings while the app runs. The file is only ever touched in the background.
 
+use std::path::Path;
+
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
 use settings::{Keys, Log, Paste, Settings, SettingsFile, Terminal};
+
+use crate::saved;
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -177,14 +181,20 @@ pub fn open_file(cx: &App) {
         let creating = async move { created.create() };
         let result = cx.background_executor().spawn(creating).await;
         cx.update(|cx| match result {
-            Ok(()) => open_in_editor(&file, cx),
+            Ok(()) => open_in_editor(file.path(), cx),
             Err(error) => show_problem(error, cx),
         });
     })
     .detach();
 }
 
-fn open_in_editor(file: &SettingsFile, cx: &mut App) {
+pub fn open_sessions_file(cx: &mut App) {
+    if let Some(path) = saved::path(cx) {
+        open_in_editor(&path, cx);
+    }
+}
+
+fn open_in_editor(path: &Path, cx: &mut App) {
     // Windows and macOS often have no program for .toml files, and then opening one does nothing.
     let mut command = if cfg!(windows) {
         std::process::Command::new("notepad.exe")
@@ -193,10 +203,10 @@ fn open_in_editor(file: &SettingsFile, cx: &mut App) {
         open.arg("-t");
         open
     } else {
-        return cx.open_with_system(file.path());
+        return cx.open_with_system(path);
     };
-    if let Err(error) = command.arg(file.path()).spawn() {
-        let path = file.path().display();
+    if let Err(error) = command.arg(path).spawn() {
+        let path = path.display();
         show_problem(format!("Could not open {path}: {error}."), cx);
     }
 }
