@@ -23,6 +23,7 @@ mod smoke;
 #[cfg(test)]
 mod speed;
 mod terminal_view;
+mod text_file;
 mod theme;
 mod tree;
 mod window_state;
