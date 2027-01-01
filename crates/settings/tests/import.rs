@@ -3,8 +3,8 @@
 use std::fs;
 
 use settings::{
-    Column, Destination, Echo, Flow, Folder, Found, Import, KeyFrom, ParityBit, Protocol,
-    SavedSession, SessionSettings, Sessions,
+    Column, Credential, Credentials, Destination, Echo, Flow, Folder, Found, Import, KeyFrom,
+    ParityBit, Protocol, SavedSession, SessionSettings, Sessions,
 };
 
 const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -417,7 +417,9 @@ fn an_export_comes_back_the_same() {
     let lab = all.folders.iter().find(|f| f.name == "Lab").unwrap();
 
     for (part, count) in [(None, 4), (Some(lab.id.as_str()), 3)] {
-        all.part(part).export(&path).unwrap();
+        all.part(part)
+            .export(&path, &Credentials::default())
+            .unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# Exported sessions"), "{text}");
         let Import::Sessions(found) = Import::read(&path).unwrap() else {
@@ -472,4 +474,124 @@ fn an_exported_folder_keeps_what_it_gets_from_above() {
     assert_eq!(settings, all.settings_of(&all.sessions[0]));
     assert_eq!(settings.user.as_deref(), Some("admin"));
     assert_eq!(settings.port, Some(22));
+}
+
+#[test]
+fn credentials_go_by_name_and_only_when_allowed() {
+    let credentials = |all: &[(&str, &str)]| {
+        let all = all.iter().map(|(id, name)| Credential {
+            id: (*id).into(),
+            name: (*name).into(),
+            user: Some("hidden".into()),
+            ..Credential::default()
+        });
+        Credentials { all: all.collect() }
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("lab.toml");
+    let mut all = Sessions::default();
+    for (name, credential) in [("a", "id1"), ("b", "id2"), ("c", "gone")] {
+        let mut session = expected(name, "192.0.2.1", "", |s| {
+            s.credential = Some(credential.into());
+        });
+        session.id = name.into();
+        all.put_session(session);
+    }
+    let here = credentials(&[("id1", "Lab"), ("id2", "Core")]);
+    all.export(&path, &here).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"Lab\""), "{text}");
+    for hidden in ["id1", "gone", "hidden"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+
+    // Another computer has one of them, and two with the other name.
+    let there = credentials(&[("x", "Lab"), ("y", "Core"), ("z", "Core")]);
+    for (allowed, linked) in [(false, None), (true, Some("x"))] {
+        let mut found = sessions(text.as_bytes());
+        let asked = found.link_credentials(&there, allowed);
+        assert_eq!(asked.saved.into_iter().collect::<Vec<_>>(), ["Lab"]);
+        assert_eq!(asked.missing.into_iter().collect::<Vec<_>>(), ["Core"]);
+        let used: Vec<_> = (found.sessions.sessions.iter())
+            .map(|session| session.settings.credential.as_deref())
+            .collect();
+        assert_eq!(used, [linked, None, None]);
+    }
+}
+
+#[test]
+fn credentials_of_folders_need_the_same_permission() {
+    let credential = |id: &str, name: &str| Credential {
+        id: id.into(),
+        name: name.into(),
+        ..Credential::default()
+    };
+    let here = Credentials {
+        all: vec![credential("id1", "Lab"), credential("id2", "Core")],
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("lab.toml");
+    let text = "[[folder]]\nid = \"out\"\nname = \"Outer\"\ncredential = \"id1\"\n\
+        [[folder]]\nid = \"in\"\nname = \"Inner\"\nparent = \"out\"\ncredential = \"id2\"\n\
+        [[session]]\nid = \"a\"\nname = \"a\"\naddress = \"192.0.2.1\"\nfolder = \"in\"\n\
+        [[session]]\nid = \"b\"\nname = \"b\"\naddress = \"192.0.2.2\"\nfolder = \"out\"\n\
+        [[session]]\nid = \"c\"\nname = \"c\"\naddress = \"192.0.2.3\"\nfolder = \"out\"\n\
+        credential = \"\"\n";
+    let all = sessions(text.as_bytes()).sessions;
+    all.export(&path, &here).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"Lab\"") && text.contains("\"Core\""));
+    assert!(!text.contains("id1") && !text.contains("id2"), "{text}");
+
+    // "Core" isn't there, so what is in "Inner" has none, and not the one of "Outer".
+    let there = Credentials {
+        all: vec![credential("x", "Lab")],
+    };
+    for (allowed, expected) in [(false, [None; 3]), (true, [None, Some("x"), None])] {
+        let mut found = sessions(text.as_bytes());
+        let asked = found.link_credentials(&there, allowed);
+        assert_eq!(asked.saved.into_iter().collect::<Vec<_>>(), ["Lab"]);
+        assert_eq!(asked.missing.into_iter().collect::<Vec<_>>(), ["Core"]);
+        let all = &found.sessions;
+        let used = (all.sessions.iter()).map(|session| all.settings_of(session).credential);
+        let used: Vec<_> = used.map(|id| id.filter(|id| !id.is_empty())).collect();
+        assert_eq!(
+            used.iter().map(Option::as_deref).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_import_tells_which_credentials_it_gets_from_folders_here() {
+    let mut here = Sessions::default();
+    here.put_folder(Folder {
+        id: "lab".into(),
+        name: "Lab".into(),
+        settings: SessionSettings {
+            credential: Some("x".into()),
+            ..SessionSettings::default()
+        },
+        ..Folder::default()
+    });
+    let text = "[[folder]]\nid = \"l\"\nname = \"Lab\"\n\
+        [[session]]\nid = \"a\"\nname = \"a\"\naddress = \"192.0.2.1\"\nfolder = \"l\"\n";
+    let found = sessions(text.as_bytes()).sessions;
+    let before = here.folders.clone();
+    let elsewhere = Destination::Named {
+        id: "new".into(),
+        name: "New".into(),
+    };
+    let inside = Destination::Folder(Some("lab".into()));
+    for (to, expected) in [
+        // The file's folder becomes one with ours.
+        (Destination::Folder(None), vec!["x"]),
+        (inside, vec!["x"]),
+        (elsewhere, vec![]),
+    ] {
+        let mut all = here.clone();
+        let added = all.import(&found, &to);
+        let used = all.credentials_from(&before, added.sessions);
+        assert_eq!(used.into_iter().collect::<Vec<_>>(), expected, "{to:?}");
+    }
 }

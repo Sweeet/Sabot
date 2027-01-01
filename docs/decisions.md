@@ -247,6 +247,7 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 
 - **Importing a file again adds only what is new.** The new folder is named after the file, and a folder with that name is used again. A session that was changed here keeps its changes.
 - **Serial sessions in `.mxtsessions` files are skipped.** The format isn't documented, and descriptions of it disagree about them.
+- **Saved credentials are used by an import only if the user agrees.** The file says which address a password would go to, and it may come from somebody else. That includes credentials of folders. If sessions end up in a folder here that has one, the preview names it.
 - **Old algorithms aren't turned on by an import.** The app asks at the first connection, as for any session.
 - **Settings that we don't have are named only when somebody is likely to miss them,** such as jump hosts and logon steps. Exports can have hundreds for each session.
 - **XML is read with `roxmltree` and old text encodings with `encoding_rs`.** GPUI brings in both already. It follows no links to other files, so an import can't read anything else.

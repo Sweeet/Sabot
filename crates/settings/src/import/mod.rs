@@ -14,6 +14,7 @@ use std::path::Path;
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 
+use crate::credentials::Credentials;
 use crate::session_settings::{KeyFrom, Protocol, SessionSettings};
 use crate::sessions::{Folder, SavedSession, Sessions, new_id};
 use crate::text_file::parse;
@@ -42,6 +43,14 @@ pub struct Found {
     pub left_out: BTreeSet<String>,
     /// How many sessions had a password, which stays behind.
     pub passwords: usize,
+}
+
+/// The credentials that the sessions and folders of a file ask for, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub saved: BTreeSet<String>,
+    /// Not on this computer, or there are several with the name.
+    pub missing: BTreeSet<String>,
 }
 
 /// Where an import goes.
@@ -145,6 +154,26 @@ fn own(text: &str) -> Result<Found, String> {
 }
 
 impl Found {
+    /// Points sessions and folders to the credentials saved here, or to none if that isn't allowed. The user
+    /// has to allow it, because the file decides to which address a saved password would go.
+    pub fn link_credentials(&mut self, credentials: &Credentials, allowed: bool) -> Asked {
+        let mut asked = Asked::default();
+        self.sessions.change_credentials(|wanted| {
+            // A copy of sessions.toml has IDs instead of names.
+            let mut named = credentials.all.iter().filter(|one| one.name == wanted);
+            let found = match (credentials.get(wanted), named.next(), named.next()) {
+                (Some(credential), ..) | (None, Some(credential), None) => credential,
+                _ => {
+                    asked.missing.insert(wanted.into());
+                    return None;
+                }
+            };
+            asked.saved.insert(found.name.clone());
+            allowed.then(|| found.id.clone())
+        });
+        asked
+    }
+
     fn skip(&mut self, name: &str, why: impl Into<String>) {
         let names = self.skipped.entry(why.into()).or_default();
         names.push(name.trim().into());
