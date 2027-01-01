@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod boxes;
+mod command_window;
 mod connect_bar;
 mod connection;
 mod connection_log;

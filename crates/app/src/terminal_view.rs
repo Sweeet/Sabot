@@ -1478,7 +1478,7 @@ mod tests {
             crate::workspace::init(cx);
             let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
             // One more on macOS quits.
-            let expected = if cfg!(target_os = "macos") { 26 } else { 25 };
+            let expected = if cfg!(target_os = "macos") { 27 } else { 26 };
             assert_eq!(ours.len(), expected, "{ours:?}");
         });
     }

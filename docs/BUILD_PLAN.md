@@ -81,7 +81,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | --- | --- | --- | --- | --- |
 | 3.1 | Keyword highlighting and links | EDIT-08, 09 | The speed checks still pass with 50 patterns on | Built |
 | 3.2 | Shared command library, key mapping, and the button bar with sets, lists, colors and app actions ([DESIGN.md](DESIGN.md#button-bar)) | CMD-01, 06, 07, 08, 09 | One saved command works from a button and a key, the button set changes with the terminal, and a button can reconnect a session | To do |
-| 3.3 | Command window that sends to many sessions | CMD-10, 11 | The target count shows before anything is sent | To do |
+| 3.3 | Command window that sends to many sessions | CMD-10, 11 | The target count shows before anything is sent | Built |
 | 3.4 | TL1 profile | PROT-11 | Not needed: devices get the same settings from their folder (decision 19) | Dropped |
 | 3.5 | File browser beside the terminal | FILE-01, 02, 11 | Files drag both ways, or a Download button covers what GPUI can’t do | Built |
 | 3.6 | SCP fallback | FILE-12 | A file copies to a device that has no SFTP | Built |

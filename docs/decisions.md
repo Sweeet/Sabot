@@ -333,3 +333,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A template can keep or drop the saved login** when it is made from a session. The app asks, because a template goes to any address.
 - **Exports leave templates out,** and an import says how many it skipped. An export is for handing devices to somebody else.
 - **Logon steps now also run without a saved session,** when the template has some.
+
+**49. How the command window works (2027-01-01).** Choices made while building task 3.3, described in the [M3 spec](specs/M3.md):
+
+- **The count is on the button and nothing asks again.** A question for each command would soon be clicked away without reading it.
+- **Only sessions that were counted get the command.** One that connects between looking and pressing Enter doesn't.
+- **It starts with "This session" in each window,** and the target isn't saved. Sending to all sessions is always a fresh choice.
+- **"This session" follows the tab in use, but a tab group is chosen by itself.** It can be sent to while you look at another one. When it is gone, nobody gets the command.
+- **Sessions with running logon steps are left out.** Typing would stop the steps, and the text could land in a password question.
+- **An empty box sends nothing.** On a device, Enter alone can confirm a restart.
+- **Text goes out as it was typed,** without codes such as `\r`, because commands have backslashes of their own.
+- **Earlier commands stay in memory only.** People type passwords into such a box.
