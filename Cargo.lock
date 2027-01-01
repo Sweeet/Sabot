@@ -7473,6 +7473,7 @@ name = "settings"
 version = "0.0.0"
 dependencies = [
  "encoding_rs",
+ "regex",
  "roxmltree",
  "serde",
  "tempfile",
@@ -8780,6 +8781,7 @@ version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
  "regex",
+ "regex-automata",
  "unicode-width",
 ]
 

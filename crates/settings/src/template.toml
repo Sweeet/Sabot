@@ -52,3 +52,20 @@
 # every_connection = false        # Otherwise, right-click a tab to start a log
 # folder = ""                     # Empty means "Sabot logs" in your home folder. On Windows, use
 #                                 # single quotes: 'D:\Logs'
+
+[highlights]
+# The lists of highlights that are on. Where two match the same text, the first one counts.
+# on = ["Interface states", "Errors", "TL1"]
+
+[highlights.lists]
+# Your own lists. Add their names to "on" above. Each line has words or a regex, and a color, bold
+# or reverse. A color is a name such as "red" or "bright_blue", or "#rrggbb".
+#
+#   "My network" = [
+#     { words = ["core", "uplink"], color = "cyan", bold = true },
+#     { regex = 'VLAN ?\d+', color = "#ff8800" },
+#     { words = ["ALERT"], match_case = true, color = "red", reverse = true },
+#   ]
+
+[web]
+# search = "https://www.google.com/search?q="  # "Search the web" adds the selected text to this
