@@ -288,8 +288,13 @@ async fn losing_a_jump_host_ends_everything_behind_it() {
 
 #[tokio::test]
 async fn what_a_jump_host_cannot_do_is_explained() {
-    let computer = Computer::new();
-    let (jump, device) = (jump_host().await, open_device().await);
+    let (computer, jump) = (Computer::new(), jump_host().await);
+    let device = Device {
+        no_login: true,
+        forwards: false,
+        ..Device::default()
+    };
+    let device = device.start().await;
     let jump_host = computer.jump_host("Jump", &jump, None);
     let closed = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = closed.local_addr().unwrap();
