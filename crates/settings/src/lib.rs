@@ -124,13 +124,49 @@ impl Default for Paste {
 }
 
 /// Logs of what appears in the terminal.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Log {
     /// Start one without being asked.
     pub every_connection: bool,
+    /// Start each line with the date and time.
+    pub timestamps: bool,
+    /// What new files are called, with [`Log::VARIABLES`] in braces. A slash makes a folder.
+    #[serde(deserialize_with = "log_file_name")]
+    pub file_name: String,
     /// Empty for the usual one.
     pub folder: String,
+}
+
+impl Log {
+    pub const VARIABLES: [&str; 5] = ["session", "folder", "address", "date", "time"];
+
+    /// Says what is wrong with a name for files, if anything, such as "can't be empty".
+    pub fn check_file_name(name: &str) -> Result<(), String> {
+        if name.trim().is_empty() {
+            return Err("can't be empty".into());
+        }
+        // What comes before the first brace is only text.
+        for part in name.split('{').skip(1) {
+            let variable = part.split_once('}').map(|(variable, _)| variable);
+            if !variable.is_some_and(|name| Self::VARIABLES.contains(&name)) {
+                let known = Self::VARIABLES.map(|name| format!("{{{name}}}")).join(", ");
+                return Err(format!("can only have {known} in braces"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            every_connection: false,
+            timestamps: false,
+            file_name: "{session} {date} {time}".into(),
+            folder: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +214,12 @@ fn terminal_name<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error
     }
     let message = "name must be a terminal name such as \"xterm-256color\" or \"vt220\"";
     Err(de::Error::custom(message))
+}
+
+fn log_file_name<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    let name = String::deserialize(value)?;
+    Log::check_file_name(&name).map_err(|error| de::Error::custom(format!("file_name {error}")))?;
+    Ok(name)
 }
 
 fn font_size<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {

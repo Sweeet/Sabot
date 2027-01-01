@@ -4,6 +4,7 @@
 mod boxes;
 mod connection;
 mod connection_log;
+mod file_names;
 mod find;
 mod keys;
 mod panel;
@@ -11,6 +12,7 @@ mod paste;
 mod preferences;
 mod question_form;
 mod quick_connect;
+mod saved_output;
 mod scrollbar;
 mod serial;
 mod session_log;

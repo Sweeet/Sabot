@@ -57,6 +57,8 @@ toml_edit = "0.25"
 unicode-width = "0.2"
 windows-registry = "0.6.1"
 zeroize = "1.8"
+# Writing a zip needs only the one usual way to compress.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Skipping debug info for dependencies makes builds faster and smaller.
 [profile.dev.package."*"]

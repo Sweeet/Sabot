@@ -119,6 +119,20 @@ fn a_new_file_lists_every_setting_with_its_default() {
 }
 
 #[test]
+fn log_names_hold_only_known_variables() {
+    let (_folder, file) = with("[log]\nfile_name = \"{folder}/{session} a}\"\n");
+    assert_eq!(file.read().unwrap().log.file_name, "{folder}/{session} a}");
+    for name in ["", " ", "{host}", "{date", "{{date}}", "{Date}"] {
+        let (_folder, file) = with(&format!("[log]\nfile_name = \"{name}\"\n"));
+        let error = file.read().unwrap_err();
+        assert!(
+            error.starts_with("settings.toml, line 2: file_name can"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn reads_files_from_windows_editors() {
     let (_folder, file) = with("\u{feff}[terminal]\r\nfont_size = 15\r\n");
     assert_eq!(file.read().unwrap().terminal.font_size, 15.);

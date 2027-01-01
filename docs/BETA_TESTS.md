@@ -128,6 +128,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 706 | Copy files both ways with a server and with a network device, including a large one such as a software image | Files match (compare checksums), and typing stays quick | 3.5 |
 | 707 | Copy a file to a device that has no SFTP | It copies with SCP | 3.6 |
 | 708 | Arrange panels, lock them and restart the app | The layout and tabs come back | 3.8 |
+| 713 | In the settings, change the log name, for example to `{address}/{date} {time}`, and turn on the time on each line. Log a session | The file is where the name says, and each line starts with the right time | 2.10 |
+| 714 | Save the output of one tab on each system you have, also with vim or a menu open in it | The system's own dialog opens, and the file has everything from before the program was opened | 2.10 |
 | 709 | Do a normal day's work with highlighting and logging on | Report anything that feels slow, and where. Task 3.11 does the measuring | 3.11 |
 | 710 | Use only this app for a week | Report each time you went back to another client, and why | 3.10 |
 | 711 | Open several busy tabs, including one with a login in it, and save the output of all tabs | You get one zip with a text file for each tab, nothing is missing, no password shows, and typing stays quick meanwhile | 2.10 |

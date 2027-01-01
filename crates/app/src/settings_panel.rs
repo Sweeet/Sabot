@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     input::{InputEvent, InputState},
 };
-use settings::{Backspace, Bell, CursorStyle, Settings, Terminal};
+use settings::{Backspace, Bell, CursorStyle, Log, Settings, Terminal};
 
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
@@ -44,7 +44,9 @@ pub struct SettingsPanel {
     /// Empty until they are listed.
     installed: Vec<String>,
     font_error: Option<SharedString>,
-    _changes: [Subscription; 2],
+    log_name: Entity<InputState>,
+    log_name_error: Option<SharedString>,
+    _changes: [Subscription; 3],
 }
 
 impl EventEmitter<Dismiss> for SettingsPanel {}
@@ -57,6 +59,16 @@ impl SettingsPanel {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.use_typed_font(cx),
             InputEvent::Change => {
                 this.font_error = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        let name = cx.global::<Preferences>().log().file_name.clone();
+        let log_name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let named = cx.subscribe(&log_name, |this, _, event, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.use_typed_log_name(cx),
+            InputEvent::Change => {
+                this.log_name_error = None;
                 cx.notify();
             }
             _ => {}
@@ -78,7 +90,9 @@ impl SettingsPanel {
             font,
             installed: vec![],
             font_error: None,
-            _changes: [typed, changed],
+            log_name,
+            log_name_error: None,
+            _changes: [typed, named, changed],
         }
     }
 
@@ -92,6 +106,22 @@ impl SettingsPanel {
             Some(font) => preferences::change_font(font.clone(), cx),
             None => {
                 self.font_error = Some(format!("\"{typed}\" is not installed.").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn use_typed_log_name(&mut self, cx: &mut Context<Self>) {
+        let typed = self.log_name.read(cx).value().trim().to_owned();
+        if typed == cx.global::<Preferences>().log().file_name {
+            return;
+        }
+        match Log::check_file_name(&typed) {
+            Ok(()) => {
+                preferences::change(move |settings| settings.log.file_name = typed.clone(), cx);
+            }
+            Err(error) => {
+                self.log_name_error = Some(format!("The name {error}.").into());
                 cx.notify();
             }
         }
@@ -222,7 +252,18 @@ impl Render for SettingsPanel {
         let backspace = self.choices(&backspace, sends, set_backspace, cx);
         let logs = cx.global::<Preferences>().log().every_connection;
         let logs = self.logs(logs, cx);
+        let set_times = |settings: &mut Settings, on| settings.log.timestamps = on;
+        let times = cx.global::<Preferences>().log().timestamps;
+        let times = self.choices(&[("No", false), ("Yes", true)], times, set_times, cx);
         let theme = cx.theme();
+        let log_hint = match &self.log_name_error {
+            Some(error) => div().text_color(theme.danger).child(error.clone()),
+            None => hint(
+                "{session}, {folder}, {address}, {date} and {time} are filled in. A / makes a \
+                 folder.",
+                cx,
+            ),
+        };
         let error = (self.font_error.clone()).map(|error| {
             let error = div().text_color(theme.danger).child(error);
             row("", cx).child(error)
@@ -253,6 +294,9 @@ impl Render for SettingsPanel {
             .child(row("Bell", cx).child(bells))
             .child(row("Backspace", cx).child(backspace))
             .child(row("Session log", cx).child(logs))
+            .child(row("Log name", cx).child(small_input(&self.log_name, "Log name")))
+            .child(row("", cx).child(log_hint))
+            .child(row("Time on lines", cx).child(times))
             .child(
                 div()
                     .flex()

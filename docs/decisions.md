@@ -174,3 +174,13 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A session made from a template keeps what the template sets, and that wins over its folder.** This settles the question in 20. The template was picked on purpose, and was made to get that device to log in. Values that the folder would give anyway are left out, so those go on following the folder.
 - **The tree is always sorted by name.** An order by hand would need its own place in the file, and with many sessions people use the filter.
 - **Saved passwords are tried once.** A wrong one that is sent again and again can lock an account.
+
+**33. How log names and saved output work (2027-01-01).** Choices made while building task 2.10, beyond the M2 spec:
+
+- **A log's time on a line is when the line was finished,** so a command has the time when Enter was pressed, not when the prompt appeared.
+- **`{address}` has the port if it isn't the usual one,** and never the user. Otherwise all devices behind one console server would have the same name.
+- **A name in braces that we don't know is a mistake in the settings,** not text in the file name.
+- **Saved output is what the terminal holds at that moment.** All tabs are read together, and closing a tab meanwhile cuts nothing off. An open editor or menu is left out, and the history behind it is saved.
+- **The history may grow a little past its limit while it is read,** by at most 32,768 lines, so that new output can't push out lines that are still to come.
+- **Saved output hides more than a log does.** A log sees the device wait at a password prompt, but old lines only show text. So everything after a colon that follows a word such as "password" in its line is hidden, also in lines that only look like a prompt. Hiding too much is better than a file with a password in it.
+- **The `zip` crate** (MIT) writes the zip, with only the usual way to compress.

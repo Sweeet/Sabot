@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine::{
-    Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress, Pattern,
-    Session, Size, Status,
+    Clear, CloseReason, History, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress,
+    Pattern, Session, Size, Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
@@ -21,6 +21,7 @@ use gpui_kit::component::{
 
 use crate::connection::Connection;
 use crate::connection_log;
+use crate::file_names::Labels;
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
@@ -148,6 +149,16 @@ impl SessionView {
 
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// For the names of files.
+    pub fn labels(&self) -> Labels {
+        labels(&self.connection)
+    }
+
+    /// Everything that the terminal holds now.
+    pub fn history(&self) -> History {
+        self.session.history()
     }
 
     pub fn tab_status(&self) -> TabStatus {
@@ -615,9 +626,18 @@ impl SessionView {
     }
 }
 
+/// The name and the folder come with saved sessions (task 2.2).
+fn labels(connection: &Connection) -> Labels {
+    Labels {
+        address: connection.place(),
+        ..Labels::default()
+    }
+}
+
 fn start_log(session: &Session, connection: &Connection, cx: &App) {
-    let (folder, device) = (session_log::folder(cx), connection.name());
-    session.start_log(move || session_log::create(folder, &device));
+    let (folder, labels) = (session_log::folder(cx), labels(connection));
+    let settings = cx.global::<Preferences>().log().clone();
+    session.start_log(move || session_log::create(folder, &labels, &settings));
 }
 
 fn closed_message(reason: &CloseReason) -> String {
