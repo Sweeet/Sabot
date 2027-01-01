@@ -11,8 +11,8 @@ use engine::{
 };
 
 use settings::{
-    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedSession,
-    SessionSettings,
+    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedForward,
+    SavedSession, SessionSettings,
 };
 
 use crate::serial;
@@ -56,6 +56,8 @@ pub struct Settings {
     pub enter: Enter,
     pub serial: SerialSettings,
     pub idle_text: Option<IdleText>,
+    /// Only for SSH. The session gets them after it is opened.
+    pub forwards: Vec<SavedForward>,
 }
 
 impl Settings {
@@ -199,6 +201,7 @@ impl From<&SessionSettings> for Settings {
                     after: Duration::from_secs(u64::from(after) * 60),
                     text: text.clone().into_bytes(),
                 }),
+            forwards: saved.forwards.clone().unwrap_or_default(),
         }
     }
 }
@@ -224,6 +227,7 @@ impl Settings {
             Protocol::Ssh => {
                 saved.port = self.port.filter(|port| *port != SshAddress::PORT);
                 saved.user = self.user.clone();
+                saved.forwards = Some(self.forwards.clone()).filter(|all| !all.is_empty());
                 saved.old_algorithms = self.ssh.old_algorithms.then_some(true);
                 (saved.key, saved.key_file) = match &self.ssh.key {
                     LoginKey::Agent => (None, None),

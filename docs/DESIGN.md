@@ -45,6 +45,16 @@ Built in task 2.2.
 - **Icon strip:** it has Sessions and the settings so far. The others come with their tasks.
 - **More sections:** `sidebar.rs` stacks and folds them. The first open one takes the free height, and each other open one is 200 high.
 
+## Port forwards in the sidebar
+
+Built in task 3.9. The section shows the forwards of the tab on screen.
+
+- **A row** has a mark, the port, an arrow and the target. The arrow points right when this computer listens, and left when the device does. The number at the right is how many connections are open.
+- **The mark** is filled green when the port is ready, hollow yellow while it starts, hollow red when it failed and hollow gray while the session isn't connected.
+- **A problem** is in red below its row.
+- **Double click** opens the browser, if the target's port is one that web pages use. The right-click menu also copies the address, tries again and removes.
+- **"+"** opens the form in the same place as Quick Connect. Its target field also takes the address of a web page.
+
 ## Tabs
 
 Built in task 1.6. A mark before the name shows what the connection is doing. It is filled while the device can be used, so that color isn't the only difference.

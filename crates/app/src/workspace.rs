@@ -11,7 +11,7 @@ use gpui::{
     WindowOptions, actions, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     tooltip::Tooltip,
@@ -19,6 +19,7 @@ use gpui_kit::component::{
 use settings::SavedSession;
 
 use crate::connection::Connection;
+use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
@@ -27,7 +28,7 @@ use crate::session_log;
 use crate::session_tree::{SessionTree, TreeEvent};
 use crate::session_view::{SessionView, TabStatus};
 use crate::settings_panel::{Dismiss, SettingsPanel};
-use crate::sidebar::{self, Section, sidebar};
+use crate::sidebar::{self, Section, header_button, sidebar};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 use crate::window_state::{self, WindowState};
@@ -161,7 +162,10 @@ pub struct Workspace {
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
     /// Never open together with Quick Connect.
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// Like the settings, never open together with the others.
+    forward_form: Option<(Entity<ForwardForm>, Subscription)>,
     sessions: Entity<SessionTree>,
+    forwards: Entity<ForwardList>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
     menu_tab: Option<usize>,
@@ -227,6 +231,8 @@ impl Workspace {
             active: 0,
             quick_connect: None,
             settings: None,
+            forward_form: None,
+            forwards: cx.new(|_| ForwardList::new()),
             menu_tab: None,
             tab_scroll: ScrollHandle::new(),
             focus,
@@ -292,6 +298,7 @@ impl Workspace {
             Ok(()) => {
                 self.quick_connect = None;
                 self.settings = None;
+                self.forward_form = None;
             }
             Err(error) => {
                 let problem = format!("Could not open \"{}\". {error}", session.name);
@@ -328,7 +335,10 @@ impl Workspace {
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window_state::change(|state| state.sidebar ^= true, cx);
         // What had the keyboard may be gone.
-        if !window_state::get(cx).sidebar && self.quick_connect.is_none() && self.settings.is_none()
+        if !window_state::get(cx).sidebar
+            && self.quick_connect.is_none()
+            && self.settings.is_none()
+            && self.forward_form.is_none()
         {
             self.show_active(window, cx);
         }
@@ -366,6 +376,7 @@ impl Workspace {
         if index != self.active && index < self.tabs.len() {
             self.quick_connect = None;
             self.settings = None;
+            self.forward_form = None;
             self.hide_active(window, cx);
             self.active = index;
             self.show_active(window, cx);
@@ -385,6 +396,7 @@ impl Workspace {
         }
         self.tabs.remove(index);
         if index == self.active {
+            self.forward_form = None;
             self.active = index.min(self.tabs.len().saturating_sub(1));
             self.show_active(window, cx);
         } else if index < self.active {
@@ -414,6 +426,7 @@ impl Workspace {
             return;
         }
         self.settings = None;
+        self.forward_form = None;
         self.hide_active(window, cx);
         let form = cx.new(|cx| QuickConnect::new(window, cx));
         self.show_form(form, window, cx);
@@ -427,6 +440,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings = None;
+        self.forward_form = None;
         if self.quick_connect.is_none() {
             self.hide_active(window, cx);
         }
@@ -475,6 +489,7 @@ impl Workspace {
             return;
         }
         self.quick_connect = None;
+        self.forward_form = None;
         self.hide_active(window, cx);
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
         let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
@@ -489,6 +504,37 @@ impl Workspace {
         self.show_active(window, cx);
     }
 
+    /// Asks for a port to forward through the current tab.
+    fn toggle_forward_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.forward_form.is_some() {
+            self.close_forward_form(window, cx);
+            return;
+        }
+        let Some(view) = self.active_view().cloned() else {
+            return;
+        };
+        self.quick_connect = None;
+        self.settings = None;
+        self.hide_active(window, cx);
+        let (name, is_saved) =
+            view.read_with(cx, |view, cx| (view.name().to_owned(), view.is_saved(cx)));
+        let form = cx.new(|cx| ForwardForm::new(name, is_saved, window, cx));
+        // It closes when another tab comes to the front.
+        let events = cx.subscribe_in(&form, window, move |this, _, event, window, cx| {
+            if let ForwardFormEvent::Add { forward, keep } = event {
+                view.update(cx, |view, cx| view.add_forward(forward.clone(), *keep, cx));
+            }
+            this.close_forward_form(window, cx);
+        });
+        self.forward_form = Some((form, events));
+        cx.notify();
+    }
+
+    fn close_forward_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forward_form = None;
+        self.show_active(window, cx);
+    }
+
     fn zoom(&self, steps: Option<i32>, cx: &mut Context<Self>) {
         if let Some(view) = self.active_view() {
             view.clone().update(cx, |view, cx| view.zoom(steps, cx));
@@ -499,6 +545,7 @@ impl Workspace {
         // Quick Connect and the settings cover the terminal, and have the keyboard.
         if self.quick_connect.is_none()
             && self.settings.is_none()
+            && self.forward_form.is_none()
             && let Some(view) = self.active_view()
         {
             view.clone()
@@ -601,7 +648,19 @@ impl Workspace {
                 .update(cx, |sessions, cx| sessions.buttons(cx)),
             body: self.sessions.clone().into(),
         };
-        let sections = sidebar(vec![sessions], cx);
+        let active = self.active_view().cloned();
+        self.forwards
+            .update(cx, |list, cx| list.show(active.as_ref(), cx));
+        let can_forward = active.is_some_and(|view| view.read(cx).can_forward());
+        let add = header_button("new-forward", IconName::Plus, "Forward a port")
+            .disabled(!can_forward)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_forward_form(window, cx)));
+        let forwards = Section {
+            name: ForwardList::NAME,
+            buttons: vec![add],
+            body: self.forwards.clone().into(),
+        };
+        let sections = sidebar(vec![sessions, forwards], cx);
         let (border, accent) = (cx.theme().border, cx.theme().ring);
         // Wider than the line that it is over, so that it can be grabbed.
         let edge = div()
@@ -921,7 +980,8 @@ impl Render for Workspace {
         };
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let panel = (self.settings.as_ref()).map(|(panel, _)| panel.clone().into_any_element());
-        let overlay = form.or(panel).map(|overlay| {
+        let forward = (self.forward_form.as_ref()).map(|(form, _)| form.clone().into_any_element());
+        let overlay = form.or(panel).or(forward).map(|overlay| {
             div()
                 .absolute()
                 .top_0()
@@ -1272,6 +1332,103 @@ mod tests {
         menu(0., "up enter", cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(sessions(cx), settings::Sessions::default());
+    }
+
+    #[gpui::test]
+    fn forwards_are_added_saved_and_removed(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        // It never answers, so the forwards wait.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = SavedSession {
+            id: "a".into(),
+            name: "gateway".into(),
+            address: "127.0.0.1".into(),
+            settings: settings::SessionSettings {
+                port: Some(listener.local_addr().unwrap().port()),
+                forwards: Some(vec!["8080 to 192.0.2.1:80".parse().unwrap()]),
+                ..settings::SessionSettings::default()
+            },
+            ..SavedSession::default()
+        };
+        cx.update(|_, cx| saved::change(move |all| all.put_session(session.clone()), cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_saved("a", window, cx);
+        });
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[0].view.clone());
+        let wait_for_forwards = |expected: &[&str], cx: &mut VisualTestContext| {
+            let started = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let now: Vec<_> = view.read_with(cx, |view, _| {
+                    let all = view.forwards().iter();
+                    all.map(|known| crate::forwards::to_saved(&known.forward).to_string())
+                        .collect()
+                });
+                if now == expected {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{now:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for_forwards(&["8080 to 192.0.2.1:80"], cx);
+
+        let open_form = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.toggle_forward_form(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.forward_form.is_some())
+        };
+        open_form(cx);
+        cx.simulate_input("192.0.2.2");
+        cx.simulate_keystrokes("enter");
+        assert!(is_open(cx), "a target without a port was taken");
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        open_form(cx);
+        cx.simulate_input("https://192.0.2.2/login");
+        cx.simulate_keystrokes("enter");
+        assert!(!is_open(cx));
+        let both = ["8080 to 192.0.2.1:80", "any to 192.0.2.2:443"];
+        wait_for_forwards(&both, cx);
+
+        // Only what was asked for is saved.
+        let saved = |cx: &mut VisualTestContext| {
+            let forwards = sessions(cx).session("a").unwrap().settings.forwards.clone();
+            let forwards = forwards.into_iter().flatten();
+            forwards.map(|one| one.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(saved(cx), both[..1]);
+        let kept = crate::forwards::from_saved(&"device 90 to [::1]:90".parse().unwrap());
+        view.update(cx, |view, cx| view.add_forward(kept.unwrap(), true, cx));
+        assert_eq!(saved(cx), [both[0], "device 90 to [::1]:90"]);
+        let first = view.read_with(cx, |view, _| view.forwards()[0].id);
+        view.update(cx, |view, cx| view.remove_forward(first, cx));
+        assert_eq!(saved(cx), ["device 90 to [::1]:90"]);
+        wait_for_forwards(&["any to 192.0.2.2:443", "device 90 to [::1]:90"], cx);
+
+        // Editing the session keeps them.
+        workspace.update_in(cx, |workspace, window, cx| {
+            let session = cx
+                .global::<Saved>()
+                .sessions()
+                .session("a")
+                .unwrap()
+                .clone();
+            workspace.edit_session(session, false, window, cx);
+        });
+        cx.simulate_input("renamed");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sessions(cx).session("a").unwrap().name, "renamed");
+        assert_eq!(saved(cx), ["device 90 to [::1]:90"]);
+
+        // The form belongs to its tab.
+        open_form(cx);
+        cx.dispatch_action(CloseTab);
+        assert!(!is_open(cx));
     }
 
     #[gpui::test]

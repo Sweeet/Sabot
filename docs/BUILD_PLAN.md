@@ -87,6 +87,6 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 3.6 | SCP fallback | FILE-12 | A file copies to a device that has no SFTP | To do |
 | 3.7 | Send a text file as typed input | FILE-06 | A config file loads with the session’s paste delays | To do |
 | 3.8 | Movable layout, lock and saved layouts | UI-22 · SESS-07 | The layout and tabs return after a restart | To do |
-| 3.9 | Port forwarding | SSH-20 | A device’s web page opens through a jump host | To do |
+| 3.9 | Port forwarding | SSH-20 | A device’s web page opens through a jump host | Built |
 | 3.10 | Installers, update check, outside security review | APP-08 | The public v1 release is out | To do |
 | 3.11 | Manual speed test on a real desktop, before the release in 3.10 | Goals in the PRD | Results are in the repo, and the PRD targets are confirmed or changed | To do |

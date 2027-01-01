@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine::{
-    Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress, Pattern,
-    Session, Size, Status,
+    Clear, CloseReason, Forward, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress,
+    Pattern, Session, SessionForward, Size, Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
@@ -18,11 +18,12 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::SavedSession;
+use settings::{SavedForward, SavedSession};
 
 use crate::connection::Connection;
 use crate::connection_log;
 use crate::find::{FindBar, FindClosed};
+use crate::forwards;
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent};
@@ -42,6 +43,7 @@ pub struct SessionView {
     terminal: Entity<TerminalView>,
     status: Arc<Status>,
     log: Arc<Vec<Arc<str>>>,
+    forwards: Arc<Vec<SessionForward>>,
     form: Option<Entity<QuestionForm>>,
     paste_form: Option<Entity<PasteForm>>,
     find: Option<Entity<FindBar>>,
@@ -99,6 +101,12 @@ impl SessionView {
         connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
         let session = connection.open(size)?;
         session.set_idle_text(idle_text);
+        if let (Connection::Ssh(_), Some(saved)) = (&connection, saved) {
+            let forwards = saved.settings.forwards.iter().flatten();
+            for forward in forwards.filter_map(forwards::from_saved) {
+                session.add_forward(forward);
+            }
+        }
         Ok(cx.new(|cx| Self::new(connection, session, saved, size, window, cx)))
     }
 
@@ -142,6 +150,7 @@ impl SessionView {
             log_status: None,
             status: session.status(),
             log: session.connection_log(),
+            forwards: session.forwards(),
             _follow: Self::follow(&session, window, cx),
             paste_delays: None,
             paste_form: None,
@@ -194,6 +203,68 @@ impl SessionView {
             Some(LogStatus::Writing(path)) => Some(path),
             _ => None,
         }
+    }
+
+    /// Whether it could ever forward a port.
+    pub fn can_forward(&self) -> bool {
+        matches!(self.connection, Connection::Ssh(_))
+    }
+
+    pub fn is_saved(&self, cx: &App) -> bool {
+        self.saved_session(cx).is_some()
+    }
+
+    pub fn forwards(&self) -> &Arc<Vec<SessionForward>> {
+        &self.forwards
+    }
+
+    /// `keep` saves it with the session, if that is saved.
+    pub fn add_forward(&self, forward: Forward, keep: bool, cx: &mut App) {
+        if keep {
+            let saved = forwards::to_saved(&forward);
+            self.change_saved_forwards(move |all| all.push(saved.clone()), cx);
+        }
+        self.session.add_forward(forward);
+    }
+
+    /// Also from the saved session.
+    pub fn remove_forward(&self, id: u64, cx: &mut App) {
+        if let Some(known) = self.forwards.iter().find(|known| known.id == id) {
+            let saved = forwards::to_saved(&known.forward);
+            let is_kept = (self.saved_session(cx))
+                .and_then(|session| session.settings.forwards.as_ref())
+                .is_some_and(|all| all.contains(&saved));
+            if is_kept {
+                let forget = move |all: &mut Vec<SavedForward>| {
+                    all.retain(|other| *other != saved);
+                };
+                self.change_saved_forwards(forget, cx);
+            }
+        }
+        self.session.remove_forward(id);
+    }
+
+    pub fn restart_forward(&self, id: u64) {
+        self.session.restart_forward(id);
+    }
+
+    fn change_saved_forwards(
+        &self,
+        change: impl Fn(&mut Vec<SavedForward>) + Send + 'static,
+        cx: &mut App,
+    ) {
+        let Some(id) = self.saved.clone() else {
+            return;
+        };
+        let change = move |sessions: &mut settings::Sessions| {
+            if let Some(mut session) = sessions.session(&id).cloned() {
+                let mut forwards = session.settings.forwards.take().unwrap_or_default();
+                change(&mut forwards);
+                session.settings.forwards = Some(forwards).filter(|all| !all.is_empty());
+                sessions.put_session(session);
+            }
+        };
+        saved::change(change, cx);
     }
 
     /// Whether there is anything to log.
@@ -377,6 +448,11 @@ impl SessionView {
         let (status, log) = (self.session.status(), self.session.connection_log());
         if !Arc::ptr_eq(&status, &self.status) || !Arc::ptr_eq(&log, &self.log) {
             (self.status, self.log) = (status, log);
+            cx.notify();
+        }
+        let forwards = self.session.forwards();
+        if !Arc::ptr_eq(&forwards, &self.forwards) {
+            self.forwards = forwards;
             cx.notify();
         }
         let log_status = self.session.log();

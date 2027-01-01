@@ -183,3 +183,12 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A misspelled setting in `sessions.toml` is a mistake,** as in the settings file. The message names the session.
 - **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
 - **An open tab keeps the name of a session that is deleted,** and can still reconnect.
+
+**34. How port forwarding works (2027-01-01).** Choices made while building task 3.9, which the [M3 spec](specs/M3.md) describes:
+
+- **Built before the rest of M3,** because it needs only SSH and the sidebar.
+- **Forwards are added to a session that is open,** not in the session editor. That is where people notice that they need one, and the form can save it for next time.
+- **Saving is off at first.** An open port is a way in, so one that opens with every connection should be a choice.
+- **Any free port is the default.** Nobody has to think of one, and the double click uses it anyway.
+- **Saved as short text,** such as `8443 to 192.0.2.1:443`, because a list of tables inside a session is hard to edit by hand.
+- **A connection from the device is matched to a forward by its port only.** Devices write the address they listen on in different ways.
