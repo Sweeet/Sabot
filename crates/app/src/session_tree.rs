@@ -5,11 +5,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
@@ -35,7 +35,10 @@ pub enum TreeEvent {
     /// Connect to the session with this ID.
     Open(SharedString),
     /// Show the editor.
-    Edit { session: SavedSession, is_new: bool },
+    Edit {
+        session: Box<SavedSession>,
+        is_new: bool,
+    },
     /// Give the keyboard back to the terminal.
     Leave,
 }
@@ -148,6 +151,13 @@ impl SessionTree {
         });
     }
 
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let filter = self.filter.read(cx).focus_handle(cx);
+        let name = (self.renaming.as_ref()).map(|(_, input, _)| input.read(cx).focus_handle(cx));
+        let mut handles = [&self.focus, &filter].into_iter().chain(&name);
+        handles.any(|handle| handle.is_focused(window))
+    }
+
     /// Selects a session or folder and opens the folders around it.
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let sessions = cx.global::<Saved>().sessions().clone();
@@ -240,7 +250,7 @@ impl SessionTree {
     fn edit(&mut self, row: &Row, cx: &mut Context<Self>) {
         let sessions = cx.global::<Saved>().sessions();
         if let Some(session) = sessions.session(&row.id).cloned() {
-            let is_new = false;
+            let (session, is_new) = (Box::new(session), false);
             cx.emit(TreeEvent::Edit { session, is_new });
         }
     }
@@ -260,7 +270,7 @@ impl SessionTree {
             name: name.unwrap_or_default(),
             ..original.clone()
         };
-        let is_new = true;
+        let (session, is_new) = (Box::new(session), true);
         cx.emit(TreeEvent::Edit { session, is_new });
     }
 
@@ -271,7 +281,7 @@ impl SessionTree {
             folder: self.chosen_folder().map(Into::into),
             ..SavedSession::default()
         };
-        let is_new = true;
+        let (session, is_new) = (Box::new(session), true);
         cx.emit(TreeEvent::Edit { session, is_new });
     }
 

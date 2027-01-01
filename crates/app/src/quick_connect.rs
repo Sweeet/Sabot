@@ -203,6 +203,11 @@ impl QuickConnect {
         form
     }
 
+    /// It shows a saved session, instead of connecting once.
+    pub fn is_editing(&self) -> bool {
+        self.edited.is_some()
+    }
+
     pub fn fail(&mut self, error: String, cx: &mut Context<Self>) {
         self.error = Some(error.into());
         cx.notify();

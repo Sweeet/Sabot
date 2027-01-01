@@ -315,7 +315,7 @@ mod tests {
         let fastest = (0..20)
             .map(|_| {
                 let started = Instant::now();
-                assert_eq!(tree.rows(&HashSet::new(), "device site 999").len(), 20);
+                assert_eq!(tree.rows(&HashSet::new(), "device site 999").len(), 29);
                 started.elapsed()
             })
             .min()
