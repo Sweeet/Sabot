@@ -299,3 +299,18 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Saved port forwards come from the folder as one list.** A session that adds or removes one gets a list of its own.
 - **An exported folder takes along what it gets from the folders above it,** because those aren't in the file.
 - **A session's own font that isn't installed is drawn as JetBrains Mono,** without a message, because the file may come from another computer.
+
+**45. How logon steps and jump hosts work (2027-01-01).** Choices made while building task 2.5, beyond the M2 spec:
+
+- **Steps are written with names in braces:** `{user}`, `{password}` and `{tag}` in what is sent, and `{prompt}` or `{reply}` to wait for. Other text in braces is sent as it is.
+- **A wrong password is sent once.** The steps stop when a TL1 device answers `DENY`, and a saved password that didn't work isn't sent again by itself. The app asks instead. Otherwise an account could be locked.
+- **Steps are one list,** like saved port forwards. A session that changes one gets a list of its own instead of the folder's.
+- **The passphrase of a key never goes to a device.** A step that would use it asks instead.
+- **A folder's jump host can be a session in the folder.** That session then connects directly, and so does any other that the folder's setting would lead back to itself. Only a loop that somebody set by hand is refused.
+- **Tabs also share a jump host that failed.** Those that waited for it get the same answer, so it is asked only once.
+- **Old algorithms that are allowed for a jump host** are saved with the jump host, not with the device behind it.
+- **Quick Connect has the jump host but not the steps,** because its form should keep only the basics.
+- **An exported folder takes its jump hosts along,** with the settings they get from their own folders. Without them nothing would connect elsewhere.
+- **Credentials of steps need the same permission in an import** as any other. Where it isn't given, the step asks, and doesn't use the session's credential instead.
+- **Deleting a session says how many others go through it.** They keep the setting, and connecting says that their jump host is gone.
+- **`toml` uses its `preserve_order` feature,** so that steps are written in the order they are read, "wait for" first.

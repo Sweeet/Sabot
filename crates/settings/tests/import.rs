@@ -694,7 +694,7 @@ fn credentials_of_logon_steps_need_the_same_permission() {
         assert_eq!(asked.saved.into_iter().collect::<Vec<_>>(), ["Lab"]);
         assert_eq!(asked.missing.into_iter().collect::<Vec<_>>(), ["Core"]);
         assert_eq!(used(&found.sessions, "a"), [lab, None]);
-        assert_eq!(used(&found.sessions, "b"), [ask.clone()]);
+        assert_eq!(used(&found.sessions, "b"), std::slice::from_ref(&ask));
     }
 
     // What comes into a folder gets its steps, and so their credentials.

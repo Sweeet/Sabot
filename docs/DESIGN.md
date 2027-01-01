@@ -61,7 +61,7 @@ Built in task 3.5. They are in the sidebar for the tab in use, or fill a tab tha
 
 ## Settings from folders
 
-Built in task 2.3. A session, a folder and several sessions are edited in the same form, with the pages Connection and Terminal.
+Built in task 2.3. A session, a folder and several sessions are edited in the same form, with the pages Connection, Logon and Terminal.
 
 - **A row that is set here** has an accent dot before its name and an arrow at the right end that goes back to the folder's value.
 - **A row that isn't** shows the value it gets and where from. A field says so in quiet text, such as "2222, from Lab". The chosen button has a quiet outline instead of the accent, with "from Lab" beside it. A built-in default has no "from".
@@ -79,6 +79,17 @@ Built in task 2.4. The key in the icon strip opens a panel where the settings op
 - **One quiet line at the bottom** says where passwords are kept.
 - **In Quick Connect and the session editor,** "Credential" is a menu under the user name. If the credential has its own user name, the line there says that it is used instead.
 - **The login question** says when a saved password didn't work. "Keep this password until Sabot closes" is a check box under the field, off at first.
+
+## Jump hosts and logon steps
+
+Built in task 2.5.
+
+- **"Jump host"** is a row on the Connection page and in Quick Connect, for SSH and Telnet. It opens a box in the same place that finds saved SSH sessions while you type. Its first row is "None".
+- **The Logon page** has a row for each step, with what to wait for, what to send, and how long to wait. A step that sends a user name or password also has a menu: the session's credential, "Ask me", or a saved credential.
+- **"Enable login" and "TL1 login"** add their steps after the ones that are there. What can be typed in a step is explained in one place under them.
+- **When steps stop,** a note at the top right of the terminal says at which step and why. The terminal stays usable, and the note goes away with Dismiss.
+- **When a step needs a password** that isn't saved, the question is the same form as for a login, with "Send" and "Stop the steps".
+- **Questions for a jump host** name it in their title.
 
 ## Port forwards in the sidebar
 
