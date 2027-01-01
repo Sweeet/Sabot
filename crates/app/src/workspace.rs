@@ -61,7 +61,8 @@ actions!(
         ClearScreen,
         ClearScrollback,
         ClearBoth,
-        SendTextFile
+        SendTextFile,
+        SearchWeb
     ]
 );
 
@@ -522,6 +523,12 @@ impl Workspace {
         }
     }
 
+    fn search_web(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            view.clone().update(cx, |view, cx| view.search_web(cx));
+        }
+    }
+
     /// What can be done with the terminal in use.
     fn terminal_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace = cx.weak_entity();
@@ -530,15 +537,14 @@ impl Workspace {
             .ghost()
             .size(px(22.))
             .tab_stop(false)
-            .tooltip("Find, clear and send")
+            .tooltip("Find, clear, send and search the web")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let (can_clear, is_open) = workspace
-                    .upgrade()
-                    .and_then(|workspace| {
-                        let view = workspace.read(cx).active_view()?.read(cx);
-                        Some((view.can_clear(), view.is_open()))
-                    })
-                    .unwrap_or_default();
+                let workspace = workspace.upgrade();
+                let view = workspace.and_then(|w| w.read(cx).active_view().cloned());
+                let view = view.as_ref().map(|view| view.read(cx));
+                let can_clear = view.is_some_and(SessionView::can_clear);
+                let can_search = view.is_some_and(SessionView::has_selection);
+                let is_open = view.is_some_and(SessionView::is_open);
                 menu.menu("Find", Box::new(Find))
                     .separator()
                     .menu_with_disabled("Clear screen", Box::new(ClearScreen), !can_clear)
@@ -546,6 +552,7 @@ impl Workspace {
                     .menu_with_disabled("Clear both", Box::new(ClearBoth), !can_clear)
                     .separator()
                     .menu_with_disabled("Send text file…", Box::new(SendTextFile), !is_open)
+                    .menu_with_disabled("Search the web", Box::new(SearchWeb), !can_search)
             })
     }
 
@@ -979,6 +986,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SendTextFile, window, cx| {
                 this.send_text_file(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SearchWeb, _, cx| this.search_web(cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close(this.active, window, cx);
             }))
@@ -1793,5 +1801,68 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         cx.simulate_input("$");
         wait_for_screen(&workspace, cx, |s| s.matches.iter().flatten().count() == 1);
+    }
+
+    #[gpui::test]
+    fn links_and_searches_open_in_the_browser(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        // Also where a program uses the mouse.
+        let text = "https://example.com/a?b=c d";
+        let output = format!("\x1b[?1000;1006h{text}");
+        print(&workspace, &mut device, &output, text, cx);
+        let main = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        click(cx, MouseButton::Left, Modifiers::none(), 1);
+        expect(&mut device, "\x1b[<0;1;1M\x1b[<0;1;1m");
+        assert_eq!(cx.opened_url(), None);
+        click(cx, MouseButton::Left, main, 1);
+        assert_eq!(cx.opened_url().unwrap(), "https://example.com/a?b=c");
+        // Letting go somewhere else opens nothing, and the device hears nothing of it.
+        device
+            .write_all(b"\x1b]8;;https://b.com\x07b\x1b]8;;\x07")
+            .unwrap();
+        wait_for_screen(&workspace, cx, |screen| screen.links.len() == 2);
+        cx.simulate_mouse_down(first_cell(), MouseButton::Left, main);
+        let end = first_cell() + point(px(400.), px(0.));
+        cx.simulate_mouse_up(end, MouseButton::Left, main);
+        assert_eq!(cx.opened_url().unwrap(), "https://example.com/a?b=c");
+        cx.simulate_input("k");
+        expect(&mut device, "k");
+
+        print(
+            &workspace,
+            &mut device,
+            "\x1b[?1000l50% up\r\n",
+            "50% up",
+            cx,
+        );
+        click(cx, MouseButton::Left, Modifiers::none(), 3);
+        wait_for_screen(&workspace, cx, |screen| !screen.selection.is_empty());
+        cx.dispatch_action(SearchWeb);
+        let started = Instant::now();
+        let expected = "https://www.google.com/search?q=50%25%20up";
+        while cx.opened_url().as_deref() != Some(expected) {
+            assert!(started.elapsed() < Duration::from_secs(20), "no search");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn highlights_follow_the_settings(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        print(&workspace, &mut device, "is down", "is down", cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            let list = settings::STARTER_LISTS[0].to_owned();
+            cx.update(|_, cx| preferences::toggle_highlights(list, cx));
+        };
+        // Off, and on again.
+        toggle(cx);
+        wait_for_screen(&workspace, cx, |screen| screen.runs[0].len() == 1);
+        toggle(cx);
+        wait_for_screen(&workspace, cx, |screen| screen.runs[0].len() == 2);
     }
 }
