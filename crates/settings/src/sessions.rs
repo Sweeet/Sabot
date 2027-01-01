@@ -156,13 +156,65 @@ impl Sessions {
     /// How many sessions log in with a credential, their own or a folder's.
     pub fn count_using(&self, credential: &str) -> usize {
         let uses = |session: &&SavedSession| {
-            let folder = session.folder.as_deref();
-            let mut folders = folder.into_iter().flat_map(|folder| self.way_up(folder));
-            let own = session.settings.credential.as_ref();
-            let used = own.or_else(|| folders.find_map(|f| f.settings.credential.as_ref()));
+            let used = self.nearest(session, |settings| settings.credential.as_ref());
+            let steps = self.nearest(session, |settings| settings.logon_steps.as_ref());
             used.is_some_and(|used| used == credential)
+                || (steps.into_iter().flatten())
+                    .any(|step| step.credential.as_deref() == Some(credential))
         };
         self.sessions.iter().filter(uses).count()
+    }
+
+    pub fn protocol_of(&self, session: &SavedSession) -> Protocol {
+        (self.nearest(session, |settings| settings.protocol)).unwrap_or_default()
+    }
+
+    /// One setting of a session, without putting all of them together.
+    fn nearest<'a, T>(
+        &'a self,
+        session: &'a SavedSession,
+        get: impl Fn(&'a SessionSettings) -> Option<T>,
+    ) -> Option<T> {
+        get(&session.settings).or_else(|| {
+            let folder = session.folder.as_deref()?;
+            self.way_up(folder).find_map(|folder| get(&folder.settings))
+        })
+    }
+
+    /// The ID of the session that this one goes through, which may have been deleted. A folder's
+    /// jump host can be in the folder itself, so one that leads back here doesn't count.
+    pub fn jump_host_of<'a>(&'a self, session: &'a SavedSession) -> Option<&'a str> {
+        let chosen = |session: &'a SavedSession| {
+            let id = self.nearest(session, |settings| settings.jump_host.as_deref());
+            id.filter(|id| !id.is_empty())
+        };
+        let jump_host = chosen(session)?;
+        if session.settings.jump_host.is_some() {
+            return Some(jump_host);
+        }
+        let mut passed = HashSet::new();
+        let mut at = Some(jump_host);
+        while let Some(id) = at.filter(|id| passed.insert(*id)) {
+            if id == session.id {
+                return None;
+            }
+            at = self.session(id).and_then(chosen);
+        }
+        Some(jump_host)
+    }
+
+    /// How many of these sessions go through one that is only in `before`.
+    pub fn count_cut_off(&self, before: &Self) -> usize {
+        let here: HashSet<&str> = self.sessions.iter().map(|session| &*session.id).collect();
+        let gone: HashSet<&str> = (before.sessions.iter().map(|session| &*session.id))
+            .filter(|id| !here.contains(id))
+            .collect();
+        let through = |session: &&SavedSession| {
+            // Cheap, and enough for almost all of them.
+            let chosen = self.nearest(session, |settings| settings.jump_host.as_deref());
+            chosen.is_some_and(|id| gone.contains(id)) && self.jump_host_of(session) == chosen
+        };
+        self.sessions.iter().filter(through).count()
     }
 
     /// The names from the top down to a folder.
@@ -181,7 +233,8 @@ impl Sessions {
         std::iter::successors(self.folder(folder), next).take(self.folders.len())
     }
 
-    /// A folder with everything in it, or all there is. For an export.
+    /// A folder with everything in it and the jump hosts that it needs, or all there is. For an
+    /// export.
     pub fn part(&self, folder: Option<&str>) -> Self {
         let Some(top) = folder else {
             return self.clone();
@@ -192,7 +245,7 @@ impl Sessions {
             let folder = session.folder.as_ref();
             folder.is_some_and(|folder| inside.contains(folder))
         };
-        Self {
+        let mut part = Self {
             folders: folders
                 .map(|folder| match folder.id == top {
                     // It keeps what it gets from the folders above it, which stay behind.
@@ -205,16 +258,47 @@ impl Sessions {
                 })
                 .collect(),
             sessions: self.sessions.iter().filter(in_folder).cloned().collect(),
+        };
+        // The jump hosts come along, or nothing would connect elsewhere.
+        let mut at = 0;
+        while let Some(session) = part.sessions.get(at) {
+            at += 1;
+            // In here, its folders can differ from what it had.
+            let own = self.session(&session.id).unwrap_or(session);
+            let needed = self.jump_host_of(own).and_then(|id| self.session(id));
+            if let Some(jump_host) = needed
+                && part.session(&jump_host.id).is_none()
+            {
+                let next = self.jump_host_of(jump_host).unwrap_or_default().to_owned();
+                part.sessions.push(SavedSession {
+                    folder: None,
+                    settings: SessionSettings {
+                        jump_host: Some(next).filter(|id| !id.is_empty()),
+                        ..self.settings_of(jump_host)
+                    },
+                    ..jump_host.clone()
+                });
+            }
         }
+        part
     }
 
     /// Replaces every credential, or drops it if there is nothing to replace it with.
     pub(crate) fn change_credentials(&mut self, mut change: impl FnMut(&str) -> Option<String>) {
-        let mut dropped = |settings: &mut SessionSettings| match settings.credential.as_deref() {
-            None | Some("") => false,
-            Some(old) => {
-                settings.credential = change(old);
-                settings.credential.is_none()
+        let mut dropped = |settings: &mut SessionSettings| {
+            for step in settings.logon_steps.iter_mut().flatten() {
+                let old = step.credential.take_if(|id| !id.is_empty());
+                if let Some(old) = old {
+                    // Without one it would use the session's, which was never meant for it.
+                    step.credential = change(&old).or_else(|| Some(String::new()));
+                }
+            }
+            match settings.credential.as_deref() {
+                None | Some("") => false,
+                Some(old) => {
+                    settings.credential = change(old);
+                    settings.credential.is_none()
+                }
             }
         };
         let folders: Vec<_> = (self.folders.iter_mut().enumerate())
@@ -241,15 +325,30 @@ impl Sessions {
         let ids: HashSet<&str> = folders.iter().map(|folder| folder.id.as_str()).collect();
         let last = &self.sessions[self.sessions.len() - count..];
         let places: HashSet<_> = (last.iter())
-            .filter(|session| session.settings.credential.is_none())
-            .filter_map(|session| session.folder.as_deref())
+            .filter_map(|session| {
+                let settings = &session.settings;
+                let gets = (
+                    settings.credential.is_none(),
+                    settings.logon_steps.is_none(),
+                );
+                Some((session.folder.as_deref()?, gets))
+            })
             .collect();
-        let credential = |place| {
+        let credentials = |(place, (login, steps))| {
             let inherited = self.inherited(Some(place), None);
-            let from = inherited.from.get(&Setting::Credential)?;
-            (inherited.settings.credential).filter(|id| !id.is_empty() && ids.contains(&**from))
+            let is_from = |setting| {
+                let from = inherited.from.get(&setting);
+                from.is_some_and(|from| ids.contains(&**from))
+            };
+            let login = login && is_from(Setting::Credential);
+            let steps = steps && is_from(Setting::LogonSteps);
+            let of_steps = (inherited.settings.logon_steps.into_iter().flatten())
+                .filter(move |_| steps)
+                .filter_map(|step| step.credential);
+            (inherited.settings.credential.filter(|_| login).into_iter()).chain(of_steps)
         };
-        places.into_iter().filter_map(credential).collect()
+        let all = places.into_iter().flat_map(credentials);
+        all.filter(|id| !id.is_empty()).collect()
     }
 
     /// Writes them to a file of their own, which can be imported again. Credentials are there by
@@ -359,6 +458,26 @@ impl Sessions {
                     return Err(format!("the folder \"{name}\" is inside itself"));
                 }
                 at = *next;
+            }
+        }
+        self.check_jump_hosts()
+    }
+
+    /// The error is the rest of a sentence, without its period.
+    pub fn check_jump_hosts(&self) -> Result<(), String> {
+        // What a folder says can't lead back here. See [`Self::jump_host_of`].
+        let jump_hosts: HashMap<&str, &str> = (self.sessions.iter())
+            .filter_map(|session| Some((&*session.id, session.settings.jump_host.as_deref()?)))
+            .collect();
+        for session in &self.sessions {
+            let (mut at, mut steps) = (jump_hosts.get(&*session.id), 0);
+            while let Some(jump_host) = at {
+                steps += 1;
+                if *jump_host == session.id || steps > jump_hosts.len() {
+                    let name = &session.name;
+                    return Err(format!("the jump hosts of \"{name}\" lead back to it"));
+                }
+                at = jump_hosts.get(jump_host);
             }
         }
         Ok(())

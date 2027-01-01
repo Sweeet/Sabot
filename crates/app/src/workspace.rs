@@ -2254,6 +2254,87 @@ pub mod tests {
     }
 
     #[gpui::test]
+    fn jump_hosts_and_logon_steps_are_edited(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        for name in ["gw", "inner", "rtr"] {
+            save_device(name, name, "192.0.2.1", cx);
+        }
+        let make_ssh = |all: &mut settings::Sessions| {
+            for session in &mut all.sessions {
+                session.settings = settings::SessionSettings::default();
+            }
+        };
+        cx.update(|_, cx| saved::change(make_ssh, cx));
+        let edit = |id: &str, cx: &mut VisualTestContext| {
+            let session = Box::new(sessions(cx).session(id).unwrap().clone());
+            workspace.update_in(cx, |workspace, window, cx| {
+                let is_new = false;
+                workspace.edit(Editing::Session { session, is_new }, window, cx);
+            });
+            workspace.read_with(cx, |workspace, _| {
+                workspace.quick_connect.as_ref().unwrap().0.clone()
+            })
+        };
+        let choose = |form: &Entity<QuickConnect>, name: &str, cx: &mut VisualTestContext| {
+            form.update_in(cx, |form, window, cx| form.pick_jump_host(window, cx));
+            cx.run_until_parked();
+            cx.simulate_input(name);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some())
+        };
+        let accept = |form: &Entity<QuickConnect>, cx: &mut VisualTestContext| {
+            form.update(cx, |form, cx| form.accept(cx));
+            cx.run_until_parked();
+        };
+        let jump_host = |id: &str, cx: &mut VisualTestContext| {
+            sessions(cx).session(id).unwrap().settings.jump_host.clone()
+        };
+
+        let form = edit("inner", cx);
+        choose(&form, "gw", cx);
+        accept(&form, cx);
+        assert!(!is_open(cx));
+        assert_eq!(jump_host("inner", cx).as_deref(), Some("gw"));
+        // One that leads back is refused, and the form stays.
+        let form = edit("gw", cx);
+        choose(&form, "inner", cx);
+        accept(&form, cx);
+        assert!(is_open(cx));
+        assert_eq!(jump_host("gw", cx), None);
+        // Escape closes only the box that finds one.
+        form.update_in(cx, |form, window, cx| form.pick_jump_host(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(is_open(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+
+        let form = edit("rtr", cx);
+        let rows = form.read_with(cx, |form, _| form.step_rows());
+        rows.update_in(cx, |rows, window, cx| {
+            rows.add(vec![crate::logon::step("login:", "{user}\\")], window, cx);
+        });
+        cx.run_until_parked();
+        rows.update_in(cx, |rows, window, cx| {
+            rows.add(crate::logon::enable_login(), window, cx);
+        });
+        cx.run_until_parked();
+        accept(&form, cx);
+        let steps = sessions(cx)
+            .session("rtr")
+            .unwrap()
+            .settings
+            .logon_steps
+            .clone();
+        let steps = steps.unwrap();
+        assert_eq!((&*steps[0].send, &*steps[1].send), ("{user}\\", "enable\r"));
+        assert_eq!(steps.len(), 4);
+    }
+
+    #[gpui::test]
     fn forwards_are_added_saved_and_removed(cx: &mut TestAppContext) {
         let (workspace, cx) = open_window(cx);
         // It never answers, so the forwards wait.

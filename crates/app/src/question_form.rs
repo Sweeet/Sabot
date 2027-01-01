@@ -22,8 +22,9 @@ use crate::panel::{key_line, panel, small_button};
 use crate::theme::{FONT, TEXT_SIZE, YELLOW};
 
 pub enum QuestionFormEvent {
-    /// A new connection to the same device needs them too.
-    OldAlgorithmsAllowed,
+    /// A new connection to the same device needs them too. With the ID of the jump host, if it is
+    /// one.
+    OldAlgorithmsAllowed(Option<String>),
     /// This was sent, and should be kept until the app closes if it is right.
     Keep(Asked, Secret),
     /// Send the saved password after all.
@@ -40,6 +41,8 @@ pub struct Extras {
     pub note: Option<String>,
     /// There is a saved password that wasn't sent.
     pub offers_saved: bool,
+    /// What the jump host is called that asks, if it isn't the device itself.
+    pub jump_host: Option<String>,
 }
 
 pub struct QuestionForm {
@@ -69,6 +72,9 @@ impl QuestionForm {
                 .collect(),
             Question::Passphrase { .. } => {
                 vec![cx.new(|cx| InputState::new(window, cx).masked(true))]
+            }
+            Question::Logon(value) => {
+                vec![cx.new(|cx| InputState::new(window, cx).masked(value.hidden))]
             }
         };
         let enter = (inputs.iter().enumerate())
@@ -145,7 +151,8 @@ impl QuestionForm {
 
     fn allow_old_algorithms(&mut self, cx: &mut Context<Self>) {
         self.answer(Answer::AllowOldAlgorithms);
-        cx.emit(QuestionFormEvent::OldAlgorithmsAllowed);
+        let jump_host = self.asked.jump_host.clone();
+        cx.emit(QuestionFormEvent::OldAlgorithmsAllowed(jump_host));
     }
 
     fn answer(&self, answer: Answer) {
@@ -155,8 +162,24 @@ impl QuestionForm {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            self.session.close();
+            self.cancel();
             cx.stop_propagation();
+        }
+    }
+
+    /// The terminal is open already when the logon steps ask, so it stays open.
+    fn cancel(&self) {
+        match self.asked.question {
+            Question::Logon(_) => self.session.stop_logon(),
+            _ => self.session.close(),
+        }
+    }
+
+    /// For the title, where `device` is its address.
+    fn who(&self, device: &str) -> String {
+        match &self.extras.jump_host {
+            Some(name) => format!("the jump host {name} ({device})"),
+            None => device.into(),
         }
     }
 
@@ -193,8 +216,17 @@ impl QuestionForm {
     }
 
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
-        small_button("cancel", "Cancel").on_click(cx.listener(|this, _, _, _| this.session.close()))
+        small_button("cancel", "Cancel").on_click(cx.listener(|this, _, _, _| this.cancel()))
     }
+}
+
+/// A name such as "the jump host Lab" can start it.
+fn sentence(who: &str, what: &str) -> String {
+    let who = match who.strip_prefix("the ") {
+        Some(rest) => format!("The {rest}"),
+        None => who.into(),
+    };
+    format!("{who} {what}")
 }
 
 fn field(label: String, input: &Entity<InputState>) -> impl IntoElement {
@@ -221,7 +253,7 @@ impl Render for QuestionForm {
                         cx.listener(move |this, _, _, _| this.answer(Answer::TrustKey { save })),
                     )
                 };
-                panel(format!("First connection to {device}"), cx)
+                panel(format!("First connection to {}", self.who(device)), cx)
                     .child("Check that this is the right device's key. No login has been sent yet.")
                     .child(key_line("Key", key, cx))
                     .child(
@@ -233,7 +265,7 @@ impl Render for QuestionForm {
             }
             Question::AllowOldAlgorithms { device, needed } => {
                 let names: Vec<&str> = needed.iter().map(|old| &*old.name).collect();
-                panel(format!("{device} needs old algorithms"), cx)
+                panel(sentence(&self.who(device), "needs old algorithms"), cx)
                     .child(
                         "They are weak, so someone on the network may be able to read the session. \
                          Allow them only if you have to.",
@@ -245,7 +277,10 @@ impl Render for QuestionForm {
                             .child(names.join(", ")),
                     )
                     .when(self.extras.is_saved, |panel| {
-                        panel.child("Your choice is saved with this session.")
+                        panel.child(match self.extras.jump_host {
+                            Some(_) => "Your choice is saved with the jump host.",
+                            None => "Your choice is saved with this session.",
+                        })
                     })
                     .child(
                         buttons
@@ -286,7 +321,7 @@ impl Render for QuestionForm {
             }
             Question::Login(login) => {
                 let fields = login.prompts.iter().zip(&self.inputs);
-                panel(format!("Log in to {}", login.device), cx)
+                panel(format!("Log in to {}", self.who(&login.device)), cx)
                     .children(
                         (login.notice.clone())
                             .map(|notice| div().text_color(cx.theme().danger).child(notice)),
@@ -313,6 +348,29 @@ impl Render for QuestionForm {
                             )
                             .children(self.saved_button(cx))
                             .child(self.cancel_button(cx)),
+                    )
+            }
+            Question::Logon(value) => {
+                let what = match value.hidden {
+                    true => "The logon steps need a password",
+                    false => "The logon steps need a user name",
+                };
+                panel(what, cx)
+                    .children(self.note())
+                    .children((self.inputs.iter()).map(|input| field(value.text.clone(), input)))
+                    .children(self.keep_box(cx))
+                    .child(
+                        buttons
+                            .child(
+                                small_button("send", "Send")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                            )
+                            .children(self.saved_button(cx))
+                            .child(
+                                small_button("cancel", "Stop the steps")
+                                    .on_click(cx.listener(|this, _, _, _| this.cancel())),
+                            ),
                     )
             }
         };

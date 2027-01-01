@@ -65,12 +65,12 @@ Joe tests on Windows. These fill the biggest gaps:
 | 305 | Fail a login on purpose, such as with a wrong password or port. Then press "Show log" and copy it | The short message is enough to know what went wrong and what to try. The log adds the details, and the copy has every line | 1.12 |
 | 306 | Log in with a PuTTY key (PPK) and an OpenSSH key, each with a passphrase | Both work | 1.2 |
 | 307 | Log in with a key from an agent: Pageant, the Windows OpenSSH agent, or the one on a Mac or Linux | It works without asking for the key's passphrase | 1.2 |
-| 308 | Reach a device through one jump host, then through two | It logs in without extra steps, including the enable password | 2.5 |
+| 308 | Edit a session, set its jump host to a saved SSH session, and add "Enable login" under Logon. Connect. Then give the jump host one of its own | It logs in through one and through two, including the enable password. Questions name the jump host they are for | 2.5 |
 | 309 | Connect to a jump host over SSH. Under "Port forwards" in the sidebar, press +, paste the address of a device's web page and add it. Double-click the new row, and type in the terminal while the page loads | The page loads in your browser, perhaps after a warning about its certificate, and typing stays quick | 3.9 |
 | 314 | Save a forward with a session, disconnect and reconnect, then restart the app and open the session again | The forward is ready each time, without adding it again | 3.9 |
 | 315 | Add a forward through a network device instead of a server | It works, or the row says that the device doesn't allow it | 3.9 |
 | 310 | Connect over SSH to a device that lets SSH in without a password and asks for a login afterwards, and log in by hand | The app asks for no SSH password, and the device's own login works in the terminal | 1.1 |
-| 311 | Set up logon steps for a device that asks for a login after SSH has connected. If you have one that also asks during SSH, try that too | You end up logged in without typing, and no password shows | 2.5 |
+| 311 | For a device that asks for a login after SSH has connected, set up steps in the session's Logon page, by "TL1 login" if it is a TL1 device. If you have one that also asks during SSH, try that too, with two credentials | You end up logged in without typing, and no password shows | 2.5 |
 | 312 | With several keys in the agent, connect to a device that takes only a password | You get to the password. If the device hangs up first, the message says that it refused some keys, and "None" under Key in Quick Connect helps | 1.2 |
 | 313 | Set Pageant to confirm each use of a key, connect, and wait a while before you agree | Other tabs stay quick meanwhile, and the login goes on after you agree | 1.2 |
 
@@ -141,6 +141,9 @@ Joe tests on Windows. These fill the biggest gaps:
 | 740 | Put a few devices in a folder. Right-click the folder, choose Edit, and set a user name and a background color. Then give one device its own user name | All of them use the folder's values, open tabs change color at once, and the one device keeps its own. Its editor says where each value comes from | 2.3 |
 | 741 | Select several sessions with Ctrl and Shift, right-click and choose Edit. Change one thing and look at the sessions again | The number in the form is right, and nothing else has changed | 2.3 |
 | 742 | Edit the folder with your production devices, and under Terminal, choose red next to "Mark". Give your lab folder another color, and work with both open for a day, also side by side | You always know which device is in production without reading its name, the text in the tabs is readable, and the color doesn't get in the way | 2.8 |
+| 744 | Open two tabs through the same jump host, then close one. Then disconnect or restart the jump host | The second tab opens faster and stays open when the first closes. Losing the jump host closes it with a message that names the jump host | 2.5 |
+| 745 | Put a wrong password in the credential of a logon step. Use a lab device that doesn't lock accounts | The password is sent once. The steps stop, a line says at which step, and you can go on by hand | 2.5 |
+| 746 | Connect to a device with logon steps, and type something before they are done | The steps stop at once, and nothing is mixed into what you typed | 2.5 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
 | 716 | Save a credential, use it in two sessions, then change its password once. Delete it at the end | Both sessions log in with the new password. Deleting says that two sessions use it, and they ask for a password afterwards | 2.4 |
 | 717 | Save a wrong password and connect. Use a lab device that doesn't lock accounts | It is tried once. You are asked, and the message names the credential | 2.4 |

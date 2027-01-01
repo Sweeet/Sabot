@@ -125,9 +125,11 @@ async fn each_line_waits_for_a_prompt() {
     assert_eq!(next_text(&mut link).await, "one\r");
     session.cancel_paste();
     print(&link, "one\r\nr1# ").await;
-    session.paste("new", NONE).unwrap();
-    assert_eq!(next_text(&mut link).await, "\x1b[200~");
-    assert_eq!(next_text(&mut link).await, "new");
+    // It goes in pieces, whether the other one has been cancelled yet or not.
+    session.paste("new\nmore", line_delay(1)).unwrap();
+    for piece in ["\x1b[200~", "new\r", "more", "\x1b[201~"] {
+        assert_eq!(next_text(&mut link).await, piece);
+    }
 }
 
 /// Reports what is left to report.

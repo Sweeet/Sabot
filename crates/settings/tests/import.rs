@@ -477,6 +477,39 @@ fn an_exported_folder_keeps_what_it_gets_from_above() {
 }
 
 #[test]
+fn jump_hosts_still_lead_to_the_same_session_after_an_import() {
+    let text = "[[folder]]\nid = \"f\"\nname = \"Lab\"\njump_host = \"a\"\n\
+        [[session]]\nid = \"a\"\nname = \"Jump\"\naddress = \"192.0.2.1\"\n\
+        [[session]]\nid = \"b\"\nname = \"B\"\naddress = \"192.0.2.2\"\nfolder = \"f\"\n\
+        [[session]]\nid = \"c\"\nname = \"C\"\naddress = \"192.0.2.3\"\njump_host = \"a\"\n\
+        [[session]]\nid = \"d\"\nname = \"D\"\naddress = \"192.0.2.3\"\njump_host = \"here\"\n";
+    let found = sessions(text.as_bytes());
+    let goes_through = |all: &Sessions, name: &str| {
+        let session = all.sessions.iter().find(|session| session.name == name);
+        all.jump_host_of(session.unwrap()).map(str::to_owned)
+    };
+    let id = |all: &Sessions| {
+        let jump = all.sessions.iter().find(|session| session.name == "Jump");
+        jump.map(|session| session.id.clone())
+    };
+    // Also if the jump host is here already, with another ID.
+    let mut here = Sessions::default();
+    here.put_session(SavedSession {
+        id: "mine".into(),
+        name: "Jump".into(),
+        address: "192.0.2.1".into(),
+        ..SavedSession::default()
+    });
+    for mut all in [Sessions::default(), here] {
+        all.import(&found.sessions, &Destination::Folder(None));
+        assert!(id(&all).is_some_and(|id| id != "a"));
+        assert_eq!(goes_through(&all, "B"), id(&all));
+        assert_eq!(goes_through(&all, "C"), id(&all));
+        assert_eq!(goes_through(&all, "D").as_deref(), Some("here"));
+    }
+}
+
+#[test]
 fn credentials_go_by_name_and_only_when_allowed() {
     let credentials = |all: &[(&str, &str)]| {
         let all = all.iter().map(|(id, name)| Credential {
@@ -517,6 +550,28 @@ fn credentials_go_by_name_and_only_when_allowed() {
             .collect();
         assert_eq!(used, [linked, None, None]);
     }
+}
+
+#[test]
+fn an_exported_folder_takes_its_jump_hosts_along() {
+    let text = "[[folder]]\nid = \"f\"\nname = \"Lab\"\njump_host = \"b\"\n\
+        [[folder]]\nid = \"g\"\nname = \"Jumps\"\nuser = \"admin\"\n\
+        [[session]]\nid = \"a\"\nname = \"A\"\naddress = \"192.0.2.1\"\nfolder = \"g\"\n\
+        [[session]]\nid = \"b\"\nname = \"B\"\naddress = \"192.0.2.2\"\nfolder = \"g\"\njump_host = \"a\"\n\
+        [[session]]\nid = \"c\"\nname = \"C\"\naddress = \"192.0.2.3\"\nfolder = \"f\"\n\
+        [[session]]\nid = \"d\"\nname = \"D\"\naddress = \"192.0.2.4\"\nfolder = \"g\"\n";
+    let all = sessions(text.as_bytes()).sessions;
+    let lab = all.folders.iter().find(|folder| folder.name == "Lab");
+    let part = all.part(Some(&lab.unwrap().id));
+    let names: Vec<_> = part.sessions.iter().map(|session| &*session.name).collect();
+    assert_eq!(names, ["C", "B", "A"]);
+    let [c, b, a] = &part.sessions[..] else {
+        panic!("{part:?}");
+    };
+    assert_eq!(part.jump_host_of(c), Some(&*b.id));
+    assert_eq!(part.jump_host_of(b), Some(&*a.id));
+    assert_eq!(part.jump_host_of(a), None);
+    assert_eq!(part.settings_of(a).user.as_deref(), Some("admin"));
 }
 
 #[test]
@@ -594,4 +649,60 @@ fn an_import_tells_which_credentials_it_gets_from_folders_here() {
         let used = all.credentials_from(&before, added.sessions);
         assert_eq!(used.into_iter().collect::<Vec<_>>(), expected, "{to:?}");
     }
+}
+
+#[test]
+fn credentials_of_logon_steps_need_the_same_permission() {
+    let credential = |id: &str, name: &str| Credential {
+        id: id.into(),
+        name: name.into(),
+        ..Credential::default()
+    };
+    let here = Credentials {
+        all: vec![credential("id1", "Lab"), credential("id2", "Core")],
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("lab.toml");
+    let text = "[[folder]]\nid = \"f\"\nname = \"Lab\"\n\
+        logon_steps = [{ send = \"{password}\", credential = \"id1\" }, { send = \"{password}\" }]\n\
+        [[session]]\nid = \"a\"\nname = \"a\"\naddress = \"192.0.2.1\"\nfolder = \"f\"\n\
+        [[session]]\nid = \"b\"\nname = \"b\"\naddress = \"192.0.2.2\"\n\
+        logon_steps = [{ send = \"{password}\", credential = \"id2\" }]\n";
+    let all = sessions(text.as_bytes()).sessions;
+    all.export(&path, &here).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"Lab\"") && text.contains("\"Core\""));
+    assert!(!text.contains("id1") && !text.contains("id2"), "{text}");
+
+    let there = Credentials {
+        all: vec![credential("x", "Lab")],
+    };
+    let used = |all: &Sessions, name: &str| -> Vec<_> {
+        let session = all.sessions.iter().find(|session| session.name == name);
+        let steps = all.settings_of(session.unwrap()).logon_steps;
+        steps
+            .unwrap()
+            .into_iter()
+            .map(|step| step.credential)
+            .collect()
+    };
+    // One that is dropped must not become the session's, so it is asked for.
+    let ask = Some(String::new());
+    for (allowed, lab) in [(false, ask.clone()), (true, Some("x".into()))] {
+        let mut found = sessions(text.as_bytes());
+        let asked = found.link_credentials(&there, allowed);
+        assert_eq!(asked.saved.into_iter().collect::<Vec<_>>(), ["Lab"]);
+        assert_eq!(asked.missing.into_iter().collect::<Vec<_>>(), ["Core"]);
+        assert_eq!(used(&found.sessions, "a"), [lab, None]);
+        assert_eq!(used(&found.sessions, "b"), std::slice::from_ref(&ask));
+    }
+
+    // What comes into a folder gets its steps, and so their credentials.
+    let text = "[[session]]\nid = \"c\"\nname = \"c\"\naddress = \"192.0.2.3\"\n";
+    let found = sessions(text.as_bytes()).sessions;
+    let mut into = all.clone();
+    let lab = into.folders[0].id.clone();
+    let added = into.import(&found, &Destination::Folder(Some(lab)));
+    let used = into.credentials_from(&all.folders, added.sessions);
+    assert_eq!(used.into_iter().collect::<Vec<_>>(), ["id1"]);
 }

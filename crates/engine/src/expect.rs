@@ -40,6 +40,8 @@ pub enum Expected {
     KnownPrompt(String),
     /// The whole reply to the TL1 command with this tag.
     Tl1Reply { tag: String },
+    /// Nothing was printed for this long, counted from when waiting started.
+    Quiet(Duration),
 }
 
 /// What was found.
@@ -91,6 +93,7 @@ pub struct Expect {
 
 struct Request {
     search: Search,
+    asked_at: Instant,
     /// `None` for no limit.
     until: Option<Instant>,
     answer: oneshot::Sender<Result<Matched, NoMatch>>,
@@ -130,9 +133,11 @@ impl Expect {
     ) -> Result<Matched, NoMatch> {
         let search = Search::new(expected)?;
         let (answer, matched) = oneshot::channel();
-        let until = Instant::now().checked_add(at_most);
+        let asked_at = Instant::now();
+        let until = asked_at.checked_add(at_most);
         let request = Request {
             search,
+            asked_at,
             until,
             answer,
         };
@@ -181,6 +186,10 @@ async fn read(
     let mut pieces = Vec::with_capacity(OUTPUT_QUEUE);
     loop {
         let until = waiting.as_ref().and_then(|request| request.until);
+        let pause = waiting.as_ref().and_then(|request| {
+            let (_, pause) = request.search.pause?;
+            heard_at.max(request.asked_at).checked_add(pause)
+        });
         tokio::select! {
             biased;
             request = requests.recv() => match request {
@@ -209,13 +218,17 @@ async fn read(
                 unread.take_lines();
             }
             () = sleep_until(heard_at + QUIET), if waiting.is_some() && open && !looked => {}
+            () = sleep_until(pause.unwrap_or(heard_at)), if pause.is_some() && open => {}
             () = sleep_until(until.unwrap_or(heard_at)), if until.is_some() => {}
         }
         if let Some(mut request) = waiting.take() {
             let now = Instant::now();
             let quiet = open && output.is_empty() && now >= heard_at + QUIET;
             looked |= quiet;
-            if let Some(hit) = request.search.look(&unread, quiet) {
+            let paused = open && output.is_empty() && pause.is_some_and(|pause| now >= pause);
+            let found = (request.search.look(&unread, quiet))
+                .or_else(|| request.search.pause_ended(&unread, paused));
+            if let Some(hit) = found {
                 let _ = request.answer.send(Ok(unread.take(hit)));
             } else if !open {
                 let _ = request.answer.send(Err(NoMatch::Closed));
@@ -380,10 +393,14 @@ enum Wanted {
     Prompt,
     KnownPrompt(String),
     Tl1Reply(Tl1Search),
+    /// See [`Search::pause`].
+    Quiet,
 }
 
 struct Search {
     wanted: Vec<Wanted>,
+    /// The index and the length of the shortest [`Expected::Quiet`].
+    pause: Option<(usize, Duration)>,
     /// The next line to look at. The ones before it have nothing.
     next: usize,
 }
@@ -410,9 +427,15 @@ impl Search {
                 Expected::Prompt => Wanted::Prompt,
                 Expected::KnownPrompt(prompt) => Wanted::KnownPrompt(prompt.trim_end().into()),
                 Expected::Tl1Reply { tag } => Wanted::Tl1Reply(Tl1Search::new(tag)),
+                Expected::Quiet(_) => Wanted::Quiet,
             })
         });
+        let pauses = (expected.iter().enumerate()).filter_map(|(index, expected)| match expected {
+            Expected::Quiet(pause) => Some((index, *pause)),
+            _ => None,
+        });
         Ok(Self {
+            pause: pauses.min_by_key(|(_, pause)| *pause),
             wanted: wanted.collect::<Result<_, _>>()?,
             next: 0,
         })
@@ -439,6 +462,29 @@ impl Search {
             return None;
         }
         self.look_at(&unread.text.before_cursor(), state, unread)
+    }
+
+    /// Everything so far is read, if the device was quiet for long enough.
+    fn pause_ended(&self, unread: &Unread, paused: bool) -> Option<Hit> {
+        let (index, _) = self.pause.filter(|_| paused)?;
+        let before = unread.text.before_cursor();
+        let end = Position {
+            line: unread.last(),
+            // As in `Unread::new`.
+            column: if before.trim().is_empty() {
+                0
+            } else {
+                before.len()
+            },
+        };
+        Some(Hit {
+            index,
+            start: end,
+            end,
+            captures: vec![],
+            reply: None,
+            is_new_prompt: false,
+        })
     }
 
     /// Looks at the line `self.next`.
@@ -487,6 +533,7 @@ impl Search {
                         continue;
                     }
                 }
+                Wanted::Quiet => continue,
                 Wanted::Tl1Reply(search) => {
                     // The rest of a line that was partly read isn't the start of a message.
                     let line = if from == 0 { line } else { "" };

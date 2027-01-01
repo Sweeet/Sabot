@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{Backspace, Colors, SavedForward, Settings};
+use crate::{Backspace, Colors, SavedForward, SavedStep, Settings};
 
 /// How a session connects, and how its terminal looks and works. What isn't set comes from the
 /// folder, then from the folders above it, then from `settings.toml` or the default.
@@ -83,6 +83,14 @@ pub struct SessionSettings {
     /// The ID of a saved credential. Empty for none, where a folder has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
+    /// The ID of a saved SSH session that SSH and Telnet connections go through. Empty for none,
+    /// where a folder has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump_host: Option<String>,
+    /// What to wait for and send once the device is ready. An empty list for none, where a folder
+    /// has some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logon_steps: Option<Vec<SavedStep>>,
     /// Ports that are forwarded whenever the session connects over SSH.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forwards: Option<Vec<SavedForward>>,
@@ -124,6 +132,8 @@ pub enum Setting {
     Font,
     FontSize,
     Credential,
+    JumpHost,
+    LogonSteps,
     Forwards,
     AutoReconnect,
     Mark,
@@ -135,7 +145,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    const MOST: [Self; 30] = [
+    const MOST: [Self; 32] = [
         Self::Protocol,
         Self::Port,
         Self::User,
@@ -160,6 +170,8 @@ impl Setting {
         Self::Font,
         Self::FontSize,
         Self::Credential,
+        Self::JumpHost,
+        Self::LogonSteps,
         Self::Forwards,
         Self::AutoReconnect,
         Self::Mark,
@@ -202,6 +214,8 @@ macro_rules! with_field {
             Setting::Font => $do!(font),
             Setting::FontSize => $do!(font_size),
             Setting::Credential => $do!(credential),
+            Setting::JumpHost => $do!(jump_host),
+            Setting::LogonSteps => $do!(logon_steps),
             Setting::Forwards => $do!(forwards),
             Setting::AutoReconnect => $do!(auto_reconnect),
             Setting::Mark => $do!(mark),

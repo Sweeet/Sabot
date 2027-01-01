@@ -2,12 +2,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use engine::{
-    Agent, DataBits, Enter, FlowControl, IdleText, KnownHosts, LocalEcho, LocalShell, LoginKey,
-    Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh, SshAddress, SshSettings,
-    StopBits, Telnet, TelnetAddress, TerminalName, Transport, create_terminal,
+    Agent, DataBits, Enter, FlowControl, IdleText, JumpHost, KnownHosts, LocalEcho, LocalShell,
+    LoginKey, Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh, SshAddress,
+    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, create_terminal,
 };
 
 use settings::{
@@ -88,6 +89,7 @@ impl Settings {
                     agents: Agent::on_this_computer(),
                     terminal: TerminalName::default(),
                     files_only: self.files_only,
+                    jump: None,
                 };
                 Ok(Connection::Ssh(ssh, self.credential.clone()))
             }
@@ -100,6 +102,7 @@ impl Settings {
                     address,
                     enter: self.enter,
                     terminal: TerminalName::default(),
+                    jump: None,
                 };
                 Ok(Connection::Telnet(telnet, self.local_echo))
             }
@@ -218,6 +221,33 @@ impl AddressParts {
     }
 }
 
+/// `passed` has the IDs of the ones after it.
+fn saved_jump_host<'a>(
+    id: &'a str,
+    all: &'a Sessions,
+    passed: &mut Vec<&'a str>,
+) -> Result<JumpHost, String> {
+    let session = (all.session(id))
+        .ok_or("Its jump host was deleted. Edit the session and choose another one, or none.")?;
+    let name = session.name.clone();
+    // Saving refuses this, so it is only a safeguard.
+    if passed.contains(&id) {
+        return Err(format!("The jump hosts of \"{name}\" lead back to it."));
+    }
+    passed.push(id);
+    let settings = Settings::from(&all.settings_of(session));
+    let Connection::Ssh(mut ssh, _) = settings.connect_to(&session.address)? else {
+        return Err(format!(
+            "\"{name}\" can't be a jump host, because it doesn't use SSH."
+        ));
+    };
+    if let Some(next) = all.jump_host_of(session) {
+        ssh.jump = Some(Arc::new(saved_jump_host(next, all, passed)?));
+    }
+    let id = id.into();
+    Ok(JumpHost { id, name, ssh })
+}
+
 fn wrong(address: &str) -> String {
     format!("\"{address}\" is not an address.")
 }
@@ -229,7 +259,43 @@ impl Connection {
         all: &Sessions,
     ) -> Result<(Self, Option<IdleText>), String> {
         let settings = Settings::from(&all.settings_of(session));
-        Ok((settings.connect_to(&session.address)?, settings.idle_text))
+        let mut connection = settings.connect_to(&session.address)?;
+        if let Some(jump_host) = all.jump_host_of(session) {
+            connection.go_through(jump_host, all)?;
+        }
+        Ok((connection, settings.idle_text))
+    }
+
+    /// Connects through a saved session, with its own settings and the ones it goes through. Only
+    /// SSH and Telnet can.
+    pub fn go_through(&mut self, jump_host: &str, all: &Sessions) -> Result<(), String> {
+        if let Self::Ssh(Ssh { jump, .. }, _) | Self::Telnet(Telnet { jump, .. }, _) = self {
+            *jump = Some(Arc::new(saved_jump_host(jump_host, all, &mut vec![])?));
+        }
+        Ok(())
+    }
+
+    /// The jump hosts on the way, the last one first.
+    pub fn each_jump_host(&mut self, mut change: impl FnMut(&mut JumpHost)) {
+        let mut next = match self {
+            Self::Ssh(ssh, _) => ssh.jump.as_mut(),
+            Self::Telnet(telnet, _) => telnet.jump.as_mut(),
+            _ => None,
+        };
+        while let Some(jump) = next {
+            let jump = Arc::make_mut(jump);
+            change(jump);
+            next = jump.ssh.jump.as_mut();
+        }
+    }
+
+    /// Where the keys of the SSH devices on the way are.
+    pub fn known_hosts(&self) -> Option<&KnownHosts> {
+        match self {
+            Self::Ssh(ssh, _) => Some(&ssh.known_hosts),
+            Self::Telnet(telnet, _) => Some(&telnet.jump.as_ref()?.ssh.known_hosts),
+            _ => None,
+        }
     }
 
     /// Reads the command line, without the options.
@@ -446,6 +512,7 @@ fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, S
         agents: Agent::on_this_computer(),
         terminal: TerminalName::default(),
         files_only,
+        jump: None,
     };
     Ok(Connection::Ssh(ssh, None))
 }
@@ -474,6 +541,7 @@ fn telnet_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection
             .map_err(|error| format!("{address}: {error}"))?,
         enter: Enter::default(),
         terminal: TerminalName::default(),
+        jump: None,
     };
     let mut echo = LocalEcho::default();
     for arg in args {

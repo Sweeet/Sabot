@@ -67,7 +67,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 2.2 | Session tree with folders, filter, notes and clone | SESS-01, 02, 09, 10 | 1,000 sessions filter instantly | Built |
 | 2.3 | Settings inherited from folders, and bulk edit | SESS-03, 04 | One folder change updates every session under it | Built |
 | 2.4 | Shared credentials in the system keychain | CONN-03, 04, 05 · SSH-19 | No secret appears in any settings file | Built |
-| 2.5 | Logon steps, including a login after SSH has connected, and chained jump hosts | CONN-08, 12 | Enable login works automatically through two jump hosts, and a TL1 device that asks for its login after SSH connects is logged in automatically | To do |
+| 2.5 | Logon steps, including a login after SSH has connected, and chained jump hosts | CONN-08, 12 | Enable login works automatically through two jump hosts, and a TL1 device that asks for its login after SSH connects is logged in automatically | Built |
 | 2.6 | Connect bar and auto reconnect | CONN-02, 17 | A session comes back after the device reboots | Built |
 | 2.7 | Import and export | SESS-12, 13 | A real export from another client comes in with folders intact | Built |
 | 2.8 | Colors that mark production systems | SESS-08 · UI-06 | A production tab is obvious at a glance | Built |

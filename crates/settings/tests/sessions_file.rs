@@ -1,6 +1,8 @@
 use std::fs;
 
-use settings::{Folder, Protocol, SavedSession, SessionSettings, Sessions, SessionsFile, new_id};
+use settings::{
+    Folder, Protocol, SavedSession, SavedStep, SessionSettings, Sessions, SessionsFile, new_id,
+};
 
 const WRITTEN: &str = r#"# Mine.
 [[folder]]
@@ -195,4 +197,94 @@ fn changes_from_two_places_are_both_kept() {
         }
     });
     assert_eq!(file.read().unwrap().sessions.len(), 8);
+}
+
+#[test]
+fn logon_steps_stay_on_their_line() {
+    let (_folder, file) = file(Some(WRITTEN));
+    let step = |wait_for: &str, send: &str| SavedStep {
+        wait_for: wait_for.into(),
+        send: send.into(),
+        ..SavedStep::default()
+    };
+    let steps = vec![
+        step("{prompt}", "enable\r"),
+        SavedStep {
+            credential: Some("c".into()),
+            seconds: Some(30),
+            ..step("Password:", "{password}\r")
+        },
+    ];
+    for id in ["a", "new"] {
+        let change = |sessions: &mut Sessions| {
+            let mut session = match sessions.session(id) {
+                Some(session) => session.clone(),
+                None => session(id, None),
+            };
+            session.settings.logon_steps = Some(steps.clone());
+            sessions.put_session(session);
+        };
+        file.change(change).unwrap();
+        let all = file.read().unwrap();
+        let read = &all.session(id).unwrap().settings.logon_steps;
+        assert_eq!(read.as_ref(), Some(&steps));
+        assert_eq!((all.count_using("c"), all.count_using("d")), (1, 0));
+        file.change(|sessions| {
+            let mut session = sessions.session(id).unwrap().clone();
+            session.settings.logon_steps.as_mut().unwrap().truncate(1);
+            sessions.put_session(session);
+        })
+        .unwrap();
+    }
+    let text = fs::read_to_string(file.path()).unwrap();
+    let line = r#"logon_steps = [{ wait_for = "{prompt}", send = "enable\r" }]"#;
+    assert_eq!(text.matches(line).count(), 2, "{text}");
+}
+
+#[test]
+fn jump_hosts_never_lead_back() {
+    let through = |id: &str, folder: Option<&str>, jump_host: Option<&str>| SavedSession {
+        settings: SessionSettings {
+            jump_host: jump_host.map(Into::into),
+            ..SessionSettings::default()
+        },
+        ..session(id, folder)
+    };
+    let (_folder, file) = file(None);
+    let put = |session: SavedSession| file.change(|all| all.put_session(session));
+    put(through("a", None, None)).unwrap();
+    put(through("b", None, Some("a"))).unwrap();
+    put(through("c", None, Some("b"))).unwrap();
+    for (id, jump_host) in [("a", "c"), ("a", "a"), ("b", "c")] {
+        let error = put(through(id, None, Some(jump_host))).unwrap_err();
+        assert!(error.contains("lead back to it"), "{error}");
+    }
+    // One that was deleted is found out while connecting.
+    put(through("d", None, Some("gone"))).unwrap();
+
+    // A folder's jump host can be in the folder, and can go through another one there.
+    let mut all = file.read().unwrap();
+    all.put_folder(Folder {
+        id: "lab".into(),
+        name: "Lab".into(),
+        settings: through("", None, Some("c")).settings,
+        ..Folder::default()
+    });
+    for (id, jump_host) in [("a", None), ("b", Some("a")), ("c", Some("b")), ("e", None)] {
+        all.put_session(through(id, Some("lab"), jump_host));
+    }
+    all.put_session(through("f", Some("lab"), Some("")));
+    let jump_host = |id: &str| all.jump_host_of(all.session(id).unwrap());
+    assert_eq!(jump_host("e"), Some("c"));
+    assert_eq!(jump_host("c"), Some("b"));
+    assert_eq!(jump_host("b"), Some("a"));
+    assert_eq!(jump_host("a"), None);
+    assert_eq!(jump_host("f"), None);
+    assert_eq!(jump_host("d"), Some("gone"));
+    let mut left = all.clone();
+    left.remove("c");
+    // "a" too: it was on the way to "c", and now the folder's jump host counts for it.
+    assert_eq!(left.count_cut_off(&all), 2);
+    left.remove("a");
+    assert_eq!(left.count_cut_off(&all), 2);
 }

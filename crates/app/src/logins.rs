@@ -23,6 +23,10 @@ pub enum Asked {
     Passphrase {
         file: PathBuf,
     },
+    /// A password for the logon steps, by the ID that they give it.
+    Logon {
+        value: String,
+    },
 }
 
 /// Words in questions for something that is different every time.
@@ -43,13 +47,17 @@ impl Asked {
                 })
             }
             Question::Passphrase { file, .. } => Some(Self::Passphrase { file: file.clone() }),
+            // A user name that nobody knows is different for everyone who uses the device.
+            Question::Logon(value) => value.hidden.then(|| Self::Logon {
+                value: value.id.clone(),
+            }),
             Question::NewHostKey { .. } | Question::AllowOldAlgorithms { .. } => None,
         }
     }
 
     pub fn kind(&self) -> SecretKind {
         match self {
-            Self::Password { .. } => SecretKind::Password,
+            Self::Password { .. } | Self::Logon { .. } => SecretKind::Password,
             Self::Passphrase { .. } => SecretKind::Passphrase,
         }
     }

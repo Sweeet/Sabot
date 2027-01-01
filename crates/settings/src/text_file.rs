@@ -171,7 +171,8 @@ pub fn write_entries<T: Entry>(
                 let entry: DocumentMut =
                     text.parse().map_err(|error| mistake(name, &text, &error))?;
                 let mut table = entry.as_table().clone();
-                for (mut key, item) in table.iter_mut().filter(|(_, item)| item.is_table()) {
+                let long = |item: &Item| item.is_table() || item.is_array_of_tables();
+                for (mut key, item) in table.iter_mut().filter(|(_, item)| long(item)) {
                     item.make_value();
                     key.fmt();
                 }

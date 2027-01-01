@@ -1,8 +1,9 @@
 //! Quick Connect: opens a device by its address, or a shell on this computer, without saving it.
 //! The same form edits saved sessions, one or several, and the folders they get settings from.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use engine::{IdleText, InstalledShell, SerialPort, ShellNamed, installed_shells, serial_ports};
@@ -20,16 +21,18 @@ use gpui_kit::component::{
 };
 use settings::{
     Backspace, Color, Credential, Echo, EnterKey, Flow, Folder, KeyFrom, Mark, ParityBit, Paste,
-    Protocol, SavedSession, SessionSettings, Sessions, Setting, Terminal, new_id,
+    Protocol, SavedSession, SavedStep, SessionSettings, Sessions, Setting, Terminal, new_id,
 };
 
 use crate::connection::{AddressParts, Connection, Settings};
 use crate::form_values::{Edit, Editing, Source, Values};
+use crate::jump_picker::{JumpPicker, JumpPickerEvent};
 use crate::logins::Logins;
 use crate::mark;
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::saved::Saved;
+use crate::step_rows::{StepRows, StepRowsEvent};
 use crate::theme::{self, TEXT_SIZE};
 use crate::tree::folder_paths;
 use crate::tree::sort_key;
@@ -57,6 +60,7 @@ struct Edited {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Connection,
+    Logon,
     Terminal,
 }
 
@@ -72,6 +76,10 @@ pub struct QuickConnect {
     shells: Option<Vec<InstalledShell>>,
     ports: Option<Result<Vec<SerialPort>, String>>,
     fonts: Option<Vec<String>>,
+    /// Only in the editor.
+    steps: Option<(Entity<StepRows>, Subscription)>,
+    /// The box that finds a jump host, while it is open.
+    picking: Option<(Entity<JumpPicker>, Subscription)>,
     error: Option<SharedString>,
     _typed: Vec<Subscription>,
 }
@@ -205,15 +213,53 @@ impl QuickConnect {
             shells: None,
             ports: None,
             fonts: None,
+            steps: None,
+            picking: None,
             error: None,
             _typed: typed,
         };
+        form.add_steps(window, cx);
         form.look_around(cx);
         form.update_fields(window, cx);
         if form.values.protocols() == [Protocol::Serial] {
             form.find_ports(cx);
         }
         form
+    }
+
+    fn add_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_editing() {
+            return;
+        }
+        let steps = self.values.shown().logon_steps.clone().unwrap_or_default();
+        let steps = cx.new(|cx| StepRows::new(&steps, window, cx));
+        let events = cx.subscribe_in(&steps, window, |this, steps, event, window, cx| {
+            match event {
+                StepRowsEvent::Accept => this.accept(cx),
+                StepRowsEvent::Changed => {
+                    // A mistake is reported when the form is accepted.
+                    let steps = steps.read(cx).steps(cx);
+                    let steps = steps.unwrap_or_else(|_| vec![SavedStep::default()]);
+                    let counts = !steps.is_empty() || this.none_is_a_choice(Setting::LogonSteps);
+                    let chosen = SessionSettings {
+                        logon_steps: counts.then_some(steps),
+                        ..SessionSettings::default()
+                    };
+                    this.set(Setting::LogonSteps, &chosen, window, cx);
+                }
+            }
+        });
+        self.steps = Some((steps, events));
+    }
+
+    /// After the folder's may have become the ones that count.
+    fn update_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((steps, _)) = &self.steps
+            && !self.values.is_touched_and_set(Setting::LogonSteps)
+        {
+            let shown = self.values.shown().logon_steps.clone().unwrap_or_default();
+            steps.update(cx, |steps, cx| steps.show(&shown, window, cx));
+        }
     }
 
     /// Finds the shells, or the fonts that a session can have. Both read files or ask the system,
@@ -300,6 +346,9 @@ impl QuickConnect {
         self.values.reset(setting, &all);
         self.error = None;
         self.update_fields(window, cx);
+        if setting == Setting::LogonSteps {
+            self.update_steps(window, cx);
+        }
     }
 
     /// The text of a field has changed.
@@ -325,6 +374,11 @@ impl QuickConnect {
         let (input, text) = (self.fields[&setting].clone(), text.to_owned());
         input.update(cx, |input, cx| input.set_value(text, window, cx));
         self.typed(setting, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn step_rows(&self) -> Entity<StepRows> {
+        self.steps.as_ref().unwrap().0.clone()
     }
 
     /// Shows in the empty fields what counts instead.
@@ -427,7 +481,11 @@ impl QuickConnect {
     fn connection(&self, cx: &App) -> Result<(Connection, Option<IdleText>), String> {
         self.check(cx)?;
         let settings = Settings::from(self.values.shown());
-        let connection = settings.connect_to(&self.address.read(cx).value())?;
+        let mut connection = settings.connect_to(&self.address.read(cx).value())?;
+        let jump_host = self.values.shown().jump_host.as_deref();
+        if let Some(jump_host) = jump_host.filter(|id| !id.is_empty()) {
+            connection.go_through(jump_host, cx.global::<Saved>().sessions())?;
+        }
         Ok((connection, settings.idle_text))
     }
 
@@ -486,11 +544,20 @@ impl QuickConnect {
             })),
             Editing::Sessions(ids) => Editing::Sessions(ids.clone()),
         };
-        Ok(Edit {
+        let edit = Edit {
             what,
             changes,
             folder: edited.folder.clone().filter(|_| edited.moved),
-        })
+        };
+        if self.values.is_touched(Setting::JumpHost) {
+            let mut all = Sessions::clone(cx.global::<Saved>().sessions());
+            edit.apply(&mut all);
+            all.check_jump_hosts().map_err(|why| {
+                let why = why.strip_prefix("the ").unwrap_or(&why);
+                format!("The {why}.")
+            })?;
+        }
+        Ok(edit)
     }
 
     fn typed_address(&self, cx: &App) -> Result<(AddressParts, Protocol), String> {
@@ -503,14 +570,14 @@ impl QuickConnect {
     fn has_row(&self, setting: Setting) -> bool {
         let uses = |protocol| self.protocols().contains(&protocol);
         match setting {
-            Setting::Port => uses(Protocol::Ssh) || uses(Protocol::Telnet),
-            Setting::User
-            | Setting::Key
+            Setting::Port | Setting::JumpHost => uses(Protocol::Ssh) || uses(Protocol::Telnet),
+            // The logon steps need them too.
+            Setting::User | Setting::Credential => uses(Protocol::Ssh) || self.is_editing(),
+            Setting::Key
             | Setting::KeyFile
             | Setting::FilesOnly
             | Setting::Forwards
-            | Setting::OldAlgorithms
-            | Setting::Credential => uses(Protocol::Ssh),
+            | Setting::OldAlgorithms => uses(Protocol::Ssh),
             Setting::LocalEcho | Setting::Enter => uses(Protocol::Telnet),
             Setting::BaudRate
             | Setting::DataBits
@@ -528,6 +595,11 @@ impl QuickConnect {
             if self.values.is_touched(setting) && !text.trim().is_empty() {
                 read(setting, &text)?;
             }
+        }
+        if let Some((steps, _)) = &self.steps
+            && self.values.is_touched_and_set(Setting::LogonSteps)
+        {
+            steps.read(cx).steps(cx)?;
         }
         let shown = self.values.shown();
         let own = |setting| self.values.is_own(setting) && self.has_row(setting);
@@ -903,46 +975,98 @@ impl QuickConnect {
             (Some(_), None) => "Deleted".into(),
         };
         // Where a folder has one, having none is a choice too.
-        let none = (self.values.is_below(Setting::Credential)
-            || self
-                .edited
-                .as_ref()
-                .is_some_and(|e| matches!(e.what, Editing::Sessions(_))))
-        .then(String::new);
+        let none = (self.none_is_a_choice(Setting::Credential)).then(String::new);
         let this = cx.weak_entity();
-        Button::new("credential")
-            .label(label)
+        let choose = move |credential: Option<String>, window: &mut Window, cx: &mut App| {
+            let chosen = SessionSettings {
+                credential,
+                ..SessionSettings::default()
+            };
+            // This fails when the form has closed.
+            let _ = this.update(cx, |this, cx| {
+                this.set(Setting::Credential, &chosen, window, cx);
+            });
+        };
+        credential_menu("credential", label, vec![("None", none)], choose)
+    }
+
+    /// The saved session to go through, and a box to find another one.
+    fn jump_host_row(&self, cx: &mut Context<Self>) -> Div {
+        if let Some((picker, _)) = &self.picking {
+            let label = row("Jump host", cx).items_start();
+            return label.child(picker.clone());
+        }
+        let all = cx.global::<Saved>().sessions();
+        // A folder's jump host can be in the folder itself.
+        let itself = match self.edited.as_ref().map(|edited| &edited.what) {
+            Some(Editing::Session { session, .. }) => Some(&*session.id),
+            _ => None,
+        };
+        let chosen = self.values.shown().jump_host.as_deref();
+        let label = match chosen.filter(|id| !id.is_empty() && Some(*id) != itself) {
+            _ if self.values.is_several(Setting::JumpHost) => "Several values".into(),
+            None => "None".into(),
+            Some(id) => (all.session(id)).map_or("Deleted".into(), |session| session.name.clone()),
+        };
+        let button = small_button("jump-host", label)
             .dropdown_caret(true)
-            .xsmall()
-            .h(px(22.))
-            .px_2()
-            .dropdown_menu(move |menu, _, cx| {
-                let credentials = cx.global::<Logins>().credentials().clone();
-                let mut all: Vec<_> = credentials.all.iter().collect();
-                all.sort_by_cached_key(|credential| sort_key(&credential.name));
-                let item = |label: String, credential: Option<String>| {
-                    let this = this.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let chosen = SessionSettings {
-                            credential: credential.clone(),
-                            ..SessionSettings::default()
-                        };
-                        // This fails when the form has closed.
-                        let _ = this.update(cx, |this, cx| {
-                            this.set(Setting::Credential, &chosen, window, cx);
-                        });
-                    })
+            .on_click(cx.listener(|this, _, window, cx| this.pick_jump_host(window, cx)));
+        self.setting_row("Jump host", Setting::JumpHost, button, cx)
+    }
+
+    pub fn pick_jump_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all = cx.global::<Saved>().sessions().clone();
+        let edited = match self.edited.as_ref().map(|edited| &edited.what) {
+            Some(Editing::Session { session, .. }) => [session.id.clone()].into(),
+            Some(Editing::Sessions(ids)) => ids.iter().cloned().collect(),
+            _ => HashSet::new(),
+        };
+        let picker = cx.new(|cx| JumpPicker::new(all, edited, window, cx));
+        let events = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+            this.picking = None;
+            this.focus.focus(window, cx);
+            if let JumpPickerEvent::Chosen(id) = event {
+                // Where a folder has one, having none is a choice too.
+                let none = || this.none_is_a_choice(Setting::JumpHost).then(String::new);
+                let chosen = SessionSettings {
+                    jump_host: id.clone().or_else(none),
+                    ..SessionSettings::default()
                 };
-                let menu = menu.scrollable(true).max_h(px(320.));
-                let menu = menu.item(item("None".into(), none.clone()));
-                if all.is_empty() {
-                    let add = PopupMenuItem::new("Add one with the key button on the left");
-                    return menu.item(add.disabled(true));
-                }
-                all.into_iter().fold(menu, |menu, credential| {
-                    menu.item(item(credential.name.clone(), Some(credential.id.clone())))
-                })
-            })
+                this.set(Setting::JumpHost, &chosen, window, cx);
+            }
+            cx.notify();
+        });
+        self.picking = Some((picker, events));
+        cx.notify();
+    }
+
+    /// Otherwise choosing none only takes the setting away.
+    fn none_is_a_choice(&self, setting: Setting) -> bool {
+        let edited = self.edited.as_ref();
+        self.values.is_below(setting)
+            || edited.is_some_and(|edited| matches!(edited.what, Editing::Sessions(_)))
+    }
+
+    /// The logon steps, and the login that they use.
+    fn logon_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut rows = vec![];
+        // SSH logs in with these itself, so they are on the other page there.
+        if !self.protocols().contains(&Protocol::Ssh) {
+            rows.push(self.typed_row("User name", Setting::User, None, cx));
+            let credentials = self.credentials(cx).into_any_element();
+            rows.push(self.setting_row("Credential", Setting::Credential, credentials, cx));
+        }
+        let about = "They run after connecting. Typing stops them.";
+        let about = hint(about, cx);
+        rows.push(self.setting_row("Steps", Setting::LogonSteps, about, cx));
+        rows.extend((self.steps.as_ref()).map(|(steps, _)| div().child(steps.clone())));
+        rows.push(div().child(hint(
+            "{user} and {password} come from the credential, and are asked for without one. \\r is \
+             the Enter key. Waiting for {prompt} means any command prompt. {reply} is the answer \
+             to a TL1 command that was sent with {tag}.",
+            cx,
+        )));
+        rows
     }
 
     fn telnet_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -1181,6 +1305,9 @@ impl QuickConnect {
             let about = format!("Only for sessions in it that use {name} too.");
             rows.push(row("", cx).child(hint(about, cx)));
         }
+        if self.has_row(Setting::JumpHost) {
+            rows.push(self.jump_host_row(cx));
+        }
         for protocol in &protocols {
             if protocols.len() > 1 {
                 let name = match protocol {
@@ -1211,7 +1338,7 @@ impl QuickConnect {
         rows
     }
 
-    /// The title, and the two pages of settings.
+    /// The title, and the pages of settings.
     fn heading(&self, edited: &Edited, cx: &mut Context<Self>) -> Div {
         let all = cx.global::<Saved>().sessions();
         let title = match &edited.what {
@@ -1226,6 +1353,7 @@ impl QuickConnect {
         };
         let pages = [
             ("Connection", Page::Connection),
+            ("Logon", Page::Logon),
             ("Terminal", Page::Terminal),
         ];
         let pages = pages.map(|(label, page)| {
@@ -1298,6 +1426,7 @@ impl QuickConnect {
             edited.moved = true;
         }
         self.update_fields(window, cx);
+        self.update_steps(window, cx);
     }
 
     fn shells(&self, cx: &mut Context<Self>) -> Div {
@@ -1316,6 +1445,43 @@ impl QuickConnect {
         });
         div().flex().flex_wrap().gap_1().children(buttons)
     }
+}
+
+/// A menu with the saved credentials, and with other choices before them.
+pub fn credential_menu(
+    id: impl Into<ElementId>,
+    label: String,
+    first: Vec<(&'static str, Option<String>)>,
+    choose: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let choose = Rc::new(choose);
+    Button::new(id)
+        .label(label)
+        .dropdown_caret(true)
+        .xsmall()
+        .h(px(22.))
+        .px_2()
+        .dropdown_menu(move |menu, _, cx| {
+            let credentials = cx.global::<Logins>().credentials().clone();
+            let mut all: Vec<_> = credentials.all.iter().collect();
+            all.sort_by_cached_key(|credential| sort_key(&credential.name));
+            let item = |label: String, credential: Option<String>| {
+                let choose = choose.clone();
+                PopupMenuItem::new(label)
+                    .on_click(move |_, window, cx| choose(credential.clone(), window, cx))
+            };
+            let menu = menu.scrollable(true).max_h(px(320.));
+            let menu = (first.iter().cloned()).fold(menu, |menu, (label, chosen)| {
+                menu.item(item(label.into(), chosen))
+            });
+            if all.is_empty() {
+                let add = PopupMenuItem::new("Add one with the key button on the left");
+                return menu.item(add.disabled(true));
+            }
+            all.into_iter().fold(menu, |menu, credential| {
+                menu.item(item(credential.name.clone(), Some(credential.id.clone())))
+            })
+        })
 }
 
 /// What `settings.toml` and the theme say, for what has no value anywhere else.
@@ -1418,7 +1584,10 @@ fn read(setting: Setting, text: &str) -> Result<SessionSettings, String> {
             let mistake = "The speed is a number, such as 9600.";
             settings.baud_rate = number(text, 50..=u32::MAX, mistake)?;
         }
-        Setting::IdleText => settings.idle_text = Some(unescape(text)?),
+        Setting::IdleText => {
+            settings.idle_text =
+                Some(unescape(text).map_err(|why| format!("In the idle text, {why}"))?)
+        }
         Setting::IdleMinutes => {
             let mistake = "The idle time is a number of minutes from 1 to 1440.";
             settings.idle_minutes = number(text, 1..=1440, mistake)?;
@@ -1447,15 +1616,15 @@ fn read(setting: Setting, text: &str) -> Result<SessionSettings, String> {
 }
 
 /// The opposite of [`unescape`].
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     (text.replace('\\', "\\\\"))
         .replace('\r', "\\r")
         .replace('\n', "\\n")
         .replace('\t', "\\t")
 }
 
-/// `\r`, `\n`, `\t` and `\\` in text that the user typed.
-fn unescape(text: &str) -> Result<String, String> {
+/// `\r`, `\n`, `\t` and `\\` in text that the user typed. The error is the end of a sentence.
+pub fn unescape(text: &str) -> Result<String, String> {
     let mut result = String::new();
     let mut chars = text.chars();
     while let Some(char) = chars.next() {
@@ -1465,13 +1634,10 @@ fn unescape(text: &str) -> Result<String, String> {
                 Some('n') => '\n',
                 Some('t') => '\t',
                 Some('\\') => '\\',
-                _ => return Err("In the idle text, use \\r, \\n, \\t or \\\\.".into()),
+                _ => return Err("use \\r, \\n, \\t or \\\\ after a backslash.".into()),
             },
             char => char,
         });
-    }
-    if result.is_empty() {
-        return Err("Type the text to send when idle.".into());
     }
     Ok(result)
 }
@@ -1522,13 +1688,14 @@ pub fn small_input(input: &Entity<InputState>, label: &'static str) -> Input {
 impl Render for QuickConnect {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.edited.as_ref().map(|edited| edited.page);
-        let address = (self.has_address() && page != Some(Page::Terminal)).then(|| {
-            let label = match self.protocol() {
-                Protocol::Serial => "Port",
-                _ => "Address",
-            };
-            row(label, cx).child(small_input(&self.address, label))
-        });
+        let address = (self.has_address() && page.is_none_or(|page| page == Page::Connection))
+            .then(|| {
+                let label = match self.protocol() {
+                    Protocol::Serial => "Port",
+                    _ => "Address",
+                };
+                row(label, cx).child(small_input(&self.address, label))
+            });
         let accept = match self.edited.as_ref().map(|edited| &edited.what) {
             None => small_button("connect", "Connect"),
             Some(Editing::Sessions(ids)) => {
@@ -1561,6 +1728,8 @@ impl Render for QuickConnect {
         }
         if page == Some(Page::Terminal) {
             rows.extend(self.terminal_rows(cx));
+        } else if page == Some(Page::Logon) {
+            rows.extend(self.logon_rows(cx));
         } else {
             rows.push(self.protocol_row(cx));
             rows.extend(self.connection_rows(cx));
@@ -1601,7 +1770,7 @@ impl Render for QuickConnect {
             })
             .unwrap_or_else(|| div().flex_1());
         // The title and the buttons stay in view.
-        let room = window.viewport_size().height - crate::workspace::TITLE_BAR_HEIGHT - px(90.);
+        let room = window.viewport_size().height - crate::workspace::TITLE_BAR_HEIGHT - px(112.);
         let rows = div()
             .id(("rows", page.map_or(0, |page| page as usize)))
             // Room for the marks.
@@ -1659,7 +1828,7 @@ mod tests {
         }
         assert_eq!(unescape(r"show clock\r").unwrap(), "show clock\r");
         assert_eq!(unescape(r" \\\t").unwrap(), " \\\t");
-        for text in ["", "\\", r"\x"] {
+        for text in ["\\", r"\x"] {
             assert!(unescape(text).is_err(), "{text:?}");
         }
     }

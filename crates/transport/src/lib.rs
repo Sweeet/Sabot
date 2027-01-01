@@ -9,6 +9,7 @@ mod question;
 mod runtime;
 mod serial;
 mod ssh;
+mod stream;
 mod telnet;
 
 use std::sync::Arc;
@@ -19,15 +20,15 @@ pub use address::{InvalidAddress, InvalidTelnetAddress, SshAddress, TelnetAddres
 pub use installed_shells::{InstalledShell, ShellNamed, installed_shells};
 pub use known_hosts::{HostKeyChange, KeyInfo, KnownHosts};
 pub use local_shell::LocalShell;
-pub use question::{Answer, LoginPrompts, Prompt, Question, Secret};
+pub use question::{Answer, LoginPrompts, LogonValue, Prompt, Question, Secret};
 pub use serial::{
     DataBits, FlowControl, Parity, Serial, SerialPort, SerialSettings, StopBits, serial_ports,
 };
 pub use ssh::{
     Access, Agent, AlgorithmKind, AlgorithmLists, Entry, Existing, FileError, Files, Forward,
     ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
-    InvalidForwardTarget, Kind, LoginKey, OldAlgorithm, Progress, RemoteItem, RemotePath, Ssh,
-    SshSettings, Summary, Transfer, TransferState, shown,
+    InvalidForwardTarget, JumpHost, Kind, LoginKey, OldAlgorithm, Progress, RemoteItem, RemotePath,
+    Ssh, SshSettings, Summary, Transfer, TransferState, shown,
 };
 pub use telnet::{Enter, Telnet};
 
@@ -59,6 +60,13 @@ pub enum Event {
     /// The connection waits until this is answered. Dropping the sender refuses, and the
     /// connection drops the receiver when it no longer needs an answer.
     Question(Question, oneshot::Sender<Answer>),
+    /// The same, from a jump host on the way to the device.
+    JumpHostQuestion {
+        /// Its [`JumpHost::id`].
+        id: String,
+        question: Question,
+        answer: oneshot::Sender<Answer>,
+    },
     /// Whether the device shows what is typed. Only sent if the protocol says so.
     DeviceEchoes(bool),
     /// The device is ready.

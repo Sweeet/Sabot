@@ -1576,6 +1576,7 @@ mod tests {
             agents: vec![],
             terminal: TerminalName::default(),
             files_only,
+            jump: None,
         };
         let (workspace, cx) = open_window(cx);
         let downloads = computer
