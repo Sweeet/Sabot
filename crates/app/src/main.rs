@@ -6,6 +6,7 @@ mod button_bar;
 mod button_form;
 mod command_form;
 mod command_list;
+mod command_window;
 mod connect_bar;
 mod connection;
 mod connection_log;

@@ -156,12 +156,14 @@ Joe tests on Windows. These fill the biggest gaps:
 | 721 | On macOS, connect with a saved password, also after updating the app | Login works. Report it if macOS asks for permission each time | 2.4 |
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
-| 750 | Edit your folders and choose a button set for each, under Terminal. Work with the button bar for a few days | The bar always shows the right set for the terminal you are in. Report commands that you missed in the ready-made sets | 3.2 |
-| 751 | Make a command that you often type. Give it a button and a key, such as F5 or one with Ctrl and Alt on your keyboard layout. Then use the key in a different kind of terminal | The button and the key do the same. In a terminal with another set, the key does what that set or the device says | 3.2 |
-| 752 | ⚠ On a lab device, use a button that asks for a value and one that asks before sending | You see exactly what will be sent, Escape sends nothing, and you can go on typing in the terminal afterwards | 3.2 |
-| 753 | Make a set of your own. Drag buttons within the bar, and commands from the sidebar onto the bar and into a list. Restart the app | Everything is as you left it | 3.2 |
-| 754 | On a TL1 device, use the buttons of the TL1 set a few times | Each command has a new number as its tag, and the device accepts it | 3.2 |
-| 705 | ⚠ Send one harmless command to several lab devices at once | The count is right before sending, and each device gets it once | 3.3 |
+| 755 | Edit your folders and choose a button set for each, under Terminal. Work with the button bar for a few days | The bar always shows the right set for the terminal you are in. Report commands that you missed in the ready-made sets | 3.2 |
+| 756 | Make a command that you often type. Give it a button and a key, such as F5 or one with Ctrl and Alt on your keyboard layout. Then use the key in a different kind of terminal | The button and the key do the same. In a terminal with another set, the key does what that set or the device says | 3.2 |
+| 757 | ⚠ On a lab device, use a button that asks for a value and one that asks before sending | You see exactly what will be sent, Escape sends nothing, and you can go on typing in the terminal afterwards | 3.2 |
+| 758 | Make a set of your own. Drag buttons within the bar, and commands from the sidebar onto the bar and into a list. Restart the app | Everything is as you left it | 3.2 |
+| 759 | On a TL1 device, use the buttons of the TL1 set a few times | Each command has a new number as its tag, and the device accepts it | 3.2 |
+| 705 | ⚠ Open several lab devices, press Ctrl+Shift+J (Cmd+J on a Mac), choose "All sessions" and send one harmless command, such as `show clock` | The count is right before sending, and each device gets it once | 3.3 |
+| 750 | ⚠ With lab devices in two tab groups, send a harmless command to each target in the menu. Disconnect one device and try again | Only the sessions that were counted get it. The disconnected one is left out, and pointing at the count says why | 3.3 |
+| 751 | ⚠ Send several lines to a few lab devices at once, also over a console cable, then send a longer text and press Stop | Every device gets all lines in order, and Stop ends it on all of them | 3.3 |
 | 706 | Open Files in the sidebar. Copy files both ways with a server and with a network device, including a large one such as a software image, and cancel one | Files match (compare checksums), and typing stays quick | 3.5 |
 | 707 | Copy a file to a device that has no SFTP | It copies with SCP | 3.6 |
 | 730 | Drag files and a folder from your desktop onto the file list, onto a folder in it, and right after typing in the terminal | They are uploaded to where you dropped them | 3.5 |

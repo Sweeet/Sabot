@@ -3,6 +3,7 @@
 pub mod actions;
 mod commands;
 mod menus;
+mod send_targets;
 mod status_bar;
 mod tab_groups;
 
@@ -33,6 +34,7 @@ use settings::Template;
 use crate::button_bar::{self, ButtonBar};
 use crate::button_form::ButtonForm;
 use crate::command_list::CommandList;
+use crate::command_window::{self, CommandWindow};
 use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
@@ -149,6 +151,7 @@ pub struct Workspace {
     commands: Entity<CommandList>,
     button_bar: Entity<ButtonBar>,
     connect_bar: Entity<ConnectBar>,
+    command_window: Entity<CommandWindow>,
     /// For a tab without files beside it.
     no_files: Entity<NoFiles>,
     saver: Entity<OutputSaver>,
@@ -209,6 +212,7 @@ impl Workspace {
         let connect_bar = cx.new(|cx| ConnectBar::new(sessions.clone(), keys, window, cx));
         cx.subscribe_in(&connect_bar, window, Self::connect_bar_event)
             .detach();
+        let command_window = Self::new_command_window(window, cx);
         let look = Rc::new(TabGroups::new(cx.weak_entity()));
         let dock = cx.new(|cx| DockArea::new("terminals", None, window, cx).with_renderer(look));
         cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
@@ -232,6 +236,7 @@ impl Workspace {
             commands: cx.new(|cx| CommandList::new(workspace.clone(), window, cx)),
             button_bar: cx.new(|_| ButtonBar::new(workspace.clone())),
             connect_bar,
+            command_window,
             no_files: cx.new(|_| NoFiles { why: "" }),
             saver,
             question: None,
@@ -309,6 +314,9 @@ impl Workspace {
             }
             if self.shows_button_bar(cx) {
                 area.height -= button_bar::height(cx);
+            }
+            if self.shows_command_window(cx) {
+                area.height -= command_window::HEIGHT;
             }
             area
         });
@@ -1457,7 +1465,8 @@ impl Render for Workspace {
                             .child(div().flex_1().min_h_0().bg(background).child(content))
                             .when(self.shows_button_bar(cx), |column| {
                                 column.child(self.button_bar.clone())
-                            }),
+                            })
+                            .children(self.command_area(window, cx)),
                     )
                     .children(overlay),
             )
@@ -1544,7 +1553,7 @@ pub mod tests {
     }
 
     /// Runs an action on the tab in use, like a shortcut.
-    fn run(action: AppAction, cx: &mut VisualTestContext) {
+    pub(super) fn run(action: AppAction, cx: &mut VisualTestContext) {
         cx.dispatch_action(Run(action));
         cx.run_until_parked();
     }
@@ -1856,7 +1865,11 @@ pub mod tests {
     }
 
     /// The sessions run on their own threads, in real time.
-    fn wait_for(workspace: &Entity<Workspace>, expected: &[TabStatus], cx: &mut VisualTestContext) {
+    pub(super) fn wait_for(
+        workspace: &Entity<Workspace>,
+        expected: &[TabStatus],
+        cx: &mut VisualTestContext,
+    ) {
         let started = Instant::now();
         loop {
             cx.run_until_parked();
@@ -3112,7 +3125,7 @@ pub mod tests {
     }
 
     #[track_caller]
-    fn expect(device: &mut TcpStream, expected: &str) {
+    pub(super) fn expect(device: &mut TcpStream, expected: &str) {
         let limit = Some(Duration::from_secs(20));
         device.set_read_timeout(limit).unwrap();
         let mut received = vec![0; expected.len()];

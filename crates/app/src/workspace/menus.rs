@@ -29,8 +29,8 @@ use AppAction::{
     Credentials, Disconnect, Find, FindSession, ForwardPort, FullScreen, NewWindow, NextGroup,
     NextTab, OnlyTerminals, OpenLogFolder, OpenWebPage, Paste, PreviousTab, QuickConnect,
     Reconnect, RenameTab, Reset, ResetZoom, SaveOutput, SearchWeb, SelectAll, SendBreak,
-    SendTextFile, Settings, Split, ToggleButtonBar, ToggleCommands, ToggleFiles, ToggleLog,
-    ToggleSidebar, ZoomIn, ZoomOut,
+    SendTextFile, Settings, Split, ToggleButtonBar, ToggleCommandWindow, ToggleCommands,
+    ToggleFiles, ToggleLog, ToggleSidebar, ZoomIn, ZoomOut,
 };
 use Entry::{Action, Separator, Submenu};
 
@@ -72,6 +72,7 @@ const VIEW: &[Entry] = &[
     Action(ToggleFiles),
     Action(ToggleCommands),
     Action(ToggleButtonBar),
+    Action(ToggleCommandWindow),
     Action(OnlyTerminals),
     Action(FullScreen),
     Separator,

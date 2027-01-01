@@ -68,7 +68,7 @@ pub(crate) enum Command {
         bracketed: bool,
     },
     /// Counts as a paste.
-    TypeCommand {
+    TypeParts {
         parts: Vec<TypedPart>,
         delays: PasteDelays,
     },
@@ -483,7 +483,7 @@ impl Worker {
                 delays,
                 bracketed,
             } => self.paste(|| Paste::new(&text, delays, bracketed)),
-            Command::TypeCommand { parts, delays } => {
+            Command::TypeParts { parts, delays } => {
                 self.paste(|| Paste::command(parts, delays));
             }
             Command::CancelPaste => self.cancel_paste(),

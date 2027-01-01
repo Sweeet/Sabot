@@ -350,7 +350,7 @@ impl CommandList {
     pub fn buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let add = header_button("new-command", IconName::Plus, "New command").on_click(
             cx.listener(|this, _, window, cx| {
-                let into = this.into_selected();
+                let into = this.place_after_selected();
                 this.workspace(window, cx, |workspace, window, cx| {
                     workspace.edit_button(EditButton::Command { id: None, into }, window, cx);
                 });
@@ -376,7 +376,7 @@ impl CommandList {
     }
 
     /// Where a new command gets its button: after the selected one.
-    fn into_selected(&self) -> Option<(String, ButtonPlace)> {
+    fn place_after_selected(&self) -> Option<(String, ButtonPlace)> {
         match self.selected.as_ref()? {
             What::Set(id) => Some((id.clone(), ButtonPlace::top(usize::MAX))),
             What::Button(set, place, Some(_)) => {

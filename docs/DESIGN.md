@@ -149,6 +149,16 @@ Built in task 2.9. Each split is a tab group with its own tab bar.
 - **Ctrl+F6** goes to the next group.
 - **A login question** in a terminal you aren't typing in shows there without taking the keyboard.
 
+## Command window
+
+Built in task 3.3. A box under the terminals for sending a command to one or many sessions. Nothing of it shows until it is opened with Ctrl+Shift+J (Cmd+J on macOS) or from the View menu.
+
+- **Above the box,** from left to right: a menu with who gets it, the sessions by name, and the Send button. The button always has the count, such as "Send to 4". Each target in the menu has its count too.
+- **Left-out sessions** turn the line to "3 of 4 sessions" in normal text instead of quiet text. Pointing at it lists every name, and why some are left out.
+- **After sending,** the line says to how many it went, until something else is typed. While several lines are on their way, Send turns into Stop.
+- **Keys:** Enter sends, Shift+Enter starts a new line, Up and Down bring back earlier commands, and Escape goes back to the terminal.
+- **Size:** 116 high with its heading.
+
 ## Menus and hiding things
 
 - **Menus:** File, Edit, View and Session, in the title bar. On macOS they are at the top of the screen. More come when there is something to put in them.

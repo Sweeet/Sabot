@@ -329,7 +329,7 @@ impl Session {
         delays: PasteDelays,
     ) -> Result<(), SessionClosed> {
         let at_once = Paste::command(parts.clone(), delays).at_once();
-        self.send_paste(at_once, Command::TypeCommand { parts, delays })
+        self.send_paste(at_once, Command::TypeParts { parts, delays })
     }
 
     fn send_text(
