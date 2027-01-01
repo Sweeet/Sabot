@@ -1,13 +1,14 @@
-//! The window: the title bar, the tabs and the session of the current tab.
+//! The window: the title bar, the sidebar, the tabs and the session of the current tab.
 
 use std::io;
 
 use engine::{Clear, IdleText};
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, WindowDecorations, WindowOptions, actions, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
+    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowDecorations,
+    WindowOptions, actions, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
@@ -15,22 +16,32 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     tooltip::Tooltip,
 };
+use settings::SavedSession;
 
 use crate::connection::Connection;
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
+use crate::saved::{self, Saved};
 use crate::session_log;
+use crate::session_tree::{SessionTree, TreeEvent};
 use crate::session_view::{SessionView, TabStatus};
 use crate::settings_panel::{Dismiss, SettingsPanel};
+use crate::sidebar::{self, Section, sidebar};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
+use crate::window_state::{self, WindowState};
 
 /// For key bindings.
 pub const CONTEXT: &str = "Workspace";
 
 pub const TITLE_BAR_HEIGHT: Pixels = px(30.);
 const TAB_BAR_HEIGHT: Pixels = px(26.);
+pub const STRIP_WIDTH: Pixels = px(36.);
+const NARROWEST_SIDEBAR: f32 = 120.;
+const WIDEST_SIDEBAR: f32 = 600.;
+/// What is left for the terminals when a wide sidebar meets a narrow window.
+const NARROWEST_TERMINALS: f32 = 200.;
 const MAX_TAB_WIDTH: Pixels = px(220.);
 
 actions!(
@@ -38,6 +49,8 @@ actions!(
     [
         OpenQuickConnect,
         OpenSettings,
+        FindSession,
+        ToggleSidebar,
         CloseTab,
         NextTab,
         PreviousTab,
@@ -72,11 +85,23 @@ const CLEAR_SCREEN_KEYS: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-l"
 };
+/// Devices get Ctrl+E without Shift.
+const FIND_SESSION_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-e"
+} else {
+    "ctrl-shift-e"
+};
 /// As people read them.
 const QUICK_CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
     "⌘K"
 } else {
     "Ctrl+Shift+K"
+};
+
+const FIND_SESSION_LABEL: &str = if cfg!(target_os = "macos") {
+    "⇧⌘E"
+} else {
+    "Ctrl+Shift+E"
 };
 
 const SETTINGS_LABEL: &str = if cfg!(target_os = "macos") {
@@ -99,6 +124,7 @@ macro_rules! main_key {
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(QUICK_CONNECT_KEYS, OpenQuickConnect, Some(CONTEXT)),
+        KeyBinding::new(FIND_SESSION_KEYS, FindSession, Some(CONTEXT)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(CONTEXT)),
         KeyBinding::new(main_key!("-,"), OpenSettings, Some(CONTEXT)),
         // Plus is on the same key as = on many keyboards. Ctrl+Shift+Minus stays with the device,
@@ -135,6 +161,7 @@ pub struct Workspace {
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
     /// Never open together with Quick Connect.
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    sessions: Entity<SessionTree>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
     menu_tab: Option<usize>,
@@ -165,20 +192,37 @@ impl Render for DraggedTab {
     }
 }
 
+/// The edge of the sidebar while it is dragged.
+struct DraggedEdge;
+
+impl Render for DraggedEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
-        // The user may come back from changing the settings file in an editor.
+        cx.observe_global::<Saved>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<WindowState>(|_, cx| cx.notify())
+            .detach();
+        // The user may come back from changing a file in an editor.
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 preferences::reload(cx);
+                saved::reload(cx);
             }
         })
         .detach();
+        let sessions = cx.new(|cx| SessionTree::new(window, cx));
+        cx.subscribe_in(&sessions, window, Self::tree_event)
+            .detach();
         Self {
+            sessions,
             tabs: vec![],
             active: 0,
             quick_connect: None,
@@ -202,16 +246,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
+        self.open_tab(connection, idle_text, None, window, cx)
+    }
+
+    fn open_tab(
+        &mut self,
+        connection: Connection,
+        idle_text: Option<IdleText>,
+        saved: Option<&SavedSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
         let grid = match self.active_view() {
             Some(view) => view.read(cx).grid(window, cx),
             None => {
                 let mut area = window.viewport_size();
+                area.width -= STRIP_WIDTH + self.shown_sidebar(window, cx).unwrap_or_default();
                 area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
                 grid_size(area, window, cx)
             }
         };
         self.hide_active(window, cx);
-        let view = SessionView::open(connection, idle_text, grid, window, cx)?;
+        let view = SessionView::open(connection, idle_text, saved, grid, window, cx)?;
         let changes = cx.observe(&view, |_, _, cx| cx.notify());
         self.tabs.push(Tab {
             view,
@@ -221,6 +277,69 @@ impl Workspace {
         self.tab_scroll.scroll_to_item(self.active);
         cx.notify();
         Ok(())
+    }
+
+    fn open_saved(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = cx.global::<Saved>().sessions().clone();
+        let Some(session) = sessions.session(id) else {
+            return;
+        };
+        let opened = Connection::from_saved(session).and_then(|(connection, idle_text)| {
+            self.open_tab(connection, idle_text, Some(session), window, cx)
+                .map_err(|error| error.to_string())
+        });
+        match opened {
+            Ok(()) => {
+                self.quick_connect = None;
+                self.settings = None;
+            }
+            Err(error) => {
+                let problem = format!("Could not open \"{}\". {error}", session.name);
+                saved::show_problem(problem, cx);
+            }
+        }
+    }
+
+    fn tree_event(
+        &mut self,
+        _: &Entity<SessionTree>,
+        event: &TreeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TreeEvent::Open(id) => self.open_saved(id, window, cx),
+            TreeEvent::Edit { session, is_new } => {
+                self.edit_session(session.clone(), *is_new, window, cx);
+            }
+            TreeEvent::Leave => self.show_active(window, cx),
+        }
+    }
+
+    /// The sidebar's width, unless it is hidden.
+    fn shown_sidebar(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        let state = window_state::get(cx);
+        let room = f32::from(window.viewport_size().width - STRIP_WIDTH) - NARROWEST_TERMINALS;
+        let widest = room.clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
+        (state.sidebar).then(|| px(state.sidebar_width.clamp(NARROWEST_SIDEBAR, widest)))
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window_state::change(|state| state.sidebar ^= true, cx);
+        // What had the keyboard may be gone.
+        if !window_state::get(cx).sidebar && self.quick_connect.is_none() && self.settings.is_none()
+        {
+            self.show_active(window, cx);
+        }
+    }
+
+    pub fn find_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_connect = None;
+        self.settings = None;
+        window_state::change(|state| state.sidebar = true, cx);
+        sidebar::set_open(SessionTree::NAME, true, cx);
+        (self.sessions).update(cx, |sessions, cx| sessions.focus_filter(window, cx));
+        cx.notify();
     }
 
     fn hide_active(&self, window: &Window, cx: &mut App) {
@@ -293,6 +412,30 @@ impl Workspace {
         self.settings = None;
         self.hide_active(window, cx);
         let form = cx.new(|cx| QuickConnect::new(window, cx));
+        self.show_form(form, window, cx);
+    }
+
+    fn edit_session(
+        &mut self,
+        session: SavedSession,
+        is_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings = None;
+        if self.quick_connect.is_none() {
+            self.hide_active(window, cx);
+        }
+        let form = cx.new(|cx| QuickConnect::edit(session, is_new, window, cx));
+        self.show_form(form, window, cx);
+    }
+
+    fn show_form(
+        &mut self,
+        form: Entity<QuickConnect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(&form, window, |this, form, event, window, cx| match event {
             QuickConnectEvent::Dismiss => this.close_quick_connect(window, cx),
             QuickConnectEvent::Connect(connection, idle_text) => {
@@ -300,6 +443,17 @@ impl Workspace {
                     Ok(()) => this.quick_connect = None,
                     Err(error) => form.update(cx, |form, cx| form.fail(error.to_string(), cx)),
                 }
+            }
+            QuickConnectEvent::SaveAs(session) => {
+                this.edit_session(session.clone(), true, window, cx);
+            }
+            QuickConnectEvent::Save(session) => {
+                let id = session.id.clone();
+                let session = session.clone();
+                saved::change(move |all| all.put_session(session.clone()), cx);
+                this.close_quick_connect(window, cx);
+                window_state::change(|state| state.sidebar = true, cx);
+                (this.sessions).update(cx, |sessions, cx| sessions.reveal(&id, cx));
             }
         });
         self.quick_connect = Some((form, events));
@@ -376,16 +530,99 @@ impl Workspace {
             })
     }
 
-    /// Something is wrong with the settings.
-    fn problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let problem = cx.global::<Preferences>().problem()?.clone();
-        let open = small_button("open-settings-file", "Open settings file")
-            .on_click(|_, _, cx| preferences::open_file(cx));
-        let dismiss = small_button("dismiss", "Dismiss")
-            .on_click(|_, _, cx| preferences::dismiss_problem(cx));
-        let text = div().flex_1().min_w_0().child(problem);
-        let row = div().flex().items_center().gap_2();
-        Some(keeps_the_keyboard(strip(cx)).child(row.child(text).child(open).child(dismiss)))
+    /// Something is wrong with the settings or the saved sessions.
+    fn problems(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut strips = vec![];
+        if let Some(problem) = cx.global::<Preferences>().problem().cloned() {
+            let open = small_button("open-settings-file", "Open settings file")
+                .on_click(|_, _, cx| preferences::open_file(cx));
+            let dismiss = small_button("dismiss", "Dismiss")
+                .on_click(|_, _, cx| preferences::dismiss_problem(cx));
+            strips.push(problem_strip(problem, open, dismiss, cx));
+        }
+        if let Some(problem) = cx.global::<Saved>().problem().cloned() {
+            let open = small_button("open-sessions-file", "Open sessions file")
+                .on_click(|_, _, cx| preferences::open_sessions_file(cx));
+            let dismiss = small_button("dismiss-sessions", "Dismiss")
+                .on_click(|_, _, cx| saved::dismiss_problem(cx));
+            strips.push(problem_strip(problem, open, dismiss, cx));
+        }
+        strips
+    }
+
+    /// The narrow strip at the left edge.
+    fn icon_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = window_state::get(cx).sidebar;
+        let theme = cx.theme();
+        let (quiet, text) = (theme.muted_foreground, theme.foreground);
+        let button = |id, icon, color| {
+            Button::new(id)
+                .icon(Icon::new(icon).size(px(16.)).text_color(color))
+                .ghost()
+                .size(px(28.))
+                .tab_stop(false)
+        };
+        let color = if shown { text } else { quiet };
+        let sessions = button("sessions-icon", IconName::SquareTerminal, color)
+            .when(shown, |button| button.bg(gpui::white().opacity(0.07)))
+            .tooltip(format!("Sessions ({FIND_SESSION_LABEL} to find one)"))
+            .accessibility_label("Sessions")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
+        let settings = button("settings", IconName::Settings, quiet)
+            .tooltip(format!("Settings ({SETTINGS_LABEL})"))
+            .accessibility_label("Settings")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
+        keeps_the_keyboard(div())
+            .flex()
+            .flex_none()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .w(STRIP_WIDTH)
+            .h_full()
+            .py_1()
+            .bg(theme.background)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(sessions)
+            .child(settings)
+    }
+
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let width = self.shown_sidebar(window, cx)?;
+        let sessions = Section {
+            name: SessionTree::NAME,
+            buttons: self
+                .sessions
+                .update(cx, |sessions, cx| sessions.buttons(cx)),
+            body: self.sessions.clone().into(),
+        };
+        let sections = sidebar(vec![sessions], cx);
+        let (border, accent) = (cx.theme().border, cx.theme().ring);
+        // Wider than the line that it is over, so that it can be grabbed.
+        let edge = div()
+            .id("sidebar-edge")
+            .absolute()
+            .top_0()
+            .right(px(-3.))
+            .w(px(6.))
+            .h_full()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .occlude()
+            .hover(|style| style.bg(accent.opacity(0.4)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_drag(DraggedEdge, |_, _, _, cx| cx.new(|_| DraggedEdge));
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .w(width)
+                .h_full()
+                .border_r_1()
+                .border_color(border)
+                .child(sections)
+                .child(gpui::deferred(edge)),
+        )
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -418,25 +655,13 @@ impl Workspace {
             // The title bar must not take the press for moving the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
-        let settings = Button::new("settings")
-            .icon(Icon::new(IconName::Settings).size(px(14.)))
-            .ghost()
-            .size(px(22.))
-            .tab_stop(false)
-            .tooltip(format!("Settings ({SETTINGS_LABEL})"))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
-        // The title bar must not take the press for moving the window.
-        let settings = div()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(settings);
         let bar = TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
             .bg(cx.theme().background)
             .text_size(TEXT_SIZE)
             .child(div().flex_1().text_color(quiet).child("Sabot"))
             .child(search)
-            .child(div().flex_1().flex().justify_end().pr_1().child(settings));
+            .child(div().flex_1());
         keeps_the_keyboard(div().flex_none().child(bar))
     }
 
@@ -444,7 +669,7 @@ impl Workspace {
         let view = self.tabs[index].view.read(cx);
         let status = view.tab_status();
         let active = index == self.active;
-        let name = SharedString::from(view.connection().name());
+        let name = SharedString::from(view.name().to_owned());
         let place = view.connection().address().unwrap_or(name.to_string());
         let log = view.log_path().map(|path| path.display().to_string());
         let mut tooltip = format!("{place}: {}", describe(status));
@@ -622,6 +847,12 @@ impl Workspace {
     }
 }
 
+fn problem_strip(problem: SharedString, open: Button, dismiss: Button, cx: &App) -> Div {
+    let text = div().flex_1().min_w_0().child(problem);
+    let row = div().flex().items_center().gap_2();
+    keeps_the_keyboard(strip(cx)).child(row.child(text).child(open).child(dismiss))
+}
+
 /// For bars: a press on them would otherwise take the keyboard from the terminal.
 fn keeps_the_keyboard(bar: Div) -> Div {
     bar.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -709,6 +940,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.toggle_settings(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &FindSession, window, cx| {
+                this.find_session(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1), cx)))
             .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.zoom(None, cx)))
@@ -727,6 +964,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.select_next(this.tabs.len().saturating_sub(1), window, cx);
             }))
+            .on_drag_move(cx.listener(|_, event: &DragMoveEvent<DraggedEdge>, _, cx| {
+                let width = event.event.position.x - STRIP_WIDTH;
+                let width = f32::from(width).clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
+                window_state::change(|state| state.sidebar_width = width.round(), cx);
+            }))
             .child(self.title_bar(cx))
             .child(
                 div()
@@ -734,18 +976,26 @@ impl Render for Workspace {
                     .min_h_0()
                     .relative()
                     .flex()
-                    .flex_col()
-                    .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
+                    .child(self.icon_strip(cx))
+                    .children(self.sidebar(window, cx))
                     .child(
                         div()
                             .flex_1()
-                            .min_h_0()
-                            .bg(theme::terminal_background(cx))
-                            .child(content),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .bg(theme::terminal_background(cx))
+                                    .child(content),
+                            ),
                     )
                     .children(overlay),
             )
-            .children(self.problem(cx))
+            .children(self.problems(cx))
     }
 }
 
@@ -768,6 +1018,8 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(Preferences::default());
+            cx.set_global(Saved::default());
+            cx.set_global(WindowState::default());
             theme::init(cx);
             crate::terminal_view::init(cx);
             init(cx);
@@ -854,6 +1106,188 @@ mod tests {
         cx.dispatch_action(CloseTab);
         assert_eq!(devices[2].read(&mut typed).unwrap(), 0);
         assert_eq!(statuses(&workspace, cx).len(), 9);
+    }
+
+    fn save_device(id: &str, name: &str, address: &str, cx: &mut VisualTestContext) {
+        let session = SavedSession {
+            id: id.into(),
+            name: name.into(),
+            address: address.into(),
+            settings: settings::SessionSettings {
+                protocol: Some(settings::Protocol::Telnet),
+                ..settings::SessionSettings::default()
+            },
+            ..SavedSession::default()
+        };
+        cx.update(|_, cx| saved::change(move |all| all.put_session(session.clone()), cx));
+        cx.run_until_parked();
+    }
+
+    fn sessions(cx: &mut VisualTestContext) -> settings::Sessions {
+        cx.update(|_, cx| settings::Sessions::clone(cx.global::<Saved>().sessions()))
+    }
+
+    #[gpui::test]
+    fn a_saved_session_is_found_and_opened_without_the_mouse(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        save_device("b", "other", "192.0.2.1", cx);
+        save_device("a", "lab-rtr", "127.0.0.1", cx);
+        cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        cx.simulate_input("LAB");
+
+        // The address changes before it is opened, and its name afterwards.
+        let with_port = move |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.settings.port = Some(port);
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(with_port, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_input("hi");
+        expect(&mut device, "hi");
+
+        let rename = |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.name = "lab-rtr-01".into();
+            session.settings.local_echo = Some(settings::Echo::On);
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(rename, cx));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.tabs[0].view.read(cx).name(), "lab-rtr-01");
+        });
+        // Reconnecting uses the session as it is now.
+        drop(device);
+        wait_for(&workspace, &[TabStatus::Closed], cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let view = workspace.active_view().unwrap().clone();
+            view.update(cx, |view, cx| view.connect_again(window, cx));
+        });
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_input("echo");
+        expect(&mut device, "echo");
+        wait_for_screen(&workspace, cx, |screen| {
+            screen.lines.iter().any(|line| line.contains("echo"))
+        });
+    }
+
+    #[gpui::test]
+    fn sessions_are_added_cloned_and_deleted(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let edit = |address: &str, cx: &mut VisualTestContext| {
+            let session = SavedSession {
+                id: "a".into(),
+                address: address.into(),
+                ..SavedSession::default()
+            };
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.edit_session(session, true, window, cx);
+            });
+            cx.simulate_input("rtr");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        // Without an address, the form stays.
+        edit("", cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some()));
+        edit("admin@192.0.2.1:830", cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_none()));
+        let all = sessions(cx);
+        let saved = all.session("a").unwrap();
+        assert_eq!((&*saved.name, &*saved.address), ("rtr", "192.0.2.1"));
+        assert_eq!(saved.settings.user.as_deref(), Some("admin"));
+        assert_eq!(saved.settings.port, Some(830));
+
+        // A new folder takes its name at once. Its row is the first one.
+        let row = |place: f32| {
+            let top = TITLE_BAR_HEIGHT + px(24. + 20. + 4.);
+            point(STRIP_WIDTH + px(60.), top + px(20. * place + 10.))
+        };
+        let menu = |place: f32, keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(row(place), MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(row(place), MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        // Open, Edit, Clone, New session, New folder, Rename, Delete.
+        menu(0., "down down down down down enter", cx);
+        cx.simulate_input("Lab");
+        cx.simulate_keystrokes("enter");
+        let all = sessions(cx);
+        assert_eq!(all.folders.len(), 1);
+        assert_eq!(all.folders[0].name, "Lab");
+        let lab = all.folders[0].id.clone();
+
+        // Dropped on the folder, which stays closed.
+        let left = MouseButton::Left;
+        cx.simulate_mouse_down(row(1.), left, Modifiers::none());
+        cx.simulate_mouse_move(row(1.) + point(px(5.), px(-5.)), left, Modifiers::none());
+        cx.simulate_mouse_move(row(0.), left, Modifiers::none());
+        cx.simulate_mouse_up(row(0.), left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(sessions(cx).count_in(&lab), 1);
+
+        // Right opens the folder, and Down goes to the session.
+        cx.simulate_click(row(0.), Modifiers::none());
+        menu(1., "down down down enter", cx);
+        let name = workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some());
+        assert!(name, "the clone is not in the editor");
+        assert_eq!(sessions(cx).sessions.len(), 1);
+        cx.simulate_keystrokes("enter");
+        let all = sessions(cx);
+        assert_eq!(all.count_in(&lab), 2);
+        let mut names: Vec<_> = all.sessions.iter().map(|session| &*session.name).collect();
+        names.sort();
+        assert_eq!(names, ["rtr", "rtr (2)"]);
+
+        // Deleting the folder asks first.
+        cx.simulate_mouse_down(row(0.), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(row(0.), MouseButton::Right, Modifiers::none());
+        cx.simulate_keystrokes("escape");
+        menu(0., "up enter", cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(sessions(cx), all);
+        menu(0., "up enter", cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sessions(cx), settings::Sessions::default());
+    }
+
+    #[gpui::test]
+    fn the_sidebar_hides_and_gives_its_room_away(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let _device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let columns = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.update_in(cx, |workspace, window, cx| {
+                let view = workspace.active_view().unwrap().read(cx);
+                view.grid(window, cx).columns
+            })
+        };
+        let normal = columns(cx);
+        cx.dispatch_action(ToggleSidebar);
+        let wide = columns(cx);
+        assert!(wide > normal + 20, "{normal} to {wide}");
+        // Finding a session shows it again.
+        cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        assert_eq!(columns(cx), normal);
+
+        let left = MouseButton::Left;
+        let edge = point(STRIP_WIDTH + px(190.), px(300.));
+        cx.simulate_mouse_down(edge, left, Modifiers::none());
+        cx.simulate_mouse_move(edge + point(px(20.), px(0.)), left, Modifiers::none());
+        cx.simulate_mouse_move(edge + point(px(100.), px(0.)), left, Modifiers::none());
+        cx.simulate_mouse_up(edge + point(px(100.), px(0.)), left, Modifiers::none());
+        assert!(columns(cx) < normal);
+        cx.update(|_, cx| assert_eq!(window_state::get(cx).sidebar_width, 290.));
     }
 
     #[gpui::test]
@@ -1023,7 +1457,10 @@ mod tests {
 
     /// In the first line of the terminal, near its left edge.
     fn first_cell() -> Point<Pixels> {
-        point(px(10.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT + px(16.))
+        point(
+            STRIP_WIDTH + px(190. + 10.),
+            TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT + px(16.),
+        )
     }
 
     fn click(cx: &mut VisualTestContext, button: MouseButton, held: Modifiers, clicks: usize) {
