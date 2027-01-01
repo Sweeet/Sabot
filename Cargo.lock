@@ -1927,6 +1927,7 @@ dependencies = [
  "bench",
  "futures",
  "portable-pty",
+ "regex",
  "russh",
  "socket2",
  "tempfile",

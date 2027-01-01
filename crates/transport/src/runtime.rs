@@ -16,6 +16,9 @@ pub(crate) fn handle() -> io::Result<Handle> {
         .thread_name("network")
         .enable_all()
         .build()?;
-    // If two connections got here at once, one of the two runtimes is dropped unused.
-    Ok(RUNTIME.get_or_init(|| runtime).handle().clone())
+    if let Err(extra) = RUNTIME.set(runtime) {
+        // Two connections got here at once. Dropping it would panic in async code.
+        extra.shutdown_background();
+    }
+    handle()
 }

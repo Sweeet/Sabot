@@ -107,6 +107,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 517 | Hold Ctrl (Cmd on a Mac) over a web address in the output, then click it. Try a long one that wraps too | The note shows the whole address, and your browser opens it | 3.1 |
 | 518 | Select an error message and choose "Search the web" in the "..." menu | Your browser searches for it | 3.1 |
 | 519 | Choose "Open settings file" and add your own list of highlights, as the example there shows. Make a mistake in it on purpose too | The colors show when you come back to the app, and a mistake is explained | 3.1 |
+| 520 | ⚠ Paste 20 or more lines of configuration into a lab device with "Wait for a prompt after each line" on, and no delays. Include a line that the device asks a question about | Each line goes out after the device's prompt, also where the prompt changes between modes. It stops at the question until you answer it. Report prompts that aren't recognized | 2.1 |
 
 ## 600: Each operating system
 

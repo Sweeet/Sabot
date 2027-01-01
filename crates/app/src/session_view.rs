@@ -53,6 +53,8 @@ pub struct SessionView {
     /// Chosen in the preview for this tab. Otherwise the settings have them.
     paste_delays: Option<PasteDelays>,
     pasting: Option<Arc<PasteProgress>>,
+    /// Shows the progress once a paste has taken a moment, also if nothing happens then.
+    show_pasting: Option<Task<()>>,
     /// Why a text file wasn't sent.
     file_problem: Option<String>,
     /// Each connection gets a log.
@@ -176,6 +178,7 @@ impl SessionView {
             log: session.connection_log(),
             _follow: Self::follow(&session, window, cx),
             paste_delays: None,
+            show_pasting: None,
             paste_form: None,
             find: None,
             pattern: Pattern::default(),
@@ -493,6 +496,14 @@ impl SessionView {
         }
         let pasting = self.session.paste_progress();
         if pasting != self.pasting {
+            if pasting.is_none() {
+                self.show_pasting = None;
+            } else if self.show_pasting.is_none() {
+                self.show_pasting = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(paste::SHORT).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }));
+            }
             self.pasting = pasting;
             cx.notify();
         }

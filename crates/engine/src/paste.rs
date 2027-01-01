@@ -1,9 +1,12 @@
 //! Sending pasted text in pieces, no faster than the device can take it.
 
 use std::collections::VecDeque;
+use std::pin::Pin;
 use std::time::Duration;
 
 use tokio::time::Instant;
+
+use crate::{Expect, Expected};
 
 /// The most that is sent at once, so that cancelling a long paste stops it soon.
 pub(crate) const PIECE: usize = 1024;
@@ -18,6 +21,8 @@ pub struct PasteDelays {
     pub character: Duration,
     /// After each line, once all of it has been sent.
     pub line: Duration,
+    /// Also until the device shows a prompt after each line, however long that takes.
+    pub prompt: bool,
 }
 
 /// How far a paste is.
@@ -26,18 +31,26 @@ pub struct PasteProgress {
     pub lines_sent: usize,
     pub lines: usize,
     pub started: std::time::Instant,
+    /// The next line goes out at the next prompt.
+    pub waits_for_prompt: bool,
 }
 
 /// What to send next, and how long to wait after it.
 pub(crate) struct Piece {
     pub(crate) bytes: Vec<u8>,
     pub(crate) delay: Duration,
+    /// Wait for a prompt first.
+    pub(crate) prompt: bool,
 }
 
 impl Piece {
     fn new(bytes: &[u8], delay: Duration) -> Self {
         let bytes = bytes.into();
-        Self { bytes, delay }
+        Self {
+            bytes,
+            delay,
+            prompt: false,
+        }
     }
 }
 
@@ -68,7 +81,7 @@ impl Paste {
         let one_character = self.text.chars().nth(1).is_none();
         let last_line = !self.text.trim_end_matches('\r').contains('\r');
         let no_delay = (self.delays.character.is_zero() || one_character)
-            && (self.delays.line.is_zero() || last_line);
+            && (self.delays.line.is_zero() && !self.delays.prompt || last_line);
         if !no_delay || self.text.len() > PIECE {
             return None;
         }
@@ -98,7 +111,7 @@ impl Paste {
             rest.chars().next().map_or(0, char::len_utf8)
         } else {
             let line = match rest.find('\r') {
-                Some(end) if !self.delays.line.is_zero() => end + 1,
+                Some(end) if !self.delays.line.is_zero() || self.delays.prompt => end + 1,
                 _ => rest.len(),
             };
             rest.floor_char_boundary(line.min(PIECE))
@@ -108,7 +121,11 @@ impl Paste {
             true => self.delays.line.max(self.delays.character),
             false => self.delays.character,
         };
-        let piece = Piece::new(piece.as_bytes(), delay);
+        let prompt = self.delays.prompt && piece.ends_with('\r');
+        let piece = Piece {
+            prompt,
+            ..Piece::new(piece.as_bytes(), delay)
+        };
         self.sent += length;
         Some(piece)
     }
@@ -138,6 +155,7 @@ pub(crate) struct Pastes {
     lines: usize,
     lines_sent: usize,
     started: Option<std::time::Instant>,
+    waits_for_prompt: bool,
 }
 
 impl Pastes {
@@ -151,8 +169,11 @@ impl Pastes {
     /// `None` once everything has been sent.
     pub(crate) fn next(&mut self) -> Option<Piece> {
         while let Some(paste) = self.waiting.front_mut() {
-            if let Some(piece) = paste.next() {
+            if let Some(mut piece) = paste.next() {
                 self.lines_sent += piece.bytes.iter().filter(|byte| **byte == b'\r').count();
+                // After the last line there is nothing to hold back.
+                piece.prompt &= (self.waiting.iter()).any(|paste| paste.sent < paste.text.len());
+                self.waits_for_prompt = piece.prompt;
                 return Some(piece);
             }
             self.waiting.pop_front();
@@ -177,6 +198,7 @@ impl Pastes {
             lines_sent: self.lines_sent,
             lines: self.lines,
             started: self.started?,
+            waits_for_prompt: self.waits_for_prompt,
         })
     }
 }
@@ -186,19 +208,36 @@ impl Pastes {
 pub(crate) enum Pace {
     #[default]
     NotPasting,
-    /// The last piece to leave. Then the delay after it starts.
-    Sending(transport::Sent, Duration),
+    /// The last piece to leave.
+    Sending {
+        sent: transport::Sent,
+        delay: Duration,
+        prompts: Option<Expect>,
+    },
+    /// The device's next prompt. The wait gives back what it used.
+    Prompt(Pin<Box<dyn Future<Output = Expect> + Send>>, Duration),
+    /// The delay to end.
     Until(Instant),
 }
 
 impl Pace {
-    /// Losing the race in `select!` loses nothing.
-    pub(crate) async fn piece_sent(&self) -> Duration {
+    /// Returns when the delay starts, which can only be once. Losing the race in `select!` loses
+    /// nothing.
+    pub(crate) async fn ready(&mut self) -> (Duration, Option<Expect>) {
+        if let Self::Sending {
+            sent,
+            delay,
+            prompts,
+        } = self
+        {
+            sent.reported().await;
+            let Some(prompts) = prompts.take() else {
+                return (*delay, None);
+            };
+            *self = Self::Prompt(Box::pin(next_prompt(prompts)), *delay);
+        }
         match self {
-            Self::Sending(sent, delay) => {
-                sent.reported().await;
-                *delay
-            }
+            Self::Prompt(prompt, delay) => (*delay, Some(prompt.await)),
             _ => std::future::pending().await,
         }
     }
@@ -211,6 +250,12 @@ impl Pace {
     }
 }
 
+async fn next_prompt(mut prompts: Expect) -> Expect {
+    // This fails only when the connection is closed, which ends the paste too.
+    let _ = prompts.wait(&[Expected::Prompt], Duration::MAX).await;
+    prompts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,12 +263,13 @@ mod tests {
     const NONE: PasteDelays = PasteDelays {
         character: Duration::ZERO,
         line: Duration::ZERO,
+        prompt: false,
     };
     const LINE: Duration = Duration::from_millis(50);
 
     fn pieces(mut paste: Paste) -> Vec<(String, Duration)> {
         let mut pieces = vec![];
-        while let Some(Piece { bytes, delay }) = paste.next() {
+        while let Some(Piece { bytes, delay, .. }) = paste.next() {
             pieces.push((String::from_utf8(bytes).unwrap(), delay));
         }
         pieces
@@ -257,7 +303,11 @@ mod tests {
     fn a_character_delay_comes_after_each_character() {
         let character = Duration::from_millis(5);
         for (line, after_line) in [(Duration::ZERO, character), (LINE, LINE)] {
-            let delays = PasteDelays { character, line };
+            let delays = PasteDelays {
+                character,
+                line,
+                prompt: false,
+            };
             let expected = [
                 ("é".into(), character),
                 ("\r".into(), after_line),

@@ -212,3 +212,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A typed password is kept only if the device accepted it.** It goes before the saved one, because it is newer.
 - **Deleting a credential leaves its sessions pointing at nothing,** and they ask. They must not silently take another one from their folder.
 - **A password that was sent is hidden everywhere in the log.** This adds to 30, which hides the answer to a prompt only by its place. If a password is also a common word, that word is hidden too. We accept that for passwords the app sends, because a device may repeat them anywhere.
+
+**37. How waiting for output works (2027-01-01).** Choices made while building task 2.1, beyond the M2 spec:
+
+- **Everything waits through one object, `Expect`,** made before the command is sent. It remembers where the last match ended, so there are no separate marks to handle.
+- **Text and regexes match within one line.** Searching across lines would mean searching all the output again for every new piece. The text before a match still has all the lines.
+- **A regex waits for the end of its line or 200 ms of quiet.** Otherwise `Version (.*)` would match half a version whenever the output was cut there. Plain text, a known prompt and a TL1 reply match at once.
+- **A prompt that was seen before is matched at once too,** so only the first one costs 200 ms.
+- **A number with `%`, such as `50%`, isn't a prompt.** It is usually a download that pauses.
+- **All searching is on one thread of its own,** so a slow pattern holds up neither output nor the window.
+- **A paste that waits for prompts never gives up and never goes on by itself.** Sending the next line into a question could confirm something by accident. So text that gets no prompt between lines, such as a login banner, has to be pasted without this option.
+- **It also leaves out the marks for pasted text,** because a shell would then show no prompt until the end.

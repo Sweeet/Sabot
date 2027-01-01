@@ -85,8 +85,8 @@ Built in task 1.12. They are in a strip along the bottom of the terminal.
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
-- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel. A text file gets the same strip, with its name in the heading and Send instead of Paste.
-- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when sending takes longer than 0.3 seconds. A text file that can't be sent says why in the same place, in a red outline.
+- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, a check box to wait for a prompt after each line, Paste and Cancel. A text file gets the same strip, with its name in the heading and Send instead of Paste.
+- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when sending takes longer than 0.3 seconds, and says so if the next line waits for a prompt. A text file that can't be sent says why in the same place, in a red outline.
 
 ## Find
 

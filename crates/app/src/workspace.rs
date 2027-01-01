@@ -1689,6 +1689,29 @@ mod tests {
         expect(&mut device, "first\rsecond\r");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+
+        // Now with the check box for prompts, which comes after the text and the two delays.
+        cx.simulate_keystrokes(keys);
+        for _ in 0..4 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("space");
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        let paste = match cfg!(target_os = "macos") {
+            true => "cmd-enter",
+            false => "ctrl-enter",
+        };
+        cx.simulate_keystrokes(paste);
+        expect(&mut device, "first\r");
+        device
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut early = [0];
+        assert!(device.read(&mut early).is_err(), "sent early: {early:?}");
+        device.write_all(b"\r\nr1# ").unwrap();
+        expect(&mut device, "second\r");
     }
 
     /// Picks a file from the menu.
