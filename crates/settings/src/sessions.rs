@@ -20,6 +20,12 @@ const HEADING: &str = "\
 # Passwords are never kept here.
 ";
 
+const EXPORT_HEADING: &str = "\
+# Exported sessions and their folders. Import this file to add them to others.
+# It has no passwords.
+
+";
+
 /// Everything in the file, in its order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -275,6 +281,35 @@ impl Sessions {
         std::iter::successors(self.folder(folder), next).take(self.folders.len())
     }
 
+    /// A folder with everything in it, or all there is. For an export.
+    pub fn part(&self, folder: Option<&str>) -> Self {
+        let Some(top) = folder else {
+            return self.clone();
+        };
+        let inside = self.folders_in(top);
+        let folders = self.folders.iter().filter(|f| inside.contains(&f.id));
+        let in_folder = |session: &&SavedSession| {
+            let folder = session.folder.as_ref();
+            folder.is_some_and(|folder| inside.contains(folder))
+        };
+        Self {
+            folders: folders
+                .map(|folder| Folder {
+                    parent: folder.parent.clone().filter(|_| folder.id != top),
+                    ..folder.clone()
+                })
+                .collect(),
+            sessions: self.sessions.iter().filter(in_folder).cloned().collect(),
+        }
+    }
+
+    /// Writes them to a file of their own, which can be imported again. The error is a sentence for
+    /// the user.
+    pub fn export(&self, path: &Path) -> Result<(), String> {
+        let text = toml::to_string(self).map_err(|error| format!("Could not export: {error}."))?;
+        TextFile::at(path.into()).write(&format!("{EXPORT_HEADING}{text}"))
+    }
+
     fn is_inside(&self, folder: &str, outer: &str) -> bool {
         self.way_up(folder).any(|folder| folder.id == outer)
     }
@@ -287,7 +322,7 @@ impl Sessions {
     }
 
     /// The error is the rest of a sentence, without its period.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         let mut ids = HashSet::new();
         let folders = self.folders.iter().map(|folder| (&folder.id, &folder.name));
         let sessions = (self.sessions.iter()).map(|session| (&session.id, &session.name));

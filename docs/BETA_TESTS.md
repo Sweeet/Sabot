@@ -127,7 +127,9 @@ Joe tests on Windows. These fill the biggest gaps:
 
 | No. | Do this | It passes if | Ready after |
 | --- | --- | --- | --- |
-| 701 | Import your own session export from another client. Keep the file to yourself | Folders, names and addresses are right. Report what didn't come across | 2.7 |
+| 701 | Import your own session export from another client, with "…" beside Sessions. Keep the file to yourself | The preview counts are right, and so are folders, names, addresses, ports and users. Report what didn't come across | 2.7 |
+| 724 | Import a device list from a spreadsheet, saved as CSV. Then import the same file again | The columns are matched, or you can choose them. The second time there is nothing to add | 2.7 |
+| 725 | Export a folder, look at the file in a text editor, then import it on another computer | Everything is there and no password is | 2.7 |
 | 702 | Find and open a device in your full session list, with Ctrl+Shift+E, part of its name or notes, and Enter | Filtering is instant | 2.2 |
 | 713 | Save a few devices, from + and from Save in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
 | 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |

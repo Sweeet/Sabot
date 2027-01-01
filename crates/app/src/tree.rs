@@ -181,6 +181,15 @@ enum Part {
     Text(String),
 }
 
+/// The path and ID of every folder, in order.
+pub fn folder_paths(saved: &Sessions) -> Vec<(String, String)> {
+    let mut folders: Vec<_> = (saved.folders.iter())
+        .map(|folder| (saved.path(&folder.id).join(" / "), folder.id.clone()))
+        .collect();
+    folders.sort_by_cached_key(|(path, _)| sort_key(path));
+    folders
+}
+
 /// Sorts `rtr-2` before `rtr-10`, and capitals like small letters.
 pub fn sort_key(name: &str) -> impl Ord + use<> {
     let name = name.to_lowercase();

@@ -42,6 +42,7 @@ Built in task 2.2.
 - **Pointing at a session** shows its address and notes.
 - **Deleting** asks at the bottom of the sidebar, and says how many sessions go with a folder.
 - **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it.
+- **Import and export:** the "…" beside the heading has both for all sessions, and a folder's right-click menu has them for that folder. Dropping a file on the list imports it. The import shows first what comes in, what doesn't and why.
 - **Icon strip:** it has Sessions, credentials and the settings so far. The others come with their tasks.
 - **More sections:** `sidebar.rs` stacks and folds them. The first open one takes the free height, and each other open one is 200 high.
 

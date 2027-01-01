@@ -1,6 +1,7 @@
 //! The window: the title bar, the sidebar, the tabs and the session of the current tab.
 
 use std::io;
+use std::path::PathBuf;
 
 use engine::{Clear, IdleText};
 use gpui::{
@@ -21,6 +22,7 @@ use settings::SavedSession;
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
 use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
+use crate::import_panel::{ImportEvent, ImportPanel};
 use crate::logins::{self, Logins};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
@@ -166,6 +168,7 @@ struct Tab {
 #[derive(Clone)]
 enum Panel {
     Settings(Entity<SettingsPanel>),
+    Import(Entity<ImportPanel>),
     Credentials(Entity<CredentialsPanel>),
 }
 
@@ -339,6 +342,10 @@ impl Workspace {
             TreeEvent::Open(id) => self.open_saved(id, window, cx),
             TreeEvent::Edit { session, is_new } => {
                 self.edit_session((**session).clone(), *is_new, window, cx);
+            }
+            TreeEvent::Import { file, folder } => {
+                let folder = folder.as_ref().map(ToString::to_string);
+                self.import(file.clone(), folder, window, cx);
             }
             TreeEvent::Leave if self.quick_connect.is_some() || self.settings.is_some() => {}
             TreeEvent::Leave => self.show_active(window, cx),
@@ -515,6 +522,30 @@ impl Workspace {
             this.close_settings(window, cx);
         });
         self.settings = Some((Panel::Settings(panel), dismissed));
+        cx.notify();
+    }
+
+    /// Shows what is in a file, before any of it is saved.
+    fn import(
+        &mut self,
+        file: PathBuf,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.make_room_for_panel(window, cx);
+        let panel = cx.new(|cx| ImportPanel::new(file, folder, window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.close_settings(window, cx);
+            if let ImportEvent::Imported { folder } = event {
+                window_state::change(|state| state.sidebar = true, cx);
+                sidebar::set_open(SessionTree::NAME, true, cx);
+                if let Some(folder) = folder {
+                    (this.sessions).update(cx, |sessions, cx| sessions.reveal(folder, cx));
+                }
+            }
+        });
+        self.settings = Some((Panel::Import(panel), events));
         cx.notify();
     }
 
@@ -758,7 +789,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_forward_form(window, cx)));
         let forwards = Section {
             name: ForwardList::NAME,
-            buttons: vec![add],
+            buttons: vec![add.into_any_element()],
             body: self.forwards.clone().into(),
         };
         let sections = sidebar(vec![sessions, forwards], cx);
@@ -1091,6 +1122,7 @@ impl Render for Workspace {
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let panel = (self.settings.as_ref()).map(|(panel, _)| match panel.clone() {
             Panel::Settings(panel) => panel.into_any_element(),
+            Panel::Import(panel) => panel.into_any_element(),
             Panel::Credentials(panel) => panel.into_any_element(),
         });
         let forward = (self.forward_form.as_ref()).map(|(form, _)| form.clone().into_any_element());
@@ -2078,6 +2110,80 @@ mod tests {
         expect(&mut first, "\r");
         cx.simulate_keystrokes("ctrl-tab enter");
         expect(&mut second, "vlan 1\r");
+    }
+
+    /// Opens the menu beside the heading of the sessions and presses these keys.
+    fn sessions_menu(keys: &str, cx: &mut VisualTestContext) {
+        let width = cx.update(|_, cx| window_state::get(cx).sidebar_width);
+        let menu = point(STRIP_WIDTH + px(width - 15.), TITLE_BAR_HEIGHT + px(12.));
+        cx.simulate_click(menu, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_exported_folder_can_be_imported_again(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Lab devices.toml");
+        save_device("a", "lab-rtr", "192.0.2.1", cx);
+        save_device("b", "other", "192.0.2.2", cx);
+
+        // The second item exports everything.
+        sessions_menu("down down enter", cx);
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        cx.run_until_parked();
+
+        // The first one imports. Escape changes nothing.
+        let before = sessions(cx);
+        for key in ["escape", "enter"] {
+            sessions_menu("down enter", cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+            assert_eq!(sessions(cx), before);
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
+        }
+        let after = sessions(cx);
+        assert_eq!(after.sessions.len(), 4);
+        // It is named after the file.
+        assert_eq!(after.folders[0].name, "Lab devices");
+        assert_eq!(after.count_in(&after.folders[0].id), 2);
+
+        // Again, there is nothing to add, so Enter does nothing.
+        sessions_menu("down enter", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        assert_eq!(sessions(cx), after);
+        cx.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_imported_changes_nothing(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("notes.csv");
+        for text in ["", "one,two\nthree,four\n"] {
+            std::fs::write(&file, text).unwrap();
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.import(file.clone(), None, window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(sessions(cx), settings::Sessions::default());
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        }
+        // The settings take the place of an import, and close from there.
+        cx.dispatch_action(OpenSettings);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        cx.dispatch_action(OpenSettings);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
     }
 
     /// Waits for the screen of the tab in use.

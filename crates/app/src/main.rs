@@ -9,6 +9,7 @@ mod file_names;
 mod find;
 mod forwards;
 mod icons;
+mod import_panel;
 mod keys;
 mod logins;
 mod panel;
@@ -29,7 +30,6 @@ mod smoke;
 #[cfg(test)]
 mod speed;
 #[cfg(test)]
-#[allow(dead_code)]
 #[path = "../../engine/tests/common/ssh_server.rs"]
 mod ssh_server;
 mod terminal_view;

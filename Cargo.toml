@@ -52,6 +52,7 @@ portable-pty = "0.9.0"
 regex = "1.13"
 # What `regex` is made of. It can look for many patterns at once and say which one matched.
 regex-automata = "0.4"
+roxmltree = "0.21"
 serde = { version = "1.0", features = ["derive"] }
 sha1 = "0.11"
 socket2 = "0.6"

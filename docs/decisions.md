@@ -242,3 +242,11 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Any free port is the default.** Nobody has to think of one, and the double click uses it anyway.
 - **Saved as short text,** such as `8443 to 192.0.2.1:443`, because a list of tables inside a session is hard to edit by hand.
 - **A connection from the device is matched to a forward by its port only.** Devices write the address they listen on in different ways.
+
+**40. How import and export work (2027-01-01).** Choices made while building task 2.7, beyond the M2 spec:
+
+- **Importing a file again adds only what is new.** The new folder is named after the file, and a folder with that name is used again. A session that was changed here keeps its changes.
+- **Serial sessions in `.mxtsessions` files are skipped.** The format isn't documented, and descriptions of it disagree about them.
+- **Old algorithms aren't turned on by an import.** The app asks at the first connection, as for any session.
+- **Settings that we don't have are named only when somebody is likely to miss them,** such as jump hosts and logon steps. Exports can have hundreds for each session.
+- **XML is read with `roxmltree` and old text encodings with `encoding_rs`.** GPUI brings in both already. It follows no links to other files, so an import can't read anything else.
