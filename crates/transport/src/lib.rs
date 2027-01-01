@@ -24,9 +24,10 @@ pub use serial::{
     DataBits, FlowControl, Parity, Serial, SerialPort, SerialSettings, StopBits, serial_ports,
 };
 pub use ssh::{
-    Agent, AlgorithmKind, AlgorithmLists, Forward, ForwardFrom, ForwardProgress, ForwardReports,
-    ForwardState, ForwardTarget, Forwarder, InvalidForwardTarget, LoginKey, OldAlgorithm, Ssh,
-    SshSettings,
+    Access, Agent, AlgorithmKind, AlgorithmLists, Entry, Existing, FileError, Files, Forward,
+    ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
+    InvalidForwardTarget, Kind, LoginKey, OldAlgorithm, Progress, RemoteItem, RemotePath, Ssh,
+    SshSettings, Summary, Transfer, TransferState, shown,
 };
 pub use telnet::{Enter, Telnet};
 
@@ -64,6 +65,8 @@ pub enum Event {
     Opened,
     /// The connection can forward ports. Comes after `Opened`.
     Forwarding(Forwarder),
+    /// The connection can also be used for files. Whether the device has any isn't known yet.
+    Files(Files),
     Output(Vec<u8>),
     /// Always the last event.
     Closed(CloseReason),

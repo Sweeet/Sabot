@@ -1,6 +1,8 @@
 //! Port forwarding through a session, with a device that forwards for real on this computer.
 
 mod common;
+#[path = "common/file_server.rs"]
+mod file_server;
 #[path = "common/ssh_server.rs"]
 mod ssh_server;
 
@@ -47,6 +49,7 @@ impl Setup {
             settings: SshSettings::default(),
             agents: vec![],
             terminal: TerminalName::default(),
+            files_only: false,
         };
         let session = Session::open(ssh.clone(), SIZE, create_terminal).unwrap();
         wait_for_status(&session, |status| *status == Status::Open).await;

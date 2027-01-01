@@ -430,6 +430,13 @@ impl QuickConnect {
     }
 
     fn ssh_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let opens = self.choice(
+            "opens",
+            &[("Terminal", false), ("Files only", true)],
+            self.settings.files_only,
+            |this, files_only, _, _| this.settings.files_only = files_only,
+            cx,
+        );
         let old_algorithms = Checkbox::new("old-algorithms")
             .label("Allow old algorithms")
             .checked(self.settings.ssh.old_algorithms)
@@ -485,6 +492,7 @@ impl QuickConnect {
             row("Credential", cx).child(self.credentials(cx)),
             row("Key", cx).child(keys),
             key_detail,
+            row("Opens", cx).child(opens),
             row("", cx).child(old_algorithms),
         ]
     }

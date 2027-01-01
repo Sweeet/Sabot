@@ -353,6 +353,7 @@ dependencies = [
  "jiff 1.1.1",
  "keychain",
  "russh",
+ "russh-sftp",
  "settings",
  "tempfile",
  "tokio",
@@ -1605,6 +1606,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashmap"
+version = "6.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1940,6 +1955,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "russh",
+ "russh-sftp",
  "socket2",
  "tempfile",
  "tokio",
@@ -2568,6 +2584,18 @@ dependencies = [
  "bitflags 1.3.2",
  "ignore",
  "walkdir",
+]
+
+[[package]]
+name = "gloo-timers"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4460540da666acdb5722b2a62ac47d18f627fcfc0c728d04dc7226b3f6d40a7"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -7001,6 +7029,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "russh-sftp"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b8067d56cde438de09db20be974be92118b85d671c7f50ea3b37cf9011760f0"
+dependencies = [
+ "bitflags 2.13.3",
+ "bytes",
+ "dashmap",
+ "gloo-timers",
+ "jiff 1.1.1",
+ "log",
+ "serde",
+ "serde_bytes",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-util",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "russh-util"
 version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8374,6 +8422,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
@@ -8574,10 +8623,13 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 name = "transport"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "aws-lc-rs",
+ "futures",
  "hmac",
  "portable-pty",
  "russh",
+ "russh-sftp",
  "sha1",
  "socket2",
  "tempfile",

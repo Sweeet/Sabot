@@ -1,9 +1,9 @@
 //! The settings that people change often. The settings file has the rest.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -11,6 +11,7 @@ use gpui_kit::component::{
 };
 use settings::{Backspace, Bell, CursorStyle, Log, Settings, Terminal};
 
+use crate::files_panel::{download_folder, open_download_folder};
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{choice_button, hint, row, small_input};
@@ -241,6 +242,55 @@ impl SettingsPanel {
             .child(choices)
             .child(open)
     }
+
+    fn downloads(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let folder = download_folder(cx).map(|folder| folder.display().to_string());
+        let change = small_button("change-download-folder", "Change")
+            .on_click(|_, _, cx| choose_download_folder(cx));
+        let open = small_button("open-download-folder", "Open folder")
+            .on_click(|_, _, cx| open_download_folder(cx));
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().truncate().children(folder))
+            .child(change)
+            .child(open)
+    }
+}
+
+fn choose_download_folder(cx: &mut App) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Choose".into()),
+    });
+    cx.spawn(async move |cx| {
+        // The outer error means that the app is closing.
+        let Ok(chosen) = chosen.await else {
+            return;
+        };
+        cx.update(|cx| match chosen {
+            Ok(paths) => {
+                if let Some(folder) = paths.and_then(|mut paths| paths.pop()) {
+                    let folder = folder.to_string_lossy().into_owned();
+                    let set = move |settings: &mut Settings| {
+                        settings.files.download_folder = folder.clone();
+                    };
+                    preferences::change(set, cx);
+                }
+            }
+            // Some Linux desktops have none.
+            Err(_) => preferences::show_problem(
+                "No folder picker opened. Set download_folder in the settings file.".into(),
+                cx,
+            ),
+        });
+    })
+    .detach();
 }
 
 impl Render for SettingsPanel {
@@ -272,6 +322,7 @@ impl Render for SettingsPanel {
         let set_times = |settings: &mut Settings, on| settings.log.timestamps = on;
         let times = cx.global::<Preferences>().log().timestamps;
         let times = self.choices(&[("No", false), ("Yes", true)], times, set_times, cx);
+        let downloads = self.downloads(cx);
         let theme = cx.theme();
         let log_hint = match &self.log_name_error {
             Some(error) => div().text_color(theme.danger).child(error.clone()),
@@ -315,6 +366,7 @@ impl Render for SettingsPanel {
             .child(row("Log name", cx).child(small_input(&self.log_name, "Log name")))
             .child(row("", cx).child(log_hint))
             .child(row("Time on lines", cx).child(times))
+            .child(row("Downloads", cx).child(downloads))
             .child(
                 div()
                     .flex()

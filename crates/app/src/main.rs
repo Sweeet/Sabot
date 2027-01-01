@@ -6,7 +6,12 @@ mod connect_bar;
 mod connection;
 mod connection_log;
 mod credentials_panel;
+mod file_list;
 mod file_names;
+#[cfg(test)]
+#[path = "../../engine/tests/common/file_server.rs"]
+mod file_server;
+mod files_panel;
 mod find;
 mod forwards;
 mod icons;

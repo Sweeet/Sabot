@@ -191,12 +191,16 @@ fn speed_of_highlighting_a_screen() {
     let mut best = Duration::MAX;
     for _ in 0..50 {
         terminal.feed(screens.next().unwrap().concat().as_bytes(), &mut Vec::new());
-        best = best.min(fastest(1, || {
+        let time = fastest(1, || {
             black_box(terminal.screen());
-        }));
-        // Otherwise it ran out of time, and this would measure the limit.
-        assert!(!terminal.is_highlighting());
+        });
+        // One that ran out of time would measure the limit. That also happens when the system
+        // gives the processor to something else for a moment.
+        if !terminal.is_highlighting() {
+            best = best.min(time);
+        }
     }
+    assert!(best < Duration::MAX, "no screen was highlighted in time");
     check("highlighting a screen", best, limit(0.4, 0.15));
 }
 

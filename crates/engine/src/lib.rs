@@ -31,6 +31,11 @@ pub use history::{History, HistoryText};
 pub use log::{LogFile, LogStatus, logs_finished};
 pub use paste::{PasteDelays, PasteProgress};
 pub use tl1::{Tl1Code, Tl1Reply};
+/// Files on a device, and copying them.
+pub use transport::{
+    Access, Entry, Existing, FileError, Files, Kind, Progress, RemoteItem, RemotePath, Summary,
+    Transfer, TransferState, shown,
+};
 pub use transport::{
     Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
     Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
@@ -132,6 +137,7 @@ struct View {
     status: ArcSwap<Status>,
     question: ArcSwapOption<PendingQuestion>,
     connection_log: ArcSwap<Vec<Arc<str>>>,
+    files: ArcSwapOption<Files>,
     log: ArcSwapOption<LogStatus>,
     paste: ArcSwapOption<PasteProgress>,
     finding: ArcSwapOption<Finding>,
@@ -205,6 +211,7 @@ impl Session {
             status: ArcSwap::from_pointee(Status::Connecting),
             question: ArcSwapOption::empty(),
             connection_log: ArcSwap::default(),
+            files: ArcSwapOption::empty(),
             log: ArcSwapOption::empty(),
             paste: ArcSwapOption::empty(),
             finding: ArcSwapOption::empty(),
@@ -490,6 +497,12 @@ impl Session {
     /// The steps of connecting so far, oldest first. It holds addresses, but never passwords.
     pub fn connection_log(&self) -> Arc<Vec<Arc<str>>> {
         self.view.connection_log.load_full()
+    }
+
+    /// The files of the device, while the session is connected over SSH. Another connection of the
+    /// same session has other ones.
+    pub fn files(&self) -> Option<Arc<Files>> {
+        self.view.files.load_full()
     }
 
     /// Starts a log of the lines that appear from now on, with passwords hidden. While the session

@@ -17,6 +17,8 @@ pub struct State {
     pub open_sections: Vec<String>,
     /// The IDs of the session folders that show what they hold.
     pub open_folders: Vec<String>,
+    /// Show names that start with a dot in the file browser.
+    pub hidden_files: bool,
 }
 
 impl Default for State {
@@ -26,6 +28,7 @@ impl Default for State {
             sidebar_width: 190.,
             open_sections: vec!["Sessions".into()],
             open_folders: vec![],
+            hidden_files: false,
         }
     }
 }

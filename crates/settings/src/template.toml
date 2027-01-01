@@ -71,3 +71,7 @@
 
 [web]
 # search = "https://www.google.com/search?q="  # "Search the web" adds the selected text to this
+
+[files]
+# download_folder = ""            # Empty means "Downloads" in your home folder. On Windows, use
+#                                 # single quotes: 'D:\Files'

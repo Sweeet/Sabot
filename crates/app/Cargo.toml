@@ -21,5 +21,6 @@ zip.workspace = true
 bench.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 russh.workspace = true
-tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }
+russh-sftp.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process", "rt-multi-thread"] }

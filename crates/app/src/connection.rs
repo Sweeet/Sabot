@@ -19,7 +19,7 @@ use crate::serial;
 
 pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
        app [--smoke-test] shell [name]
-       app [--smoke-test] ssh [user@]host[:port] [old] [nokey | key FILE]
+       app [--smoke-test] ssh [user@]host[:port] [files] [old] [nokey | key FILE]
        app [--smoke-test] telnet host[:port] [echo|noecho] [crlf]
        app [--smoke-test] serial PORT [BAUD] [8N1] [none|hardware|software]";
 
@@ -53,6 +53,8 @@ pub struct Settings {
     /// Asked for while connecting if there is none. One in the address wins.
     pub user: Option<String>,
     pub ssh: SshSettings,
+    /// Open the device's files over SSH instead of a terminal.
+    pub files_only: bool,
     pub local_echo: LocalEcho,
     pub enter: Enter,
     pub serial: SerialSettings,
@@ -88,6 +90,7 @@ impl Settings {
                     settings: self.ssh.clone(),
                     agents: Agent::on_this_computer(),
                     terminal: TerminalName::default(),
+                    files_only: self.files_only,
                 };
                 Ok(Connection::Ssh(ssh, self.credential.clone()))
             }
@@ -179,6 +182,7 @@ impl From<&SessionSettings> for Settings {
                 key,
                 ..default.ssh
             },
+            files_only: saved.files_only.unwrap_or_default(),
             local_echo: (saved.local_echo)
                 .and_then(|echo| other(&swapped(ECHOES), echo))
                 .unwrap_or_default(),
@@ -237,6 +241,7 @@ impl Settings {
                 saved.user = self.user.clone();
                 saved.credential = self.credential.clone();
                 saved.forwards = Some(self.forwards.clone()).filter(|all| !all.is_empty());
+                saved.files_only = self.files_only.then_some(true);
                 saved.old_algorithms = self.ssh.old_algorithms.then_some(true);
                 (saved.key, saved.key_file) = match &self.ssh.key {
                     LoginKey::Agent => (None, None),
@@ -370,6 +375,15 @@ impl Connection {
         matches!(self, Self::LocalShell(_) | Self::ShellNamed(_))
     }
 
+    pub fn is_ssh(&self) -> bool {
+        matches!(self, Self::Ssh(..))
+    }
+
+    /// It shows the device's files, and there is no terminal.
+    pub fn is_files_only(&self) -> bool {
+        matches!(self, Self::Ssh(ssh, _) if ssh.files_only)
+    }
+
     pub fn is_serial(&self) -> bool {
         matches!(self, Self::Serial(_))
     }
@@ -434,16 +448,18 @@ impl Connection {
     }
 }
 
-/// The address, then `old` and one choice of key, in any order.
+/// The address, then `files`, `old` and one choice of key, in any order.
 fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, String> {
     let address = args.next().ok_or(USAGE)?;
     let address: SshAddress = address
         .parse()
         .map_err(|error| format!("{address}: {error}"))?;
     let mut settings = SshSettings::default();
+    let mut files_only = false;
     while let Some(arg) = args.next() {
         let key_chosen = settings.key != LoginKey::default();
         match arg.as_str() {
+            "files" if !files_only => files_only = true,
             "old" if !settings.old_algorithms => settings.old_algorithms = true,
             "nokey" if !key_chosen => settings.key = LoginKey::None,
             "key" if !key_chosen => {
@@ -458,6 +474,7 @@ fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, S
         settings,
         agents: Agent::on_this_computer(),
         terminal: TerminalName::default(),
+        files_only,
     };
     Ok(Connection::Ssh(ssh, None))
 }
@@ -560,6 +577,7 @@ mod tests {
                 key: LoginKey::File("/keys/a.ppk".into()),
                 ..SshSettings::default()
             },
+            files_only: true,
             idle_text,
             credential: Some("a1b2".into()),
             auto_reconnect: true,
@@ -643,6 +661,14 @@ mod tests {
         for line in ["ssh device key", "ssh device nokey key a"] {
             assert!(parse(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn reads_whether_only_the_files_are_wanted() {
+        assert!(!parse("ssh device").unwrap().is_files_only());
+        assert!(parse("ssh device files").unwrap().is_files_only());
+        assert!(parse("ssh device old files nokey").unwrap().is_files_only());
+        assert!(parse("ssh device files files").is_err());
     }
 
     #[test]

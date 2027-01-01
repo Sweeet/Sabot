@@ -21,6 +21,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::file_server::{self, FileSupport};
+
 pub const USER: &str = "admin";
 pub const PASSWORD: &str = "correct horse";
 pub const CODE: &str = "123456";
@@ -45,6 +47,7 @@ pub struct Device {
     /// Connects to other places for the client, and listens for it.
     pub forwards: bool,
     pub preferred: russh::Preferred,
+    pub files: FileSupport,
 }
 
 impl Default for Device {
@@ -61,6 +64,7 @@ impl Default for Device {
             small_group: false,
             forwards: true,
             preferred: russh::Preferred::default(),
+            files: FileSupport::None,
         }
     }
 }
@@ -101,6 +105,8 @@ pub struct Seen {
     pub listening: Vec<u16>,
     /// Forwarded connections that are open now.
     pub forwarded: usize,
+    /// How many have been opened, for a shell or anything else.
+    pub channels: usize,
 }
 
 pub struct Running {
@@ -130,6 +136,7 @@ impl Device {
                     refused_keys: 0,
                     size: Mutex::default(),
                     listeners: HashMap::new(),
+                    channels: HashMap::new(),
                     shell: None,
                 };
                 let (config, sender) = (config.clone(), sender.clone());
@@ -153,6 +160,8 @@ struct Login {
     refused_keys: usize,
     size: Mutex<(u32, u32)>,
     listeners: HashMap<u16, JoinHandle<()>>,
+    /// Open, but not used for anything yet.
+    channels: HashMap<ChannelId, Channel<Msg>>,
     shell: Option<ChannelId>,
 }
 
@@ -273,10 +282,12 @@ impl Handler for Login {
 
     async fn channel_open_session(
         &mut self,
-        _: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.seen.send_modify(|seen| seen.channels += 1);
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }
@@ -381,6 +392,7 @@ impl Handler for Login {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         self.shell = Some(channel);
         session.channel_success(channel)?;
         let (columns, rows) = *self.size.lock().unwrap();
@@ -391,6 +403,47 @@ impl Handler for Login {
                 let line = "flood ".repeat(1000);
                 while handle.data(channel, line.clone()).await.is_ok() {}
             });
+        }
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let FileSupport::Sftp(files) = self.device.files.clone() else {
+            return session.channel_failure(channel);
+        };
+        assert_eq!(name, "sftp");
+        session.channel_success(channel)?;
+        let channel = self.channels.remove(&channel).unwrap();
+        file_server::run_sftp(channel, files).await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let files = self.device.files.clone();
+        if let FileSupport::None | FileSupport::Sftp(_) = files {
+            return session.channel_failure(channel);
+        }
+        session.channel_success(channel)?;
+        let channel = self.channels.remove(&channel).unwrap();
+        let command = command.to_vec();
+        match files {
+            FileSupport::Commands(folder) => {
+                tokio::spawn(file_server::run_command(channel, folder, command));
+            }
+            FileSupport::OnlyScp(flash) => {
+                tokio::spawn(file_server::run_only_scp(channel, flash, command));
+            }
+            _ => unreachable!(),
         }
         Ok(())
     }
@@ -414,8 +467,8 @@ impl Handler for Login {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // Files have a reader of their own, and `carry` passes on what is forwarded.
         if self.shell != Some(channel) {
-            // `carry` passes it on.
             return Ok(());
         }
         self.seen

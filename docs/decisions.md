@@ -262,3 +262,15 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **An SSH device that hangs up without an exit code counts as lost,** as with Telnet. Many devices end a logout and a restart in the same way, and Stop is one click.
 - **A try that starts by itself leaves the keyboard and the scroll position alone.** What you type elsewhere must not land in a password field.
 - **A device that loses power doesn't say goodbye,** so the app notices only when the system gives up on a message that wasn't confirmed. That can take a few minutes.
+
+**42. How the file browser works (2027-01-01).** Choices made while building tasks 3.5 and 3.6, described in the [M3 spec](specs/M3.md):
+
+- **It starts folded, and asks the device nothing until it is opened.** An extra channel can upset an old device, and most sessions never need files.
+- **SFTP uses `russh-sftp` for the messages only.** The copying is ours, because it has to slow down when it gets in the way of typing.
+- **SCP commands are the older protocol, with `scp -t` and `scp -f`,** because that is what devices without SFTP have.
+- **One transfer at a time for each connection.** Several at once would share the same line, and make typing slower.
+- **Nothing is replaced without asking.** The one exception is a device that can't list its files, and there the window says so first.
+- **Downloads go to one folder without asking,** and "Download to" asks. A question for every file would be in the way.
+- **Deleting always asks,** because devices have no trash.
+- **Files and Sessions share the height of the sidebar.** In 200 pixels, a folder would show seven files.
+- **Dragging files out waits for the next GPUI release** (decision 14). "Show" opens the folder that a file was copied to.

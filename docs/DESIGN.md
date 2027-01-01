@@ -43,8 +43,20 @@ Built in task 2.2.
 - **Deleting** asks at the bottom of the sidebar, and says how many sessions go with a folder.
 - **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it.
 - **Import and export:** the "…" beside the heading has both for all sessions, and a folder's right-click menu has them for that folder. Dropping a file on the list imports it. The import shows first what comes in, what doesn't and why.
-- **Icon strip:** it has Sessions, credentials and the settings so far. The others come with their tasks.
-- **More sections:** `sidebar.rs` stacks and folds them. The first open one takes the free height, and each other open one is 200 high.
+- **Icon strip:** it has Sessions, Files, credentials and the settings so far. The others come with their tasks.
+- **More sections:** `sidebar.rs` stacks and folds them. The first open one and the tall ones, such as Files, share the free height. Each other open one is 200 high.
+
+## Files
+
+Built in task 3.5. They are in the sidebar for the tab in use, or fill a tab that was opened without a terminal.
+
+- **Header:** up, refresh, and a "..." menu with upload, new folder, hidden files and the download folder. In a tab of its own, these are left of the path.
+- **Path:** below the header. It can be typed over, also with `~` or from the folder that is shown.
+- **Rows:** folders first, with a blue icon. The size is on the right, and a tab of its own also shows when a file changed. Pointing at a row shows the exact size and time.
+- **Mouse:** a double click opens a folder or downloads a file. Shift and Ctrl (Cmd on macOS) select several. Everything else is in the right-click menu. Files dropped on the list or on a folder are uploaded.
+- **Keys:** arrows, Enter, Backspace for up, F2 to rename, Delete, F5 to refresh, and Escape for the terminal. A letter goes to the next name that starts with it.
+- **Transfers** are at the bottom, with a 4 high bar, the amount, the speed and Cancel. Questions about files that are there already come up in the same place.
+- **Nothing to show** is one quiet line that says why.
 
 ## Credentials
 

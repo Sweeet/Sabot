@@ -53,6 +53,9 @@ regex = "1.13"
 # What `regex` is made of. It can look for many patterns at once and say which one matched.
 regex-automata = "0.4"
 roxmltree = "0.21"
+# Only needs a byte stream, so its russh version doesn't matter.
+# With raw strings, a name that isn't UTF-8 stays as it is.
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 serde = { version = "1.0", features = ["derive"] }
 sha1 = "0.11"
 socket2 = "0.6"

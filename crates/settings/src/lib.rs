@@ -60,6 +60,7 @@ pub struct Settings {
     pub log: Log,
     pub highlights: Highlights,
     pub web: Web,
+    pub files: Files,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -201,6 +202,14 @@ impl Default for Log {
             folder: String::new(),
         }
     }
+}
+
+/// Files that are copied from devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    /// Empty for the usual one.
+    pub download_folder: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,9 +19,10 @@ use crate::forwards::Forwards;
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
-    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Forward, Found, Highlights,
-    IdleText, Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll,
-    Secret, SelectionKind, Sent, Size, Status, Terminal, Transport, View, WindowSize,
+    Answer, Appearance, Clear, CloseReason, Direction, Event, Files, Finding, Forward, Found,
+    Highlights, IdleText, Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question,
+    Screen, Scroll, Secret, SelectionKind, Sent, Size, Status, Terminal, Transport, View,
+    WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -130,6 +131,11 @@ impl Publisher {
         self.view.connection_log.store(Arc::default());
     }
 
+    fn files(&self, files: Option<Files>) {
+        self.view.files.store(files.map(Arc::new));
+        self.changed.send_replace(());
+    }
+
     fn log(&self, status: Option<LogStatus>) {
         self.view.log.store(status.map(Arc::new));
         self.changed.send_replace(());
@@ -155,6 +161,7 @@ impl Drop for Publisher {
     fn drop(&mut self) {
         if !matches!(**self.view.status.load(), Status::Closed(_)) {
             self.question(None);
+            self.files(None);
             let reason = CloseReason::Failed("the session stopped unexpectedly".into());
             self.status(Status::Closed(reason));
         }
@@ -537,6 +544,7 @@ impl Worker {
                 self.publisher.status(Status::Open);
             }
             Event::Forwarding(forwarder) => self.forwards.connected(forwarder),
+            Event::Files(files) => self.publisher.files(Some(files)),
             Event::Output(bytes) => {
                 self.start_waiting_log();
                 self.publisher.view.received.fetch_add(1, Ordering::Relaxed);
@@ -821,6 +829,7 @@ impl Worker {
         self.undelivered.clear();
         self.asking = None;
         self.publisher.question(None);
+        self.publisher.files(None);
         self.end_pastes();
         self.forwards.disconnected();
         self.publisher.forwards(&self.forwards);
