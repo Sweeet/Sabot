@@ -360,6 +360,10 @@ impl Preferences {
         &self.settings.files
     }
 
+    pub fn start(&self) -> settings::Start {
+        self.settings.start
+    }
+
     pub fn log(&self) -> &Log {
         &self.settings.log
     }

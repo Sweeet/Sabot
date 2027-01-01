@@ -2,7 +2,11 @@
 
 pub mod actions;
 mod commands;
+#[cfg(test)]
+mod layout_tests;
 mod menus;
+mod panels;
+pub mod reopen;
 mod send_targets;
 mod status_bar;
 mod tab_groups;
@@ -14,27 +18,26 @@ use std::rc::Rc;
 
 use engine::IdleText;
 use gpui::{
-    AnyElement, App, AppContext as _, Axis, Context, CursorStyle, Div, DragMoveEvent, Entity,
-    EntityId, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Pixels, PlatformInput, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowDecorations,
-    WindowOptions, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Axis, Context, Div, DragMoveEvent, Entity, EntityId,
+    ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, PlatformInput, Render, ScrollHandle, SharedString, Styled as _,
+    Subscription, Window, WindowDecorations, WindowOptions, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::Placement;
 use gpui_kit::base::dock::{
     DockArea, DockEvent, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, TitleBar,
+    ActiveTheme as _, Icon, IconName, TitleBar,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
 };
-use settings::Template;
+use settings::{Edge, LayoutsFile, SavedLayout, Template};
 
-use crate::button_bar::{self, ButtonBar};
+use crate::button_bar::ButtonBar;
 use crate::button_form::ButtonForm;
 use crate::command_list::CommandList;
-use crate::command_window::{self, CommandWindow};
+use crate::command_window::CommandWindow;
 use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
@@ -42,6 +45,7 @@ use crate::files_panel::{FileBrowser, NoFiles};
 use crate::form_values::Editing;
 use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
 use crate::import_panel::{ImportEvent, ImportPanel};
+use crate::layouts_panel::{LayoutsEvent, LayoutsPanel};
 use crate::library::{self, Library};
 use crate::logins::{self, Logins};
 use crate::opening::Opening;
@@ -53,13 +57,15 @@ use crate::saved_output::OutputSaver;
 use crate::session_tree::{SessionTree, TreeEvent};
 use crate::session_view::{SessionView, Used};
 use crate::settings_panel::{Dismiss, SettingsPanel};
-use crate::sidebar::{self, Section, header_button, sidebar};
+use crate::sidebar;
 use crate::template_list::{TemplateList, TemplateListEvent};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 use crate::window_state::{self, WindowState};
 use actions::{AppAction, Run, live, shortcut};
 use menus::{MenuBar, SystemMenus};
+use panels::{Landing, Places};
+use reopen::Memory;
 use tab_groups::TabGroups;
 
 /// For key bindings.
@@ -67,10 +73,6 @@ pub const CONTEXT: &str = "Workspace";
 
 pub const TITLE_BAR_HEIGHT: Pixels = px(30.);
 pub const STRIP_WIDTH: Pixels = px(36.);
-const NARROWEST_SIDEBAR: f32 = 120.;
-const WIDEST_SIDEBAR: f32 = 600.;
-/// What is left for the terminals when a wide sidebar meets a narrow window.
-const NARROWEST_TERMINALS: f32 = 200.;
 
 pub fn init(cx: &mut App) {
     actions::init(cx);
@@ -108,10 +110,14 @@ enum Place {
     Beside(Entity<SessionView>, Axis),
 }
 
+enum Asked {
+    Action(AppAction, Vec<Entity<SessionView>>),
+    Layout(Box<SavedLayout>),
+}
+
 /// Waits for a yes.
 struct Question {
-    action: AppAction,
-    tabs: Vec<Entity<SessionView>>,
+    asked: Asked,
     text: String,
     button: &'static str,
     focus: FocusHandle,
@@ -130,6 +136,7 @@ enum Panel {
     Import(Entity<ImportPanel>),
     Credentials(Entity<CredentialsPanel>),
     Buttons(Entity<ButtonForm>),
+    Layouts(Entity<LayoutsPanel>),
 }
 
 pub struct Workspace {
@@ -159,6 +166,11 @@ pub struct Workspace {
     system_menus: Option<SystemMenus>,
     /// Hides everything else that can be hidden, until it is turned off or the window closes.
     only_terminals: bool,
+    /// Where the panels were drawn last.
+    places: Places,
+    memory: Memory,
+    /// Where a panel would go that is being dragged.
+    landing: Option<Landing>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
     menu_tab: Option<EntityId>,
@@ -167,15 +179,6 @@ pub struct Workspace {
     /// Has the keyboard when nothing else does, so that shortcuts work.
     focus: FocusHandle,
     window_title: String,
-}
-
-/// The edge of the sidebar while it is dragged.
-struct DraggedEdge;
-
-impl Render for DraggedEdge {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
 }
 
 impl Workspace {
@@ -223,7 +226,7 @@ impl Workspace {
         .detach();
         status_bar::tick(window, cx);
         let workspace = cx.weak_entity();
-        Self {
+        let mut this = Self {
             dock,
             sessions,
             templates,
@@ -244,11 +247,16 @@ impl Workspace {
             menu_bar: cx.new(|_| MenuBar::new(workspace)),
             system_menus: None,
             only_terminals: false,
+            places: Places::default(),
+            memory: Memory::default(),
+            landing: None,
             menu_tab: None,
             tab_scrolls: HashMap::new(),
             focus,
             window_title: String::new(),
-        }
+        };
+        this.start_remembering(cx);
+        this
     }
 
     pub fn active_view(&self) -> Option<&Entity<SessionView>> {
@@ -305,19 +313,8 @@ impl Workspace {
         let settings = (cx.global::<Preferences>()).for_session(&opening.settings);
         let area = self.active_view().and_then(|view| view.read(cx).area(cx));
         let area = area.unwrap_or_else(|| {
-            let mut area = window.viewport_size();
-            area.width -= self.shown_sidebar(window, cx).unwrap_or_default();
-            area.height -= TITLE_BAR_HEIGHT + tab_groups::BAR_HEIGHT;
-            if !self.only_terminals {
-                area.width -= STRIP_WIDTH;
-                area.height -= status_bar::HEIGHT;
-            }
-            if self.shows_button_bar(cx) {
-                area.height -= button_bar::height(cx);
-            }
-            if self.shows_command_window(cx) {
-                area.height -= command_window::HEIGHT;
-            }
+            let mut area = self.room_for_tabs(window, cx);
+            area.height -= tab_groups::BAR_HEIGHT;
             area
         });
         let mut grid = grid_size(area, &settings, window, cx);
@@ -328,14 +325,24 @@ impl Workspace {
         }
         // The new one takes the keyboard as soon as it is made.
         self.leave_current(window, cx);
-        let opened = SessionView::open(opening, grid, window, cx);
-        let view = match opened {
-            Ok(view) => view,
-            Err(error) => {
-                self.enter_current(window, cx);
-                return Err(error);
-            }
-        };
+        let opened = self.add_tab(opening, grid, window, cx);
+        let view = opened.inspect_err(|_| self.enter_current(window, cx))?;
+        self.place(&view, place, window, cx);
+        self.current = Some(view.clone());
+        self.scroll_to(&view, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Opens a session that isn't in the dock yet.
+    fn add_tab(
+        &mut self,
+        opening: Opening,
+        grid: engine::Size,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<Entity<SessionView>> {
+        let view = SessionView::open(opening, grid, window, cx)?;
         let events = [
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.subscribe_in(&view, window, |this, view, _: &Used, window, cx| {
@@ -346,11 +353,7 @@ impl Workspace {
             view: view.clone(),
             _events: events,
         });
-        self.place(&view, place, window, cx);
-        self.current = Some(view.clone());
-        self.scroll_to(&view, cx);
-        cx.notify();
-        Ok(())
+        Ok(view)
     }
 
     /// Puts a new tab into the dock, which would otherwise add it to the first group.
@@ -567,36 +570,6 @@ impl Workspace {
         }
     }
 
-    /// The sidebar's width, unless it is hidden.
-    fn shown_sidebar(&self, window: &Window, cx: &App) -> Option<Pixels> {
-        let state = window_state::get(cx);
-        let room = f32::from(window.viewport_size().width - STRIP_WIDTH) - NARROWEST_TERMINALS;
-        let widest = room.clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
-        self.shows_sidebar(cx)
-            .then(|| px(state.sidebar_width.clamp(NARROWEST_SIDEBAR, widest)))
-    }
-
-    fn shows_sidebar(&self, cx: &App) -> bool {
-        window_state::get(cx).sidebar && !self.only_terminals
-    }
-
-    fn shows_files(&self, cx: &App) -> bool {
-        self.shows_sidebar(cx) && sidebar::is_open(FileBrowser::NAME, cx)
-    }
-
-    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let show = !self.shows_sidebar(cx);
-        if show {
-            self.only_terminals = false;
-        }
-        window_state::change(|state| state.sidebar = show, cx);
-        // What had the keyboard may be gone.
-        if !show {
-            self.enter_current(window, cx);
-        }
-        cx.notify();
-    }
-
     fn toggle_only_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.only_terminals ^= true;
         if self.only_terminals {
@@ -608,9 +581,7 @@ impl Workspace {
     pub fn find_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.uncover();
         self.leave_current(window, cx);
-        self.only_terminals = false;
-        window_state::change(|state| state.sidebar = true, cx);
-        sidebar::set_open(SessionTree::NAME, true, cx);
+        self.show_panel(SessionTree::NAME, cx);
         (self.sessions).update(cx, |sessions, cx| sessions.focus_filter(window, cx));
         cx.notify();
     }
@@ -806,13 +777,23 @@ impl Workspace {
                 )
             }
         };
+        self.ask_with(Asked::Action(action, tabs), text, button, window, cx);
+    }
+
+    fn ask_with(
+        &mut self,
+        asked: Asked,
+        text: String,
+        button: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_current(window, cx);
         self.uncover();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.question = Some(Question {
-            action,
-            tabs,
+            asked,
             text,
             button,
             focus,
@@ -821,14 +802,18 @@ impl Workspace {
     }
 
     fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut question) = self.question.take() else {
+        let Some(question) = self.question.take() else {
             return;
         };
-        if yes {
-            let is_open =
-                |view: &Entity<SessionView>| self.tabs.iter().any(|tab| tab.view == *view);
-            question.tabs.retain(is_open);
-            self.run_on(question.action, &question.tabs, window, cx);
+        match question.asked {
+            _ if !yes => {}
+            Asked::Action(action, mut tabs) => {
+                let is_open =
+                    |view: &Entity<SessionView>| self.tabs.iter().any(|tab| tab.view == *view);
+                tabs.retain(is_open);
+                self.run_on(action, &tabs, window, cx);
+            }
+            Asked::Layout(layout) => self.use_layout(&layout, window, cx),
         }
         self.enter_current(window, cx);
     }
@@ -923,11 +908,11 @@ impl Workspace {
                 let change = edit.clone();
                 saved::change(move |all| change.apply(all), cx);
                 this.close_quick_connect(window, cx);
-                window_state::change(|state| state.sidebar = true, cx);
                 if let Editing::Template { template, .. } = &edit.what {
-                    sidebar::set_open(TemplateList::NAME, true, cx);
+                    this.show_panel(TemplateList::NAME, cx);
                     (this.templates).update(cx, |list, cx| list.select(&template.id, cx));
                 } else if let Some(id) = edit.id() {
+                    this.show_panel(SessionTree::NAME, cx);
                     (this.sessions).update(cx, |sessions, cx| sessions.reveal(id, cx));
                 }
             }
@@ -968,8 +953,7 @@ impl Workspace {
         let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
             this.close_settings(window, cx);
             if let ImportEvent::Imported { folder } = event {
-                window_state::change(|state| state.sidebar = true, cx);
-                sidebar::set_open(SessionTree::NAME, true, cx);
+                this.show_panel(SessionTree::NAME, cx);
                 if let Some(folder) = folder {
                     (this.sessions).update(cx, |sessions, cx| sessions.reveal(folder, cx));
                 }
@@ -991,6 +975,46 @@ impl Workspace {
         });
         self.settings = Some((Panel::Credentials(panel), dismissed));
         cx.notify();
+    }
+
+    fn toggle_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.settings, Some((Panel::Layouts(_), _))) {
+            self.close_settings(window, cx);
+            return;
+        }
+        self.make_room(window, cx);
+        let workspace = cx.weak_entity();
+        let panel = cx.new(|cx| LayoutsPanel::new(workspace, LayoutsFile::find(), window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.close_settings(window, cx);
+            if let LayoutsEvent::Open(layout) = event {
+                this.open_layout(layout.clone(), window, cx);
+            }
+        });
+        self.settings = Some((Panel::Layouts(panel), events));
+        cx.notify();
+    }
+
+    /// Asks first if a session would end.
+    fn open_layout(
+        &mut self,
+        layout: Box<SavedLayout>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match live(&self.left_over(&layout.tabs, cx), cx) {
+            0 => return self.use_layout(&layout, window, cx),
+            1 => "1 session that isn't in it ends.".to_owned(),
+            live => format!("{live} sessions that aren't in it end."),
+        };
+        let text = format!("Open \"{}\"? {text}", layout.name);
+        self.ask_with(Asked::Layout(layout), text, "Open", window, cx);
+    }
+
+    fn use_layout(&mut self, layout: &SavedLayout, window: &mut Window, cx: &mut Context<Self>) {
+        self.only_terminals = false;
+        window_state::change(|state| state.panels = layout.panels.clone(), cx);
+        self.arrange(&layout.tabs, window, cx);
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1073,7 +1097,8 @@ impl Workspace {
 
     /// The narrow strip at the left edge.
     fn icon_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let shown = self.shows_sidebar(cx);
+        let edge = panels::edge_of(SessionTree::NAME, cx);
+        let shown = self.shows_side(edge, cx);
         let theme = cx.theme();
         let (quiet, text) = (theme.muted_foreground, theme.foreground);
         let button = |id, icon: gpui_kit::assets::IconName, color| {
@@ -1092,7 +1117,9 @@ impl Workspace {
                 " to find one",
             ))
             .accessibility_label("Sessions")
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_side(edge, window, cx);
+            }));
         let files_shown = self.shows_files(cx);
         let color = if files_shown { text } else { quiet };
         let files = button("files-icon", IconName::Folder.into(), color)
@@ -1152,38 +1179,10 @@ impl Workspace {
             )
     }
 
-    /// The files of the active tab.
-    fn files_section(&self, cx: &mut Context<Self>) -> Section {
-        let view = self.active_view().map(|view| view.read(cx));
-        let files = view.and_then(|view| view.files_beside().cloned());
-        let why = match view.map(SessionView::connection) {
-            Some(connection) if connection.is_files_only() => "This tab shows the files itself.",
-            Some(_) => "Only SSH connections have files.",
-            None => "Connect over SSH to see the files of a device.",
-        };
-        let (buttons, body) = match files {
-            Some(files) => (
-                files.update(cx, |files, cx| files.buttons(cx)),
-                files.into(),
-            ),
-            None => {
-                self.no_files.update(cx, |no_files, _| no_files.why = why);
-                (vec![], self.no_files.clone().into())
-            }
-        };
-        Section {
-            name: FileBrowser::NAME,
-            buttons,
-            body,
-            tall: true,
-        }
-    }
-
     /// Opens the files beside the terminal and goes there, or folds them away.
     fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shows_files(cx);
-        self.only_terminals = false;
-        window_state::change(|state| state.sidebar = true, cx);
+        self.show_panel(FileBrowser::NAME, cx);
         sidebar::set_open(FileBrowser::NAME, !shown, cx);
         if self.is_covered() {
             return;
@@ -1196,85 +1195,6 @@ impl Workspace {
             }
             _ => self.enter_current(window, cx),
         }
-    }
-
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let width = self.shown_sidebar(window, cx)?;
-        let sessions = Section {
-            name: SessionTree::NAME,
-            buttons: (self.sessions)
-                .update(cx, |sessions, cx| sessions.buttons(cx))
-                .into_iter()
-                .map(IntoElement::into_any_element)
-                .collect(),
-            body: self.sessions.clone().into(),
-            tall: true,
-        };
-        let add = header_button("new-template", IconName::Plus, "New template").on_click(
-            cx.listener(|this, _, _, cx| {
-                (this.templates).update(cx, |templates, cx| templates.add(cx));
-            }),
-        );
-        let templates = Section {
-            name: TemplateList::NAME,
-            buttons: vec![add.into_any_element()],
-            body: self.templates.clone().into(),
-            tall: false,
-        };
-        let active = self.active_view().cloned();
-        self.forwards
-            .update(cx, |list, cx| list.show(active.as_ref(), cx));
-        let can_forward = active.is_some_and(|view| view.read(cx).can_forward());
-        let add = header_button("new-forward", IconName::Plus, "Forward a port")
-            .disabled(!can_forward)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_forward_form(window, cx)));
-        let forwards = Section {
-            name: ForwardList::NAME,
-            buttons: vec![add.into_any_element()],
-            body: self.forwards.clone().into(),
-            tall: false,
-        };
-        let commands = Section {
-            name: CommandList::NAME,
-            buttons: (self.commands).update(cx, |commands, cx| commands.buttons(cx)),
-            body: self.commands.clone().into(),
-            tall: true,
-        };
-        let sections = sidebar(
-            vec![
-                sessions,
-                templates,
-                self.files_section(cx),
-                forwards,
-                commands,
-            ],
-            cx,
-        );
-        let (border, accent) = (cx.theme().border, cx.theme().ring);
-        // Wider than the line that it is over, so that it can be grabbed.
-        let edge = div()
-            .id("sidebar-edge")
-            .absolute()
-            .top_0()
-            .right(px(-3.))
-            .w(px(6.))
-            .h_full()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .occlude()
-            .hover(|style| style.bg(accent.opacity(0.4)))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_drag(DraggedEdge, |_, _, _, cx| cx.new(|_| DraggedEdge));
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .w(width)
-                .h_full()
-                .border_r_1()
-                .border_color(border)
-                .child(sections)
-                .child(gpui::deferred(edge)),
-        )
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1306,8 +1226,23 @@ impl Workspace {
             .child(button(
                 "toggle-sidebar",
                 IconName::PanelLeft,
-                AppAction::ToggleSidebar,
+                AppAction::ToggleSide(Edge::Left),
             ))
+            // These two only once there is something to show or hide.
+            .children(panels::any_at(Edge::Below, cx).then(|| {
+                button(
+                    "toggle-below",
+                    IconName::PanelBottom,
+                    AppAction::ToggleSide(Edge::Below),
+                )
+            }))
+            .children(panels::any_at(Edge::Right, cx).then(|| {
+                button(
+                    "toggle-right",
+                    IconName::PanelRight,
+                    AppAction::ToggleSide(Edge::Right),
+                )
+            }))
             .child(button(
                 "only-terminals",
                 IconName::Maximize,
@@ -1379,6 +1314,13 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.window_title = title;
         }
+        self.remember_soon(window, cx);
+        self.leave_hidden_command_window(window, cx);
+        let locked = window_state::get(cx).locked;
+        if self.dock.read(cx).is_locked() != locked {
+            self.dock
+                .update(cx, |dock, cx| dock.set_locked(locked, window, cx));
+        }
 
         if cfg!(target_os = "macos") && window.is_window_active() {
             let menus = SystemMenus::new(self, window, cx);
@@ -1404,6 +1346,7 @@ impl Render for Workspace {
             Panel::Import(panel) => panel.into_any_element(),
             Panel::Credentials(panel) => panel.into_any_element(),
             Panel::Buttons(form) => form.into_any_element(),
+            Panel::Layouts(panel) => panel.into_any_element(),
         });
         let forward = (self.forward_form.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let question = self.question(cx).map(IntoElement::into_any_element);
@@ -1440,34 +1383,39 @@ impl Render for Workspace {
                     });
                 }
             })
-            .on_drag_move(cx.listener(|_, event: &DragMoveEvent<DraggedEdge>, _, cx| {
-                let width = event.event.position.x - STRIP_WIDTH;
-                let width = f32::from(width).clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
-                window_state::change(|state| state.sidebar_width = width.round(), cx);
-            }))
             .when(!self.only_terminals || !window.is_fullscreen(), |body| {
                 body.child(self.title_bar(cx))
             })
             .child(
-                div()
+                self.takes_panels(div(), cx)
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .flex()
                     .when(!self.only_terminals, |body| body.child(self.icon_strip(cx)))
-                    .children(self.sidebar(window, cx))
+                    .children(self.side(Edge::Left, window, cx))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().flex_1().min_h_0().bg(background).child(content))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .bg(background)
+                                    .child(content)
+                                    .child(self.places.note(panels::Part::Terminals)),
+                            )
                             .when(self.shows_button_bar(cx), |column| {
                                 column.child(self.button_bar.clone())
                             })
-                            .children(self.command_area(window, cx)),
+                            .children(self.side(Edge::Below, window, cx)),
                     )
+                    .children(self.side(Edge::Right, window, cx))
+                    .children(self.landing_mark(cx))
                     .children(overlay),
             )
             .children(self.problems(cx))
@@ -1523,11 +1471,14 @@ pub mod tests {
     }
 
     /// Opens a tab to a device that the test plays itself.
-    pub(super) fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
+    pub(in crate::workspace) fn connect(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> TcpStream {
         connect_to(&TcpListener::bind("127.0.0.1:0").unwrap(), workspace, cx)
     }
 
-    pub(super) fn connect_to(
+    pub(in crate::workspace) fn connect_to(
         listener: &TcpListener,
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
@@ -1544,7 +1495,7 @@ pub mod tests {
         listener.accept().unwrap().0
     }
 
-    pub(super) fn tab(
+    pub(in crate::workspace) fn tab(
         workspace: &Entity<Workspace>,
         index: usize,
         cx: &VisualTestContext,
@@ -1553,7 +1504,7 @@ pub mod tests {
     }
 
     /// Runs an action on the tab in use, like a shortcut.
-    pub(super) fn run(action: AppAction, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn run(action: AppAction, cx: &mut VisualTestContext) {
         cx.dispatch_action(Run(action));
         cx.run_until_parked();
     }
@@ -1572,7 +1523,11 @@ pub mod tests {
         cx.run_until_parked();
     }
 
-    pub(super) fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn select(
+        workspace: &Entity<Workspace>,
+        index: usize,
+        cx: &mut VisualTestContext,
+    ) {
         let view = tab(workspace, index, cx);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.select(&view, window, cx)
@@ -1582,14 +1537,14 @@ pub mod tests {
 
     /// The middle of something that a test can find by name.
     #[track_caller]
-    pub(super) fn middle(name: String, cx: &mut VisualTestContext) -> Point<Pixels> {
+    pub(in crate::workspace) fn middle(name: String, cx: &mut VisualTestContext) -> Point<Pixels> {
         cx.run_until_parked();
         let bounds = crate::findable::last_bounds(&name);
         bounds.unwrap_or_else(|| panic!("no {name}")).center()
     }
 
     #[track_caller]
-    fn tab_at(
+    pub(in crate::workspace) fn tab_at(
         workspace: &Entity<Workspace>,
         index: usize,
         cx: &mut VisualTestContext,
@@ -1600,7 +1555,7 @@ pub mod tests {
 
     /// The middle of the terminal of a tab that is on screen.
     #[track_caller]
-    fn pane(
+    pub(in crate::workspace) fn pane(
         workspace: &Entity<Workspace>,
         index: usize,
         cx: &mut VisualTestContext,
@@ -1609,7 +1564,11 @@ pub mod tests {
         middle(format!("pane {id}"), cx)
     }
 
-    pub(super) fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn drag(
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        cx: &mut VisualTestContext,
+    ) {
         let left = MouseButton::Left;
         cx.simulate_mouse_down(from, left, Modifiers::none());
         cx.simulate_mouse_move(from + point(px(5.), px(5.)), left, Modifiers::none());
@@ -1621,7 +1580,10 @@ pub mod tests {
     }
 
     /// The tabs of each group, by the order that they were opened in.
-    fn groups(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<Vec<usize>> {
+    pub(in crate::workspace) fn groups(
+        workspace: &Entity<Workspace>,
+        cx: &VisualTestContext,
+    ) -> Vec<Vec<usize>> {
         workspace.read_with(cx, |workspace, cx| {
             let place = |view: &Entity<SessionView>| {
                 workspace
@@ -1637,7 +1599,10 @@ pub mod tests {
         })
     }
 
-    fn in_use(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<usize> {
+    pub(in crate::workspace) fn in_use(
+        workspace: &Entity<Workspace>,
+        cx: &VisualTestContext,
+    ) -> Option<usize> {
         workspace.read_with(cx, |workspace, _| {
             let current = workspace.current.as_ref()?;
             workspace.tabs.iter().position(|tab| tab.view == *current)
@@ -1857,7 +1822,10 @@ pub mod tests {
         expect(&mut device, "a");
     }
 
-    fn statuses(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<TabStatus> {
+    pub(in crate::workspace) fn statuses(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<TabStatus> {
         workspace.read_with(cx, |workspace, cx| {
             let tabs = workspace.tabs.iter();
             tabs.map(|tab| tab.view.read(cx).tab_status()).collect()
@@ -1865,7 +1833,7 @@ pub mod tests {
     }
 
     /// The sessions run on their own threads, in real time.
-    pub(super) fn wait_for(
+    pub(in crate::workspace) fn wait_for(
         workspace: &Entity<Workspace>,
         expected: &[TabStatus],
         cx: &mut VisualTestContext,
@@ -1925,7 +1893,12 @@ pub mod tests {
         assert_eq!(statuses(&workspace, cx).len(), 9);
     }
 
-    fn save_device(id: &str, name: &str, address: &str, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn save_device(
+        id: &str,
+        name: &str,
+        address: &str,
+        cx: &mut VisualTestContext,
+    ) {
         let session = SavedSession {
             id: id.into(),
             name: name.into(),
@@ -2800,7 +2773,7 @@ pub mod tests {
             })
         };
         let normal = columns(cx);
-        run(AppAction::ToggleSidebar, cx);
+        run(AppAction::ToggleSide(Edge::Left), cx);
         let wide = columns(cx);
         assert!(wide > normal + 20, "{normal} to {wide}");
         // Finding a session shows it again, and closes what covers the terminal.
@@ -2816,7 +2789,7 @@ pub mod tests {
         cx.simulate_mouse_move(edge + point(px(100.), px(0.)), left, Modifiers::none());
         cx.simulate_mouse_up(edge + point(px(100.), px(0.)), left, Modifiers::none());
         assert!(columns(cx) < normal);
-        cx.update(|_, cx| assert_eq!(window_state::get(cx).sidebar_width, 290.));
+        cx.update(|_, cx| assert_eq!(window_state::get(cx).panels.left.size, 290.));
     }
 
     #[gpui::test]
@@ -3126,7 +3099,7 @@ pub mod tests {
     }
 
     #[track_caller]
-    pub(super) fn expect(device: &mut TcpStream, expected: &str) {
+    pub(in crate::workspace) fn expect(device: &mut TcpStream, expected: &str) {
         let limit = Some(Duration::from_secs(20));
         device.set_read_timeout(limit).unwrap();
         let mut received = vec![0; expected.len()];
@@ -3293,7 +3266,7 @@ pub mod tests {
 
     /// Opens the menu beside the heading of the sessions and presses these keys.
     fn sessions_menu(keys: &str, cx: &mut VisualTestContext) {
-        let width = cx.update(|_, cx| window_state::get(cx).sidebar_width);
+        let width = cx.update(|_, cx| window_state::get(cx).panels.left.size);
         let menu = point(STRIP_WIDTH + px(width - 15.), TITLE_BAR_HEIGHT + px(12.));
         cx.simulate_click(menu, Modifiers::none());
         cx.run_until_parked();

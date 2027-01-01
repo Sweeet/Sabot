@@ -39,7 +39,8 @@ pub fn may_come_back(reason: &CloseReason) -> bool {
         CloseReason::Exited { .. }
         | CloseReason::Failed(_)
         | CloseReason::HostKeyChanged(_)
-        | CloseReason::Requested => false,
+        | CloseReason::Requested
+        | CloseReason::NotStarted => false,
     }
 }
 

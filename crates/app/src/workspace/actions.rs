@@ -4,10 +4,12 @@
 use engine::Clear;
 use gpui::{Action, App, AppContext as _, Axis, Context, Entity, KeyBinding, Keystroke, Window};
 use gpui_kit::component::kbd::Kbd;
+use settings::Edge;
 
-use super::{CONTEXT, Place, Workspace};
+use super::{CONTEXT, Place, Workspace, panels};
 use crate::session_log;
 use crate::session_view::{SessionView, TabStatus};
+use crate::window_state;
 
 /// Which tabs an action works on, as seen from one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +64,16 @@ pub enum AppAction {
     CloseWindow,
     /// Only in the menu bar of macOS. Elsewhere, the app ends with its last window.
     Quit,
-    ToggleSidebar,
+    /// The panels at one edge of the terminals.
+    ToggleSide(Edge),
     ToggleFiles,
     ToggleCommands,
     ToggleButtonBar,
     OnlyTerminals,
+    LockLayout,
+    /// Panels and tabs that were saved by name.
+    Layouts,
+    ResetPanels,
     FullScreen,
     NextTab,
     PreviousTab,
@@ -421,11 +428,16 @@ impl AppAction {
             Self::NewWindow => "New window",
             Self::CloseWindow => "Close window",
             Self::Quit => "Quit Sabot",
-            Self::ToggleSidebar => "Sidebar",
+            Self::ToggleSide(Edge::Left) => "Sidebar",
+            Self::ToggleSide(Edge::Right) => "Panels on the right",
+            Self::ToggleSide(Edge::Below) => "Panels below the terminals",
             Self::ToggleFiles => "Files of the device",
             Self::ToggleCommands => "Saved commands",
             Self::ToggleButtonBar => "Button bar",
             Self::OnlyTerminals => "Only the terminals",
+            Self::LockLayout => "Lock layout",
+            Self::Layouts => "Layouts…",
+            Self::ResetPanels => "Reset panels",
             Self::FullScreen => "Full screen",
             Self::NextTab => "Next tab",
             Self::PreviousTab => "Previous tab",
@@ -597,7 +609,14 @@ impl Workspace {
                     .is_some_and(|group| group.tabs.len() > 1);
             }
             AppAction::NextGroup => choice.enabled = self.groups(cx).len() > 1,
-            AppAction::ToggleSidebar => choice.checked = self.shows_sidebar(cx),
+            AppAction::ToggleSide(edge) => {
+                choice.checked = self.shows_side(edge, cx);
+                if !panels::any_at(edge, cx) {
+                    choice.enabled = false;
+                    choice.hint = Some("no panels there".into());
+                }
+            }
+            AppAction::LockLayout => choice.checked = window_state::get(cx).locked,
             AppAction::ToggleFiles => choice.checked = self.shows_files(cx),
             AppAction::ToggleCommands => choice.checked = self.shows_commands(cx),
             AppAction::ToggleButtonBar => choice.checked = self.shows_button_bar(cx),
@@ -685,10 +704,15 @@ impl Workspace {
             AppAction::FindSession => self.find_session(window, cx),
             AppAction::Settings => self.toggle_settings(window, cx),
             AppAction::Credentials => self.toggle_credentials(window, cx),
-            AppAction::NewWindow => crate::open_window(None, false, cx),
+            AppAction::NewWindow => crate::open_window(None, false, None, cx),
             AppAction::CloseWindow => window.remove_window(),
             AppAction::Quit => cx.quit(),
-            AppAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+            AppAction::ToggleSide(edge) => self.toggle_side(edge, window, cx),
+            AppAction::LockLayout => {
+                window_state::change(|state| state.locked ^= true, cx);
+            }
+            AppAction::ResetPanels => self.reset_panels(window, cx),
+            AppAction::Layouts => self.toggle_layouts(window, cx),
             AppAction::ToggleFiles => self.toggle_files(window, cx),
             AppAction::ToggleCommands => self.toggle_commands(window, cx),
             AppAction::ToggleButtonBar => self.toggle_button_bar(cx),

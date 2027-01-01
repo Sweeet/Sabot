@@ -804,7 +804,7 @@ fn why_for_log(reason: &CloseReason) -> Option<String> {
         }
         CloseReason::Exited { code } => Some(format!("The session ended with code {code}")),
         CloseReason::Ended => Some("The device closed the connection".into()),
-        CloseReason::Requested => None,
+        CloseReason::Requested | CloseReason::NotStarted => None,
     }
 }
 

@@ -1,5 +1,6 @@
 //! How the window was left, for the next start.
 
+use std::fs::File;
 use std::time::Duration;
 
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global};
@@ -10,8 +11,11 @@ const DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub struct WindowState {
-    /// `None` in tests, and when the system doesn't say where settings go.
+    /// `None` in tests, when the system doesn't say where settings go, and when the app runs
+    /// already. Only one of them can say how it was left.
     file: Option<StateFile>,
+    /// Shows other copies of the app that this one is running.
+    _claim: Option<File>,
     state: State,
     saving: bool,
 }
@@ -20,12 +24,20 @@ impl Global for WindowState {}
 
 pub async fn load(cx: &mut AsyncApp) {
     let file = StateFile::find();
-    let reading = file.clone();
-    let read = async move { reading.map_or_else(State::default, |file| file.read()) };
-    let state = cx.background_executor().spawn(read).await;
+    let read = async move {
+        let state = file.as_ref().map(StateFile::read).unwrap_or_default();
+        let claim = file.as_ref().and_then(StateFile::claim);
+        (file.filter(|_| claim.is_some()), claim, state)
+    };
+    let (file, claim, mut state) = cx.background_executor().spawn(read).await;
+    if claim.is_none() {
+        // They are open in the other one.
+        state.windows.clear();
+    }
     cx.update(|cx| {
         cx.set_global(WindowState {
             file,
+            _claim: claim,
             state,
             saving: false,
         });
@@ -34,6 +46,17 @@ pub async fn load(cx: &mut AsyncApp) {
 
 pub fn get(cx: &App) -> &State {
     &cx.global::<WindowState>().state
+}
+
+/// Writes it without the delay, for when the app quits.
+pub fn write_now(cx: &App) -> impl Future<Output = ()> + use<> {
+    let window = cx.global::<WindowState>();
+    let (file, state) = (window.file.clone(), window.state.clone());
+    let writing = async move { file.map(|file| file.write(&state)) };
+    let written = cx.background_executor().spawn(writing);
+    async move {
+        let _ = written.await;
+    }
 }
 
 /// Changes it at once, and in the file soon after.

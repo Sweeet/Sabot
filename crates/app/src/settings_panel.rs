@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     input::{InputEvent, InputState},
 };
-use settings::{Backspace, Bell, CursorStyle, Log, Settings, Terminal};
+use settings::{Backspace, Bell, CursorStyle, Log, Settings, TabsAtStart, Terminal};
 
 use crate::files_panel::{download_folder, open_download_folder};
 use crate::panel::small_button;
@@ -323,6 +323,14 @@ impl Render for SettingsPanel {
         let times = cx.global::<Preferences>().log().timestamps;
         let times = self.choices(&[("No", false), ("Yes", true)], times, set_times, cx);
         let downloads = self.downloads(cx);
+        let tabs = [
+            ("Connect again", TabsAtStart::Connect),
+            ("Only open", TabsAtStart::Show),
+            ("Start empty", TabsAtStart::None),
+        ];
+        let set_tabs = |settings: &mut Settings, tabs| settings.start.tabs = tabs;
+        let at_start = cx.global::<Preferences>().start().tabs;
+        let tabs = self.choices(&tabs, at_start, set_tabs, cx);
         let theme = cx.theme();
         let log_hint = match &self.log_name_error {
             Some(error) => div().text_color(theme.danger).child(error.clone()),
@@ -367,6 +375,7 @@ impl Render for SettingsPanel {
             .child(row("", cx).child(log_hint))
             .child(row("Time on lines", cx).child(times))
             .child(row("Downloads", cx).child(downloads))
+            .child(row("Last tabs", cx).child(tabs))
             .child(
                 div()
                     .flex()

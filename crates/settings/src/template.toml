@@ -75,3 +75,6 @@
 [files]
 # download_folder = ""            # Empty means "Downloads" in your home folder. On Windows, use
 #                                 # single quotes: 'D:\Files'
+
+[start]
+# tabs = "connect"          # What happens with the tabs that were open: "connect", "show" or "none"

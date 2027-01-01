@@ -3,9 +3,8 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::dock::NodeId;
 use gpui_kit::component::{
@@ -22,8 +21,6 @@ use crate::paste::SHORT;
 use crate::session_view::SessionView;
 use crate::theme::{FONT, TEXT_SIZE};
 
-/// With the heading.
-pub const HEIGHT: Pixels = px(116.);
 /// Earlier commands that are kept.
 const KEPT: usize = 200;
 

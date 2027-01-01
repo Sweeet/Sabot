@@ -1,15 +1,11 @@
 //! The command window's place in the window, and the tabs that it can send to.
 
-use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    Styled as _, Window, div,
-};
-use gpui_kit::component::ActiveTheme as _;
+use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::Workspace;
-use crate::command_window::{self, CommandWindow, CommandWindowEvent, Reach, Target};
+use crate::command_window::{CommandWindow, CommandWindowEvent, Reach, Target};
 use crate::session_view::SessionView;
-use crate::sidebar::{self, Section, sidebar};
+use crate::sidebar::{self, Section};
 
 impl Workspace {
     pub(super) fn new_command_window(
@@ -29,7 +25,7 @@ impl Workspace {
     }
 
     pub(super) fn shows_command_window(&self, cx: &App) -> bool {
-        sidebar::is_open(CommandWindow::NAME, cx) && !self.only_terminals
+        self.shows_panel(CommandWindow::NAME, cx)
     }
 
     /// Opens it and goes there, or hides it when it has the keyboard.
@@ -42,10 +38,8 @@ impl Workspace {
         }
         self.uncover();
         self.leave_current(window, cx);
-        self.only_terminals = false;
-        sidebar::set_open(CommandWindow::NAME, true, cx);
+        self.show_panel(CommandWindow::NAME, cx);
         (self.command_window).update(cx, |commands, cx| commands.focus(window, cx));
-        cx.notify();
     }
 
     /// Everything that a command can be sent to, as it is now.
@@ -89,34 +83,19 @@ impl Workspace {
         let reaches = self.reaches(cx);
         (self.command_window).update(cx, |commands, _| commands.show(reaches));
         Section {
-            name: CommandWindow::NAME,
             buttons: vec![],
             body: self.command_window.clone().into(),
             tall: false,
         }
     }
 
-    /// Under the terminals. Nothing of it shows while it is closed.
-    pub(super) fn command_area(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.shows_command_window(cx) {
-            // A click on its heading closed it.
-            if self.command_window.read(cx).has_keyboard(window, cx) {
-                cx.defer_in(window, |this, window, cx| this.enter_current(window, cx));
-            }
-            return None;
+    /// Gives the keyboard back to the terminal when its side was hidden, or a click on its
+    /// heading folded it.
+    pub(super) fn leave_hidden_command_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_keyboard = self.command_window.read(cx).has_keyboard(window, cx);
+        if has_keyboard && !self.shows_command_window(cx) {
+            cx.defer_in(window, |this, window, cx| this.enter_current(window, cx));
         }
-        let section = self.command_section(cx);
-        let area = div()
-            .flex_none()
-            .h(command_window::HEIGHT)
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(sidebar(vec![section], cx));
-        Some(area.into_any_element())
     }
 }
 
@@ -127,7 +106,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{Axis, TestAppContext, VisualTestContext};
-    use settings::{Protocol, SavedSession, SavedStep, SessionSettings};
+    use settings::{Edge, Protocol, SavedSession, SavedStep, SessionSettings};
 
     use super::super::actions::{AppAction, COMMAND_WINDOW_KEYS, Tabs};
     use super::super::tests::{connect, expect, open_window, run, select, tab, wait_for};
@@ -395,5 +374,14 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("d");
         expect(&mut devices[0], "d");
+
+        // Hidden with its side, which it shows again.
+        cx.simulate_keystrokes(COMMAND_WINDOW_KEYS);
+        run(AppAction::ToggleSide(Edge::Below), cx);
+        assert!(!shown(cx));
+        cx.simulate_input("e");
+        expect(&mut devices[0], "e");
+        cx.simulate_keystrokes(COMMAND_WINDOW_KEYS);
+        assert!(shown(cx));
     }
 }

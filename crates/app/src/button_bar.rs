@@ -337,7 +337,9 @@ impl ButtonBar {
                         .text_color(quiet),
                 )
             })
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .when(!window_state::get(cx).locked, |button| {
+                button.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
             .drag_over::<DraggedButton>(move |style, _, _, _| style.border_color(accent))
             .on_drop(cx.listener(move |_, dragged: &DraggedButton, _, cx| {
                 cx.stop_propagation();

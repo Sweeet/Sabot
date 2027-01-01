@@ -355,3 +355,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **An empty box sends nothing.** On a device, Enter alone can confirm a restart.
 - **Text goes out as it was typed,** without codes such as `\r`, because commands have backslashes of their own.
 - **Earlier commands stay in memory only.** People type passwords into such a box.
+
+**50. How the movable layout works (2027-01-01).** Choices made while building task 3.8, beyond decision 14 and the M3 spec:
+
+- **Only the tabs use GPUI Kit's dock.** Panels around the terminals are ours, because the dock would give each one a tab bar, and its lock doesn't stop resizing.
+- **Three sides, without panels on top of each other or in windows of their own.** That covers the usual arrangements and stays easy to put right. "Reset panels" undoes everything.
+- **Panels and the lock are the same in all windows.** Each window has its own tabs.
+- **Tabs connect again at the start,** but not ones that somebody disconnected, or whose login was refused, so that an account isn't locked by a wrong password. A setting turns this off.
+- **The output isn't kept,** because it can hold secrets.
+- **The window is saved half a second after each change,** and not only at the end, so a crash loses nothing.
+- **A mistake in the sessions file stops tabs from coming back,** and keeps what was saved. Otherwise one typing error would empty the window for good.
+- **Opening a saved layout keeps connections** to devices that are in it, and asks before it closes others.

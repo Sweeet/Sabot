@@ -66,7 +66,7 @@ impl Workspace {
     }
 
     pub(super) fn shows_commands(&self, cx: &App) -> bool {
-        self.shows_sidebar(cx) && sidebar::is_open(CommandList::NAME, cx)
+        self.shows_panel(CommandList::NAME, cx)
     }
 
     pub(super) fn toggle_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -82,9 +82,7 @@ impl Workspace {
     pub fn show_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.uncover();
         self.leave_current(window, cx);
-        self.only_terminals = false;
-        window_state::change(|state| state.sidebar = true, cx);
-        sidebar::set_open(CommandList::NAME, true, cx);
+        self.show_panel(CommandList::NAME, cx);
         let set = self.button_set(cx).map(|set| set.id.clone());
         (self.commands).update(cx, |commands, cx| commands.show(set, window, cx));
         cx.notify();

@@ -12,6 +12,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     menu::{PopupMenu, PopupMenuItem},
 };
+use settings::Edge;
 
 use super::Workspace;
 use super::actions::{AppAction, Run, Tabs};
@@ -26,11 +27,11 @@ pub enum Entry {
 
 use AppAction::{
     Clear as ClearWhat, CloneTab, Close, CloseDisconnected, CloseWindow, ConnectBar, Copy, CopyAll,
-    Credentials, Disconnect, Find, FindSession, ForwardPort, FullScreen, NewWindow, NextGroup,
-    NextTab, OnlyTerminals, OpenLogFolder, OpenWebPage, Paste, PreviousTab, QuickConnect,
-    Reconnect, RenameTab, Reset, ResetZoom, SaveOutput, SearchWeb, SelectAll, SendBreak,
-    SendTextFile, Settings, Split, ToggleButtonBar, ToggleCommandWindow, ToggleCommands,
-    ToggleFiles, ToggleLog, ToggleSidebar, ZoomIn, ZoomOut,
+    Credentials, Disconnect, Find, FindSession, ForwardPort, FullScreen, Layouts, LockLayout,
+    NewWindow, NextGroup, NextTab, OnlyTerminals, OpenLogFolder, OpenWebPage, Paste, PreviousTab,
+    QuickConnect, Reconnect, RenameTab, Reset, ResetPanels, ResetZoom, SaveOutput, SearchWeb,
+    SelectAll, SendBreak, SendTextFile, Settings, Split, ToggleButtonBar, ToggleCommandWindow,
+    ToggleCommands, ToggleFiles, ToggleLog, ToggleSide, ZoomIn, ZoomOut,
 };
 use Entry::{Action, Separator, Submenu};
 
@@ -68,13 +69,19 @@ const EDIT: &[Entry] = &[
 ];
 
 const VIEW: &[Entry] = &[
-    Action(ToggleSidebar),
+    Action(ToggleSide(Edge::Left)),
+    Action(ToggleSide(Edge::Right)),
+    Action(ToggleSide(Edge::Below)),
     Action(ToggleFiles),
     Action(ToggleCommands),
     Action(ToggleButtonBar),
     Action(ToggleCommandWindow),
     Action(OnlyTerminals),
     Action(FullScreen),
+    Separator,
+    Action(LockLayout),
+    Action(Layouts),
+    Action(ResetPanels),
     Separator,
     Action(Split(Axis::Horizontal)),
     Action(Split(Axis::Vertical)),
@@ -259,6 +266,8 @@ impl MenuBar {
                 Some(before) => menu.action_context(before),
                 None => menu,
             };
+            // The kit stops a long menu at half the window. This leaves only the window itself.
+            let menu = menu.max_h(px(10_000.));
             fill(menu, entries, &workspace, None, window, cx)
         });
         let dismissed = cx.subscribe(&menu, |this, menu, _: &DismissEvent, cx| {

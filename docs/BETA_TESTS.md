@@ -156,11 +156,11 @@ Joe tests on Windows. These fill the biggest gaps:
 | 721 | On macOS, connect with a saved password, also after updating the app | Login works. Report it if macOS asks for permission each time | 2.4 |
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
-| 755 | Edit your folders and choose a button set for each, under Terminal. Work with the button bar for a few days | The bar always shows the right set for the terminal you are in. Report commands that you missed in the ready-made sets | 3.2 |
-| 756 | Make a command that you often type. Give it a button and a key, such as F5 or one with Ctrl and Alt on your keyboard layout. Then use the key in a different kind of terminal | The button and the key do the same. In a terminal with another set, the key does what that set or the device says | 3.2 |
-| 757 | ⚠ On a lab device, use a button that asks for a value and one that asks before sending | You see exactly what will be sent, Escape sends nothing, and you can go on typing in the terminal afterwards | 3.2 |
-| 758 | Make a set of your own. Drag buttons within the bar, and commands from the sidebar onto the bar and into a list. Restart the app | Everything is as you left it | 3.2 |
-| 759 | On a TL1 device, use the buttons of the TL1 set a few times | Each command has a new number as its tag, and the device accepts it | 3.2 |
+| 760 | Edit your folders and choose a button set for each, under Terminal. Work with the button bar for a few days | The bar always shows the right set for the terminal you are in. Report commands that you missed in the ready-made sets | 3.2 |
+| 761 | Make a command that you often type. Give it a button and a key, such as F5 or one with Ctrl and Alt on your keyboard layout. Then use the key in a different kind of terminal | The button and the key do the same. In a terminal with another set, the key does what that set or the device says | 3.2 |
+| 762 | ⚠ On a lab device, use a button that asks for a value and one that asks before sending | You see exactly what will be sent, Escape sends nothing, and you can go on typing in the terminal afterwards | 3.2 |
+| 763 | Make a set of your own. Drag buttons within the bar, and commands from the sidebar onto the bar and into a list. Restart the app | Everything is as you left it | 3.2 |
+| 764 | On a TL1 device, use the buttons of the TL1 set a few times | Each command has a new number as its tag, and the device accepts it | 3.2 |
 | 705 | ⚠ Open several lab devices, press Ctrl+Shift+J (Cmd+J on a Mac), choose "All sessions" and send one harmless command, such as `show clock` | The count is right before sending, and each device gets it once | 3.3 |
 | 750 | ⚠ With lab devices in two tab groups, send a harmless command to each target in the menu. Disconnect one device and try again | Only the sessions that were counted get it. The disconnected one is left out, and pointing at the count says why | 3.3 |
 | 751 | ⚠ Send several lines to a few lab devices at once, also over a console cable, then send a longer text and press Stop | Every device gets all lines in order, and Stop ends it on all of them | 3.3 |
@@ -169,7 +169,11 @@ Joe tests on Windows. These fill the biggest gaps:
 | 730 | Drag files and a folder from your desktop onto the file list, onto a folder in it, and right after typing in the terminal | They are uploaded to where you dropped them | 3.5 |
 | 731 | Choose "Files only" in a session or template, connect to a server, and download and upload something | The tab shows the files, and no terminal | 3.5 |
 | 732 | Open the Files section with an old device, and then go on working in its terminal | The section shows its files, or says that there are none. The terminal isn't disturbed | 3.5 |
-| 708 | Arrange panels, lock them and restart the app | The layout and tabs come back | 3.8 |
+| 708 | Drag the headings of some panels to the left, to the right and below the terminals, and split the tabs. Close the app and start it again | The window, panels, splits and tabs come back, and the tabs connect | 3.8 |
+| 755 | With several tabs connected, restart the computer without closing the app first. Then start the app | The same tabs come back. One that you had disconnected yourself stays disconnected | 3.8 |
+| 756 | Put windows on two screens, also with different scaling, and restart the app. Then unplug one screen and restart it again | Each window comes back where it was. Without its screen, it still comes back where you can reach it | 3.8 |
+| 757 | Lock the layout with the padlock at the bottom left, and work for a day. Try to drag tabs, panels and the lines between them | Nothing moves, and selecting text in the terminal still works | 3.8 |
+| 758 | Save two layouts under View > Layouts, and switch between them while devices are connected | Devices that are in both stay connected. You are asked before others are closed | 3.8 |
 | 722 | In the settings, change the log name, for example to `{address}/{date} {time}`, and turn on the time on each line. Log a session | The file is where the name says, and each line starts with the right time | 2.10 |
 | 723 | Save the output of one tab on each system you have, also with vim or a menu open in it | The system's own dialog opens, and the file has everything from before the program was opened | 2.10 |
 | 709 | Do a normal day's work with highlighting and logging on | Report anything that feels slow, and where. Task 3.11 does the measuring | 3.11 |

@@ -45,7 +45,8 @@ pub use transport::{
     InvalidTelnetAddress, JumpHost, KeyInfo, KnownHosts, Link, LocalShell, LoginKey, LoginPrompts,
     LogonValue, MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question, Secret, Sent, Serial,
     SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits, Telnet,
-    TelnetAddress, TerminalName, Transport, WindowSize, installed_shells, serial_ports,
+    TelnetAddress, TerminalName, Transport, Unconnected, WindowSize, installed_shells,
+    serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES, Highlight,

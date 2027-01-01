@@ -21,8 +21,8 @@ The layout follows VS Code.
 | Part | What it holds |
 | --- | --- |
 | Title bar | Menus, a centered box to find a session or type an address, layout buttons, window buttons |
-| Icon strip | Sessions, search, saved commands, logs. Credentials and settings at the bottom. Clicking the current icon hides the sidebar |
-| Sidebar | Sections that fold: Sessions, Templates, Files, Port forwards, Commands. Sessions takes the free height, and folded sections sit at the bottom |
+| Icon strip | Sessions, search, saved commands, logs. Credentials and settings at the bottom. Clicking the current icon hides the panels on the left |
+| Sidebar | Panels that fold: Sessions, Templates, Files, Port forwards, Commands. Sessions takes the free height, and folded ones sit at the bottom. See [Moving panels](#moving-panels) |
 | Terminals | Splits, each with its own tabs. A blue line marks the tab you are typing in |
 | Button bar | Saved commands, under the terminals. See [Button bar](#button-bar) |
 | Status bar | Full width. Connection time and layout lock on the left. Protocol, address, logging, terminal type, size and encoding of the current terminal on the right |
@@ -45,7 +45,7 @@ Built in task 2.2.
 - **Several rows:** Ctrl (Cmd on macOS) with a click adds or removes one, Shift with a click or the arrows makes a range, and Ctrl+A takes every row in view. They can be edited, dragged and deleted together.
 - **Import and export:** the "…" beside the heading has both for all sessions, and a folder's right-click menu has them for that folder. Dropping a file on the list imports it. The import shows first what comes in, what doesn't and why.
 - **Icon strip:** it has Sessions, Files, saved commands, credentials and the settings so far. The others come with their tasks.
-- **More sections:** `sidebar.rs` stacks and folds them. The first open one and the tall ones, such as Files, share the free height. Each other open one is 200 high.
+- **More sections:** `workspace/panels.rs` stacks and folds them. The first open one and the tall ones, such as Files, share the free height. Each other open one is 200 high.
 
 ## Files
 
@@ -157,21 +157,33 @@ Built in task 3.3. A box under the terminals for sending a command to one or man
 - **Left-out sessions** turn the line to "3 of 4 sessions" in normal text instead of quiet text. Pointing at it lists every name, and why some are left out.
 - **After sending,** the line says to how many it went, until something else is typed. While several lines are on their way, Send turns into Stop.
 - **Keys:** Enter sends, Shift+Enter starts a new line, Up and Down bring back earlier commands, and Escape goes back to the terminal.
-- **Size:** 116 high with its heading.
+- **Place:** it is a panel, so it can be moved and resized. The side below the terminals is 120 high to start.
 
 ## Menus and hiding things
 
 - **Menus:** File, Edit, View and Session, in the title bar. On macOS they are at the top of the screen. More come when there is something to put in them.
 - **On the right of each entry** is its shortcut, how many sessions or tabs it affects, or why it can't be used.
-- **The two buttons at the right end of the title bar** hide the sidebar, and everything but the terminals. The second one also hides the icon strip, the button bar and the status bar. It is forgotten when the window closes.
+- **The buttons at the right end of the title bar** hide the panels on the left, below and on the right, and everything but the terminals. A side without panels has no button. The last button also hides the icon strip, the button bar and the status bar, and is forgotten when the window closes.
 - **Full screen** is F11, or Ctrl+Cmd+F on macOS. Together with "Only the terminals", the title bar goes too, and F11 brings it back.
+
+## Moving panels
+
+Built in task 3.8.
+
+- **Dragging a heading** moves a panel to the left, to the right or below the terminals. The right-click menu of the heading does the same.
+- **Where it will land** is tinted blue with a blue line around it. Between other panels it is a 3 px blue line.
+- **Left and right, panels are stacked.** Below, they are beside each other.
+- **Edges and the lines between panels** can be dragged. They turn blue under the mouse.
+- **While the layout is locked,** nothing can be dragged or resized, and the lines don't react to the mouse.
+- **Layouts…** in the View menu opens a panel like the settings. It lists the saved layouts, and saves the window under a name.
+- **A tab that came back without connecting** says "Not connected yet." with a Connect button.
 
 ## Status bar
 
 - **Left:** "Connected 01:12:40", counting up, or what the connection is doing instead. When two or more tabs have dropped, a link beside it reconnects them all.
 - **Right:** "SSH to 192.0.2.1", whether it is being logged, the terminal name, columns and rows, and the encoding.
 - **While output is saved,** its progress is on the left, also when the status bar is hidden otherwise.
-- The layout lock comes with task 3.8.
+- **Layout lock:** a small padlock at the far left, open or closed. A click changes it for all windows.
 
 ## Connection messages
 
@@ -225,7 +237,7 @@ Built in task 3.2.
 - **Color marks:** the user picks the color. Our starter sets use green for looking, yellow for changing the device and blue for everything else.
 - **Confirm first** is an option on each button, for commands such as a reload.
 - **Hovering** shows exactly what a button will send or do.
-- **Rows:** one to start, and up to three from the menu at the left end. Buttons are dragged to rearrange them.
+- **Rows:** one to start, and up to three from the menu at the left end. Buttons are dragged to rearrange them, unless the layout is locked.
 - **Right click** on a button edits it, takes it off this set or adds another one.
 - **Values and "Confirm first"** come up in the strip along the bottom of the terminal, with exactly what will be sent. Enter sends and Escape cancels.
 - **Keys:** a command can have one, such as F5. It works in terminals whose button set has the command, or in every terminal. The form refuses keys that type, and keys that the app or another command already has there.
@@ -337,12 +349,11 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 
 - Movable panels are GPUI Kit's dock (decision 14). Implement `DockAreaRenderer` and `TabGroupRenderer` from `gpui_kit::base::dock` to draw the tabs and dividers this way.
 - GPUI Kit bundles only some of its icons. Others have to be listed in `icons.rs`, or nothing is drawn.
-- The icon strip and sidebar are our own views, not dock panels.
+- The icon strip and the panels around the terminals are our own views, not dock panels. A new panel needs a line in the list and an arm in `section`, both in `workspace/panels.rs`.
 - To turn ligatures off, set `FontFeatures::disable_ligatures()` on the terminal font.
 - The settings open from the gear in the icon strip, or with Ctrl+Comma. The panel holds what people change often, and the settings file has the rest.
 
 ## Not decided yet
 
 - The light theme, and which other themes to ship
-- Whether sidebar sections can be reordered or moved
 - Whether sizes should be adjustable, for example a roomier option
