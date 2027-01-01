@@ -191,7 +191,18 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
 - **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
 
-**35. How credentials work (2027-01-01).** Choices made while building task 2.4, beyond the M2 spec:
+**35. How highlights and links work (2027-01-01).** Choices made while building task 3.1:
+
+- **All patterns are one automaton,** from `regex-automata`, which the `regex` crate is made of. It reads each line once, however many patterns there are. The cost is that two highlights can't both color the same text: the one that starts first wins.
+- **The session's thread does it, for the lines in view,** with at most about 2 ms for each screen. A slow regex colors some lines late instead of holding up output.
+- **The starter lists are on at first.** Most people would never find them otherwise. The settings panel turns each one off.
+- **The device's own colors are never changed,** so editors and other full-screen programs look as they should.
+- **Own lists are written in the settings file,** not in a form. A form can come with the settings for folders (task 2.3).
+- **A link opens with Ctrl+click,** because a plain click selects. This works in programs that use the mouse too.
+- **Only `http` and `https` links open.** Output from a device must not be able to start another program.
+- **"Search the web" uses Google** unless the settings file names another search engine.
+
+**36. How credentials work (2027-01-01).** Choices made while building task 2.4, beyond the M2 spec:
 
 - **We use `keyring-core` and the store for each system directly,** not the `keyring` crate around them. We can then keep secrets on this computer only, where Windows could otherwise copy them to others on the same network, and try again if the keychain wasn't ready.
 - **A credential is either a password or a key's passphrase.** Otherwise a passphrase could be sent to a device that asks for a password.
