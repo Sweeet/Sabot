@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::{
-    Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress, Pattern,
-    Session, Size, Status,
+    Answer, Clear, CloseReason, Forward, History, HostKeyChange, IdleText, LogStatus, PasteDelays,
+    PasteProgress, Pattern, PendingQuestion, Secret, Session, SessionForward, Size, Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -21,17 +21,22 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::SavedSession;
+use settings::{SavedForward, SavedSession, SecretKind};
 
 use crate::connection::Connection;
 use crate::connection_log;
+use crate::file_names::Labels;
+use crate::files_panel::{FileBrowser, Leave};
 use crate::find::{FindBar, FindClosed};
 use crate::findable::Findable as _;
+use crate::forwards;
 use crate::keys;
+use crate::logins::{self, Asked, Logins};
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent, Source};
 use crate::preferences::Preferences;
-use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
+use crate::question_form::{Extras, QuestionForm, QuestionFormEvent};
+use crate::reconnect::{Countdown, Reconnect, may_come_back};
 use crate::saved::{self, Saved};
 use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
@@ -52,9 +57,13 @@ pub struct SessionView {
     renamed: bool,
     session: Session,
     terminal: Entity<TerminalView>,
+    /// The device's files, if it is an SSH connection. Without a terminal, they fill the tab.
+    files: Option<Entity<FileBrowser>>,
     status: Arc<Status>,
     log: Arc<Vec<Arc<str>>>,
+    forwards: Arc<Vec<SessionForward>>,
     form: Option<Entity<QuestionForm>>,
+    login: Login,
     paste_form: Option<Entity<PasteForm>>,
     find: Option<Entity<FindBar>>,
     /// What was looked for last.
@@ -62,6 +71,8 @@ pub struct SessionView {
     /// Chosen in the preview for this tab. Otherwise the settings have them.
     paste_delays: Option<PasteDelays>,
     pasting: Option<Arc<PasteProgress>>,
+    /// Shows the progress once a paste has taken a moment, also if nothing happens then.
+    show_pasting: Option<Task<()>>,
     /// Why a text file wasn't sent.
     file_problem: Option<String>,
     /// Each connection gets a log.
@@ -82,6 +93,7 @@ pub struct SessionView {
     title: Option<Arc<str>>,
     forgetting: Forgetting,
     show_log: bool,
+    reconnect: Reconnect,
     _follow: Task<()>,
 }
 
@@ -115,6 +127,32 @@ pub enum TabStatus {
     Closed,
 }
 
+/// Answers questions with saved and kept passwords, for one connection.
+#[derive(Default)]
+struct Login {
+    /// The last question that was looked at.
+    asked: u64,
+    /// It is being answered, so the user doesn't need to see it.
+    hidden: bool,
+    _reading: Option<Task<()>>,
+    /// Each password is sent once. If it is wrong, sending it again could lock an account.
+    used: Vec<(Asked, SecretFrom)>,
+    /// What to tell the user with the question.
+    note: Option<String>,
+    /// The saved password didn't work before, so it is only sent if the user says so.
+    offers_saved: bool,
+    /// What the user typed and wants to keep, if it turns out to be right.
+    typed: Vec<(Asked, Secret)>,
+}
+
+#[derive(Clone, PartialEq)]
+enum SecretFrom {
+    /// Typed earlier, and kept until the app closes.
+    Kept,
+    /// The credential's ID.
+    Saved(String),
+}
+
 /// What became of the old key after "Forget the old key".
 enum Forgetting {
     NotAsked,
@@ -134,8 +172,15 @@ impl SessionView {
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
         connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
+        use_credential(&mut connection, cx);
         let session = connection.open(size)?;
         session.set_idle_text(idle_text.clone());
+        if let (Connection::Ssh(..), Some(saved)) = (&connection, saved) {
+            let forwards = saved.settings.forwards.iter().flatten();
+            for forward in forwards.filter_map(forwards::from_saved) {
+                session.add_forward(forward);
+            }
+        }
         Ok(cx.new(|cx| Self {
             idle_text,
             ..Self::new(connection, session, saved, size, window, cx)
@@ -169,7 +214,7 @@ impl SessionView {
         cx.on_focus_in(&inside, window, |_, _, cx| cx.emit(Used))
             .detach();
         // The dock knows only this one.
-        cx.on_focus(&focus, window, Self::focus_terminal).detach();
+        cx.on_focus(&focus, window, Self::focus_main).detach();
         let terminal = cx.new(|cx| TerminalView::new(session.clone(), size, window, cx));
         cx.subscribe_in(&terminal, window, |this, _, event, window, cx| {
             let PasteRequested(text) = event;
@@ -177,9 +222,25 @@ impl SessionView {
         })
         .detach();
         Self::choose_keys(&connection, &terminal, cx);
-        let logs = cx.global::<Preferences>().log().every_connection;
+        let files_only = connection.is_files_only();
+        let files =
+            (connection.is_ssh()).then(|| cx.new(|cx| FileBrowser::new(files_only, window, cx)));
+        if let Some(files) = (files.as_ref()).filter(|_| files_only) {
+            files.update(cx, |files, cx| files.focus(window, cx));
+        }
+        if let Some(files) = &files {
+            cx.subscribe_in(files, window, |this, _, _: &Leave, window, cx| {
+                this.focus_main(window, cx);
+            })
+            .detach();
+        }
+        let logs = cx.global::<Preferences>().log().every_connection && !files_only;
         if logs {
-            start_log(&session, &name, cx);
+            start_log(
+                &session,
+                labels(&connection, &name, saved.as_deref(), cx),
+                cx,
+            );
         }
         let opened_at = (*session.status() == Status::Open).then(Instant::now);
         Self {
@@ -189,12 +250,15 @@ impl SessionView {
             saved,
             name,
             renamed: false,
+            files,
             logs,
             log_status: None,
             status: session.status(),
             log: session.connection_log(),
+            forwards: session.forwards(),
             _follow: Self::follow(&session, window, cx),
             paste_delays: None,
+            show_pasting: None,
             paste_form: None,
             find: None,
             pattern: Pattern::default(),
@@ -207,12 +271,14 @@ impl SessionView {
             opened_at,
             on_screen: true,
             in_use: true,
+            login: Login::default(),
             seen: 0,
             focused: None,
             tab_status: TabStatus::Connecting,
             title: None,
             forgetting: Forgetting::NotAsked,
             show_log: false,
+            reconnect: Reconnect::default(),
         }
     }
 
@@ -244,6 +310,16 @@ impl SessionView {
         &self.connection
     }
 
+    /// For the names of files.
+    pub fn labels(&self, cx: &App) -> Labels {
+        labels(&self.connection, &self.name, self.saved.as_deref(), cx)
+    }
+
+    /// Everything that the terminal holds now.
+    pub fn history(&self) -> History {
+        self.session.history()
+    }
+
     pub fn tab_status(&self) -> TabStatus {
         self.tab_status
     }
@@ -271,9 +347,86 @@ impl SessionView {
         }
     }
 
-    /// Whether the device can be used.
+    /// Whether it could ever forward a port.
+    pub fn can_forward(&self) -> bool {
+        self.connection.is_ssh()
+    }
+
+    pub fn is_saved(&self, cx: &App) -> bool {
+        self.saved_session(cx).is_some()
+    }
+
+    pub fn forwards(&self) -> &Arc<Vec<SessionForward>> {
+        &self.forwards
+    }
+
+    /// `keep` saves it with the session, if that is saved.
+    pub fn add_forward(&self, forward: Forward, keep: bool, cx: &mut App) {
+        if keep {
+            let saved = forwards::to_saved(&forward);
+            self.change_saved_forwards(move |all| all.push(saved.clone()), cx);
+        }
+        self.session.add_forward(forward);
+    }
+
+    /// Also from the saved session.
+    pub fn remove_forward(&self, id: u64, cx: &mut App) {
+        if let Some(known) = self.forwards.iter().find(|known| known.id == id) {
+            let saved = forwards::to_saved(&known.forward);
+            let is_kept = (self.saved_session(cx))
+                .and_then(|session| session.settings.forwards.as_ref())
+                .is_some_and(|all| all.contains(&saved));
+            if is_kept {
+                let forget = move |all: &mut Vec<SavedForward>| {
+                    all.retain(|other| *other != saved);
+                };
+                self.change_saved_forwards(forget, cx);
+            }
+        }
+        self.session.remove_forward(id);
+    }
+
+    pub fn restart_forward(&self, id: u64) {
+        self.session.restart_forward(id);
+    }
+
+    fn change_saved_forwards(
+        &self,
+        change: impl Fn(&mut Vec<SavedForward>) + Send + 'static,
+        cx: &mut App,
+    ) {
+        let Some(id) = self.saved.clone() else {
+            return;
+        };
+        let change = move |sessions: &mut settings::Sessions| {
+            if let Some(mut session) = sessions.session(&id).cloned() {
+                let mut forwards = session.settings.forwards.take().unwrap_or_default();
+                change(&mut forwards);
+                session.settings.forwards = Some(forwards).filter(|all| !all.is_empty());
+                sessions.put_session(session);
+            }
+        };
+        saved::change(change, cx);
+    }
+
+    #[cfg(test)]
+    pub fn files(&self) -> Option<&Entity<FileBrowser>> {
+        self.files.as_ref()
+    }
+
+    /// For the sidebar, unless they are in the tab itself.
+    pub fn files_beside(&self) -> Option<&Entity<FileBrowser>> {
+        (self.files.as_ref()).filter(|_| !self.connection.is_files_only())
+    }
+
+    /// Whether there is a terminal that is connected.
     pub fn is_open(&self) -> bool {
-        *self.status == Status::Open
+        *self.status == Status::Open && !self.connection.is_files_only()
+    }
+
+    /// Without one, the tab shows the files of the device.
+    pub fn has_terminal(&self) -> bool {
+        !self.connection.is_files_only()
     }
 
     /// For how long the device can be used already.
@@ -283,11 +436,6 @@ impl SessionView {
 
     pub fn grid_now(&self) -> Size {
         self.session.screen().size
-    }
-
-    /// Hangs up. The tab stays.
-    pub fn disconnect(&self) {
-        self.session.close();
     }
 
     pub fn send_break(&self) {
@@ -323,7 +471,7 @@ impl SessionView {
     pub fn toggle_log(&mut self, cx: &App) {
         self.logs = self.log_path().is_none();
         match self.logs {
-            true => start_log(&self.session, &self.name, cx),
+            true => start_log(&self.session, self.labels(cx), cx),
             false => self.session.stop_log(),
         }
     }
@@ -331,6 +479,11 @@ impl SessionView {
     #[cfg(test)]
     pub fn screen(&self) -> Arc<engine::Screen> {
         self.session.screen()
+    }
+
+    /// Hangs up. The tab stays.
+    pub fn disconnect(&self) {
+        self.session.close();
     }
 
     #[cfg(test)]
@@ -387,7 +540,7 @@ impl SessionView {
                 None => {
                     // A form that is made again takes the keyboard.
                     self.form = None;
-                    self.focus_terminal(window, cx);
+                    self.focus_main(window, cx);
                 }
             }
         }
@@ -406,17 +559,25 @@ impl SessionView {
     /// For when what had the keyboard in here is gone.
     fn give_to_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.in_use {
-            true => self.focus_terminal(window, cx),
+            true => self.focus_main(window, cx),
             false => self.focused = None,
         }
     }
 
-    fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the keyboard to the terminal, or to the files if there is none.
+    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(files) = (self.files.as_ref()).filter(|_| self.connection.is_files_only()) {
+            files.update(cx, |files, cx| files.focus(window, cx));
+            return;
+        }
         (self.terminal).update(cx, |terminal, cx| terminal.focus(window, cx));
     }
 
     /// Opens the box for finding text, or goes back to it.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connection.is_files_only() {
+            return;
+        }
         if let Some(find) = &self.find {
             find.update(cx, |find, cx| find.focus(window, cx));
             return;
@@ -428,7 +589,7 @@ impl SessionView {
             this.pattern = find.read(cx).pattern().clone();
             this.find = None;
             this.session.find(None);
-            this.focus_terminal(window, cx);
+            this.focus_main(window, cx);
             cx.notify();
         })
         .detach();
@@ -454,7 +615,7 @@ impl SessionView {
 
     /// A full-screen program has no history, and wouldn't know that its screen is gone.
     pub fn can_clear(&self) -> bool {
-        !self.session.screen().modes.alternate_screen
+        !self.connection.is_files_only() && !self.session.screen().modes.alternate_screen
     }
 
     /// Sends one line at once, and shows several first.
@@ -537,7 +698,7 @@ impl SessionView {
                 }
             }
             this.paste_form = None;
-            this.focus_terminal(window, cx);
+            this.focus_main(window, cx);
             cx.notify();
         })
         .detach();
@@ -561,7 +722,7 @@ impl SessionView {
     fn current_tab_status(&self) -> TabStatus {
         match *self.status {
             Status::Closed(_) => TabStatus::Closed,
-            _ if self.session.question().is_some() => TabStatus::NeedsAnswer,
+            _ if self.session.question().is_some() && !self.login.hidden => TabStatus::NeedsAnswer,
             Status::Connecting => TabStatus::Connecting,
             Status::Open if self.session.received() != self.seen => TabStatus::NewOutput,
             Status::Open => TabStatus::Connected,
@@ -587,8 +748,25 @@ impl SessionView {
             if *status == Status::Open && *self.status != Status::Open {
                 self.opened_at = Some(Instant::now());
             }
+            let just_closed =
+                !Arc::ptr_eq(&status, &self.status) && matches!(*status, Status::Closed(_));
             (self.status, self.log) = (status, log);
+            if just_closed {
+                self.closed(window, cx);
+            }
             cx.notify();
+        }
+        let forwards = self.session.forwards();
+        if !Arc::ptr_eq(&forwards, &self.forwards) {
+            self.forwards = forwards;
+            cx.notify();
+        }
+        if *self.status == Status::Open {
+            self.reconnect.opened(cx.background_executor().now());
+        }
+        if let Some(files) = &self.files {
+            let of_device = self.session.files();
+            files.update(cx, |files, cx| files.set_files(of_device, cx));
         }
         let log_status = self.session.log();
         if log_status != self.log_status {
@@ -597,6 +775,14 @@ impl SessionView {
         }
         let pasting = self.session.paste_progress();
         if pasting != self.pasting {
+            if pasting.is_none() {
+                self.show_pasting = None;
+            } else if self.show_pasting.is_none() {
+                self.show_pasting = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(paste::SHORT).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }));
+            }
             self.pasting = pasting;
             cx.notify();
         }
@@ -609,6 +795,17 @@ impl SessionView {
         if self.on_screen {
             self.seen = self.session.received();
         }
+        let asked = self.session.question();
+        match &asked {
+            Some(asked) if asked.id != self.login.asked => self.find_password(asked, window, cx),
+            Some(_) => {}
+            None => self.login.hidden = false,
+        }
+        // A question that a saved password answers needs nobody.
+        if asked.is_some() && !self.login.hidden {
+            self.reconnect.asked();
+        }
+        self.login_ended(cx);
         let tab_status = self.current_tab_status();
         let screen = self.session.screen();
         if (tab_status, &screen.title) != (self.tab_status, &self.title) {
@@ -620,33 +817,48 @@ impl SessionView {
             return;
         }
 
-        let asked = self.session.question();
+        let asked = asked.filter(|_| !self.login.hidden);
         let shown = self.form.as_ref().map(|form| form.read(cx).id());
         if asked.as_ref().map(|asked| asked.id) == shown {
             return;
         }
+        // A connection that starts by itself must not take the keyboard from somebody who types
+        // in the sidebar, for example. What they type could be sent as a password.
+        let terminal_is_used = self.terminal.read(cx).has_keyboard(window);
+        let form_is_used =
+            (self.form.as_ref()).is_some_and(|form| form.read(cx).has_keyboard(window, cx));
         let before = window.focused(cx);
+        let used_elsewhere = (before.clone())
+            .filter(|_| self.reconnect.is_trying() && !terminal_is_used && !form_is_used);
         self.form = asked.map(|asked| {
             let session = self.session.clone();
-            let is_saved = self.saved_session(cx).is_some();
-            let form = cx.new(|cx| QuestionForm::new(session, asked, is_saved, window, cx));
+            let extras = Extras {
+                is_saved: self.saved_session(cx).is_some(),
+                note: self.login.note.clone(),
+                offers_saved: self.login.offers_saved,
+            };
+            let form = cx.new(|cx| QuestionForm::new(session, asked, extras, window, cx));
             // It lives as long as the form.
-            cx.subscribe(&form, |this, _, _: &OldAlgorithmsAllowed, cx| {
-                this.connection.allow_old_algorithms();
-                if let Some(id) = this.saved.clone() {
-                    let allow = move |all: &mut settings::Sessions| {
-                        if let Some(mut session) = all.session(&id).cloned() {
-                            session.settings.old_algorithms = Some(true);
-                            all.put_session(session);
-                        }
-                    };
-                    saved::change(allow, cx);
+            cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
+                QuestionFormEvent::OldAlgorithmsAllowed => this.allow_old_algorithms(cx),
+                QuestionFormEvent::Keep(asked, secret) => {
+                    this.login.typed.push((asked.clone(), secret.clone()));
+                }
+                QuestionFormEvent::UseSaved => {
+                    if let Some(pending) = this.session.question()
+                        && let Some(asked) = Asked::of(&pending.question)
+                    {
+                        this.read_password(pending.id, asked, window, cx);
+                        this.update(window, cx);
+                    }
                 }
             })
             .detach();
             form
         });
-        if self.form.is_none() {
+        if let Some(used) = used_elsewhere {
+            used.focus(window, cx);
+        } else if self.form.is_none() {
             self.give_to_terminal(window, cx);
         } else if !self.in_use {
             // A new form takes the keyboard, which belongs to the tab in use.
@@ -659,7 +871,208 @@ impl SessionView {
         cx.notify();
     }
 
+    fn allow_old_algorithms(&mut self, cx: &mut App) {
+        self.connection.allow_old_algorithms();
+        if let Some(id) = self.saved.clone() {
+            let allow = move |all: &mut settings::Sessions| {
+                if let Some(mut session) = all.session(&id).cloned() {
+                    session.settings.old_algorithms = Some(true);
+                    all.put_session(session);
+                }
+            };
+            saved::change(allow, cx);
+        }
+    }
+
+    /// Answers a new question with a password that we have, or finds out what to tell the user.
+    fn find_password(
+        &mut self,
+        pending: &PendingQuestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let login = &mut self.login;
+        login.asked = pending.id;
+        login.hidden = false;
+        login._reading = None;
+        login.note = None;
+        login.offers_saved = false;
+        let Some(asked) = Asked::of(&pending.question) else {
+            return;
+        };
+        // It is asked again, so what was typed was wrong.
+        login.typed.retain(|(typed, _)| *typed != asked);
+        let name = |id: &str, cx: &App| {
+            let credentials = cx.global::<Logins>().credentials();
+            (credentials.get(id)).map(|credential| credential.name.clone())
+        };
+        if let Some((_, from)) = login.used.iter().find(|(used, _)| *used == asked) {
+            let what = what(asked.kind());
+            login.note = Some(match from {
+                SecretFrom::Kept => format!("The {what} you typed before didn't work."),
+                SecretFrom::Saved(id) => {
+                    let name = name(id, cx).unwrap_or_default();
+                    format!("The saved {what} \"{name}\" didn't work.")
+                }
+            });
+            let from = from.clone();
+            did_not_work(asked, from, cx);
+            return;
+        }
+        if let Some(kept) = cx.global::<Logins>().kept(&asked).cloned() {
+            login.used.push((asked.clone(), SecretFrom::Kept));
+            login.hidden = true;
+            // It fails if the connection ended meanwhile, and then the window says so.
+            let _ = (self.session).answer(pending.id, answer(&asked, kept));
+            return;
+        }
+        let Some(id) = self.connection.credential() else {
+            return;
+        };
+        let Some(credential) = cx.global::<Logins>().credentials().get(id) else {
+            login.note = Some("The credential of this session was deleted.".into());
+            return;
+        };
+        if credential.kind != asked.kind() {
+            return;
+        }
+        if cx.global::<Logins>().was_refused(id, &asked) {
+            let (what, name) = (what(asked.kind()), &credential.name);
+            login.note = Some(format!(
+                "The saved {what} \"{name}\" didn't work last time, so it wasn't sent again."
+            ));
+            login.offers_saved = true;
+            return;
+        }
+        self.read_password(pending.id, asked, window, cx);
+    }
+
+    /// Answers a question from the keychain. Only this tab waits if the system wants it unlocked.
+    fn read_password(
+        &mut self,
+        question: u64,
+        asked: Asked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.connection.credential().map(str::to_owned) else {
+            return;
+        };
+        let reading = cx.global::<Logins>().keychain().read(&id);
+        self.login.hidden = true;
+        self.login._reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            // This fails when the tab has closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                let note = match read {
+                    Ok(Some(secret)) => {
+                        this.login.used.push((asked.clone(), SecretFrom::Saved(id)));
+                        let _ = (this.session).answer(question, answer(&asked, secret.into()));
+                        return;
+                    }
+                    Ok(None) => format!(
+                        "This computer's keychain doesn't have the {}. You can type it again \
+                         under Credentials.",
+                        what(asked.kind())
+                    ),
+                    Err(problem) => problem.to_string(),
+                };
+                this.login.note = Some(note);
+                this.login.hidden = false;
+                this.update(window, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Draws the conclusions once the device has let us in or has hung up.
+    fn login_ended(&mut self, cx: &mut App) {
+        match *self.status {
+            Status::Connecting => return,
+            Status::Open => {
+                if !self.login.typed.is_empty() {
+                    logins::keep(std::mem::take(&mut self.login.typed), cx);
+                }
+            }
+            // Some devices hang up after one wrong password instead of asking again.
+            Status::Closed(CloseReason::Failed(_)) => {
+                for (asked, from) in std::mem::take(&mut self.login.used) {
+                    did_not_work(asked, from, cx);
+                }
+            }
+            Status::Closed(_) => {}
+        }
+        self.login.used.clear();
+        self.login.typed.clear();
+    }
+
+    /// Asked for by the user. While the tab is waiting to connect again, this is the next try.
     pub fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_log = false;
+        self.terminal.read(cx).show_newest();
+        self.start_connection(self.is_waiting(), cx);
+        self.give_to_terminal(window, cx);
+    }
+
+    /// Whether it will connect again by itself.
+    pub fn is_waiting(&self) -> bool {
+        self.reconnect.countdown.is_some()
+    }
+
+    fn closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Status::Closed(reason) = &*self.status else {
+            return;
+        };
+        let wanted = (self.saved_session(cx))
+            .is_some_and(|saved| saved.settings.auto_reconnect == Some(true));
+        let now = cx.background_executor().now();
+        let wait = self.reconnect.closed(reason, wanted, now);
+        if let Some(seconds) = wait.filter(|_| !self.connection.is_local()) {
+            self.count_down(seconds, window, cx);
+        }
+    }
+
+    fn count_down(&mut self, seconds: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // This fails when the tab has closed.
+                let waits = this.update(cx, |this, cx| {
+                    let left = (this.reconnect.countdown.as_mut()).map(|countdown| {
+                        countdown.seconds = countdown.seconds.saturating_sub(1);
+                        countdown.seconds
+                    });
+                    if left == Some(0) {
+                        this.start_connection(true, cx);
+                    }
+                    cx.notify();
+                    left.is_some_and(|left| left > 0)
+                });
+                if !waits.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.reconnect.countdown = Some(Countdown {
+            seconds,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn keep_trying(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconnect.keep_trying = true;
+        let seconds = self.reconnect.next_wait();
+        self.count_down(seconds, window, cx);
+    }
+
+    pub fn stop_trying(&mut self, cx: &mut Context<Self>) {
+        self.reconnect.stop();
+        cx.notify();
+    }
+
+    fn start_connection(&mut self, by_itself: bool, cx: &mut Context<Self>) {
+        self.reconnect.started(by_itself);
         self.forgetting = Forgetting::NotAsked;
         // It may have been edited. If it can't be used now, the old one still can.
         if let Some(Ok((connection, idle_text))) =
@@ -670,19 +1083,20 @@ impl SessionView {
             self.idle_text = idle_text;
         }
         if self.logs {
-            start_log(&self.session, &self.name, cx);
+            start_log(&self.session, self.labels(cx), cx);
         }
-        self.show_log = false;
+        self.login.used.clear();
+        self.login.typed.clear();
+        use_credential(&mut self.connection, cx);
         let name = &cx.global::<Preferences>().terminal().name;
         self.connection.set_terminal_name(name);
         Self::choose_keys(&self.connection, &self.terminal, cx);
         self.connection.open_again(&self.session);
-        self.give_to_terminal(window, cx);
         cx.notify();
     }
 
     fn forget_old_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Connection::Ssh(ssh) = self.connection.clone() else {
+        let Connection::Ssh(ssh, _) = self.connection.clone() else {
             return;
         };
         self.forgetting = Forgetting::Running;
@@ -727,8 +1141,7 @@ impl SessionView {
             CloseReason::Exited { code: 0 } if address.is_some() => "The session ended.".into(),
             reason => closed_message(reason),
         };
-        let again = self.connect_again_button(cx);
-        let failed = matches!(reason, CloseReason::Failed(_));
+        let failed = matches!(reason, CloseReason::Failed(_) | CloseReason::Lost(_));
         let danger = cx.theme().danger;
         let words = div().flex_1().min_w_0().flex().flex_col().gap_1();
         let words = match message.split_once('\n') {
@@ -757,12 +1170,37 @@ impl SessionView {
                 cx.notify();
             }))
         });
-        let buttons = div().flex().flex_none().gap_2().children(log_button);
+        let (again, other) = match &self.reconnect.countdown {
+            Some(_) => {
+                let now = small_button("reconnect", "Try now")
+                    .on_click(cx.listener(|this, _, window, cx| this.connect_again(window, cx)));
+                let stop = small_button("stop-trying", "Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_trying(cx)));
+                (now, Some(stop))
+            }
+            None => {
+                let can_keep = address.is_some() && may_come_back(reason);
+                let keep = can_keep.then(|| {
+                    small_button("keep-trying", "Keep trying")
+                        .on_click(cx.listener(|this, _, window, cx| this.keep_trying(window, cx)))
+                });
+                (self.connect_again_button(cx), keep)
+            }
+        };
+        let quiet = cx.theme().muted_foreground;
+        let countdown = self.reconnect.countdown.as_ref().map(|countdown| {
+            let text = format!("Trying again in {} s", countdown.seconds);
+            div().flex_none().text_color(quiet).child(text)
+        });
+        let buttons = (div().flex().flex_none().gap_2())
+            .children(log_button)
+            .children(other);
         let row = div()
             .flex()
             .items_center()
             .gap_3()
             .child(words)
+            .children(countdown)
             .child(buttons.child(again));
         let log = (failed && self.show_log).then(|| connection_log::view(&self.log, cx));
         Some(
@@ -776,7 +1214,10 @@ impl SessionView {
     /// Nothing for a local shell, which is there at once.
     fn connecting(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let address = self.connection.address()?;
-        let step = self.log.last().map(|step| step.to_string());
+        let step = match self.login.hidden {
+            true => Some("Waiting for the keychain".into()),
+            false => self.log.last().map(|step| step.to_string()),
+        };
         let session = self.session.clone();
         let cancel = small_button("cancel", "Cancel").on_click(move |_, _, _| session.close());
         let quiet = cx.theme().muted_foreground;
@@ -890,6 +1331,37 @@ fn covers(element: Div, cx: &Context<SessionView>) -> Div {
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
+/// The user name of its credential, if that has one.
+fn use_credential(connection: &mut Connection, cx: &App) {
+    let credentials = cx.global::<Logins>().credentials();
+    let credential = (connection.credential()).and_then(|id| credentials.get(id));
+    if let Some(user) = credential.and_then(|credential| credential.user.clone()) {
+        connection.set_user(&user);
+    }
+}
+
+fn what(kind: SecretKind) -> &'static str {
+    match kind {
+        SecretKind::Password => "password",
+        SecretKind::Passphrase => "passphrase",
+    }
+}
+
+fn answer(asked: &Asked, secret: Secret) -> Answer {
+    match asked {
+        Asked::Password { .. } => Answer::Login(vec![secret]),
+        Asked::Passphrase { .. } => Answer::Passphrase(secret),
+    }
+}
+
+/// So that it isn't sent there again by itself.
+fn did_not_work(asked: Asked, from: SecretFrom, cx: &mut App) {
+    match from {
+        SecretFrom::Kept => logins::forget(&asked, cx),
+        SecretFrom::Saved(id) => logins::refuse(id, asked, cx),
+    }
+}
+
 /// A problem that leaves the session usable.
 fn problem_box(text: String, dismiss: Button, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -928,9 +1400,23 @@ fn search_text(text: &str) -> Option<String> {
     (!encoded.is_empty()).then_some(encoded)
 }
 
-fn start_log(session: &Session, name: &str, cx: &App) {
-    let (folder, device) = (session_log::folder(cx), name.to_owned());
-    session.start_log(move || session_log::create(folder, &device));
+/// For the names of files. `saved` is the ID of the saved session, if it is one.
+fn labels(connection: &Connection, name: &str, saved: Option<&str>, cx: &App) -> Labels {
+    let sessions = cx.global::<Saved>().sessions();
+    let folder =
+        (saved.and_then(|id| sessions.session(id))).and_then(|session| session.folder.as_deref());
+    let folders = folder.map_or_else(Vec::new, |folder| sessions.path(folder));
+    Labels {
+        session: saved.map(|_| name.into()),
+        folders: folders.into_iter().map(Into::into).collect(),
+        address: connection.place(),
+    }
+}
+
+fn start_log(session: &Session, labels: Labels, cx: &App) {
+    let folder = session_log::folder(cx);
+    let settings = cx.global::<Preferences>().log().clone();
+    session.start_log(move || session_log::create(folder, &labels, &settings));
 }
 
 fn closed_message(reason: &CloseReason) -> String {
@@ -938,7 +1424,7 @@ fn closed_message(reason: &CloseReason) -> String {
         CloseReason::Exited { code: 0 } => "The program ended.".into(),
         CloseReason::Exited { code } => format!("The program ended with code {code}."),
         CloseReason::Ended => "The device closed the connection.".into(),
-        CloseReason::Failed(reason) => reason.clone(),
+        CloseReason::Failed(reason) | CloseReason::Lost(reason) => reason.clone(),
         CloseReason::Requested => "The session is closed.".into(),
         CloseReason::HostKeyChanged(_) => "The device's key has changed.".into(),
     }
@@ -946,6 +1432,10 @@ fn closed_message(reason: &CloseReason) -> String {
 
 impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match &self.files {
+            Some(files) if self.connection.is_files_only() => files.clone().into_any_element(),
+            _ => self.terminal.clone().into_any_element(),
+        };
         let strip = self
             .strip(cx)
             .map(|strip| covers(div().w_full(), cx).child(strip));
@@ -980,7 +1470,7 @@ impl Render for SessionView {
             .findable(|| format!("pane {id}"))
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .child(div().flex_1().min_h_0().child(content))
             .children(notes)
             .children(strip.map(|strip| {
                 if closed {
@@ -989,5 +1479,248 @@ impl Render for SessionView {
                     strip.absolute().bottom_0()
                 }
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use engine::Question;
+    use gpui::{TestAppContext, VisualTestContext};
+    use keychain::{Fake, Problem, Store as _};
+    use settings::{Credential, SessionSettings};
+
+    use super::*;
+    use crate::ssh_server::{Device, PASSWORD, Running, USER};
+
+    struct Tab(Entity<SessionView>);
+
+    impl Render for Tab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// A session with a device that takes a password, and a credential to log in with.
+    struct Login {
+        view: Entity<SessionView>,
+        device: Running,
+        keychain: Fake,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    fn open<'a>(
+        password: Option<&str>,
+        problem: Option<Problem>,
+        cx: &'a mut TestAppContext,
+    ) -> (Login, &'a mut VisualTestContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let device = runtime.block_on(Device::default().start());
+        let credential = Credential {
+            id: "lab".into(),
+            name: "Lab".into(),
+            user: Some(USER.into()),
+            kind: SecretKind::Password,
+        };
+        let saved = SavedSession {
+            address: "127.0.0.1".into(),
+            settings: SessionSettings {
+                port: Some(device.address.port()),
+                user: Some("somebody".into()),
+                credential: Some(credential.id.clone()),
+                ..SessionSettings::default()
+            },
+            ..SavedSession::default()
+        };
+        let keychain = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Preferences::default());
+            cx.set_global(Saved::default());
+            cx.set_global(crate::window_state::WindowState::default());
+            crate::theme::init(cx);
+            crate::terminal_view::init(cx);
+            let mut keychain = logins::set_fake(None, cx);
+            if let Some(password) = password {
+                let password = keychain::Secret::new(password.into());
+                keychain.write("lab", &password).unwrap();
+            }
+            logins::save(credential, None, cx).detach();
+            keychain
+        });
+        keychain.set_problem(problem);
+        cx.run_until_parked();
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            let (connection, _) = Connection::from_saved(&saved).unwrap();
+            let size = Size {
+                columns: 80,
+                rows: 24,
+            };
+            Tab(SessionView::open(connection, None, None, size, window, cx).unwrap())
+        });
+        let login = Login {
+            view: tab.read_with(cx, |tab, _| tab.0.clone()),
+            device,
+            keychain,
+            _runtime: runtime,
+        };
+        (login, cx)
+    }
+
+    impl Login {
+        fn wait(&self, cx: &mut VisualTestContext, until: impl Fn(&SessionView) -> bool) {
+            let started = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let done = self.view.read_with(cx, |view, _| {
+                    // The devices' keys are all new.
+                    if let Some(asked) = view.session.question()
+                        && matches!(asked.question, Question::NewHostKey { .. })
+                    {
+                        let trust = Answer::TrustKey { save: false };
+                        let _ = view.session.answer(asked.id, trust);
+                    }
+                    until(view)
+                });
+                if done {
+                    return;
+                }
+                let state = self.view.read_with(cx, |view, _| {
+                    format!("{:?}, {:?}", view.status, view.session.question())
+                });
+                assert!(started.elapsed() < Duration::from_secs(20), "{state}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn wait_for(&self, status: TabStatus, cx: &mut VisualTestContext) {
+            let connected = [TabStatus::Connected, TabStatus::NewOutput];
+            self.wait(cx, |view| {
+                view.tab_status == status
+                    || connected.contains(&status) && connected.contains(&view.tab_status)
+            });
+        }
+
+        /// Waits for the password question, and returns what we say about the saved password.
+        fn wait_for_form(&self, cx: &mut VisualTestContext) -> String {
+            self.wait(cx, |view| {
+                view.form.is_some()
+                    && (view.session.question())
+                        .is_some_and(|asked| Asked::of(&asked.question).is_some())
+            });
+            (self.view).read_with(cx, |view, _| view.login.note.clone().unwrap_or_default())
+        }
+
+        /// How many passwords the device got, all for the credential's user.
+        fn passwords(&self) -> usize {
+            let seen = self.device.seen.borrow();
+            let passwords = seen
+                .logins
+                .iter()
+                .filter(|login| login.contains("password"));
+            passwords
+                .inspect(|login| assert_eq!(**login, format!("password {USER}")))
+                .count()
+        }
+
+        fn reconnect(&self, cx: &mut VisualTestContext) {
+            self.view.read_with(cx, |view, _| view.session.close());
+            self.wait_for(TabStatus::Closed, cx);
+            (self.view).update_in(cx, |view, window, cx| view.connect_again(window, cx));
+        }
+    }
+
+    #[gpui::test]
+    fn a_saved_password_logs_in(cx: &mut TestAppContext) {
+        let (login, cx) = open(Some(PASSWORD), None, cx);
+        login.wait_for(TabStatus::Connected, cx);
+        login.reconnect(cx);
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!((login.passwords(), login.keychain.reads()), (2, 2));
+    }
+
+    #[gpui::test]
+    fn a_wrong_saved_password_is_sent_once(cx: &mut TestAppContext) {
+        let (login, cx) = open(Some("wrong"), None, cx);
+        let note = login.wait_for_form(cx);
+        assert_eq!(note, "The saved password \"Lab\" didn't work.");
+        assert_eq!(login.passwords(), 1);
+
+        // Reconnecting doesn't send it again either, unless the user wants that.
+        login.reconnect(cx);
+        let note = login.wait_for_form(cx);
+        assert!(note.contains("wasn't sent again"), "{note}");
+        assert_eq!(login.passwords(), 1);
+        let form = login.view.read_with(cx, |view, _| view.form.clone());
+        form.unwrap()
+            .update(cx, |_, cx| cx.emit(QuestionFormEvent::UseSaved));
+        login.wait(cx, |_| login.passwords() == 2);
+        login.wait_for_form(cx);
+
+        // A password that is typed can be kept, and then goes first.
+        cx.simulate_input(PASSWORD);
+        let form = login.view.read_with(cx, |view, _| view.form.clone());
+        form.unwrap().update(cx, |form, cx| form.set_keep(true, cx));
+        cx.simulate_keystrokes("enter");
+        login.wait_for(TabStatus::Connected, cx);
+        login.reconnect(cx);
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!(login.passwords(), 4);
+
+        // A new password in the keychain is used again.
+        let changed = cx.update(|_, cx| {
+            let lab = cx.global::<Logins>().credentials().get("lab").cloned();
+            let secret = keychain::Secret::new(PASSWORD.into());
+            logins::save(lab.unwrap(), Some(secret), cx)
+        });
+        changed.detach();
+        let asked = Asked::Password {
+            device: format!("{USER}@{}", login.device.address),
+        };
+        login.wait(cx, |_| login.keychain.secret("lab").unwrap() == PASSWORD);
+        cx.update(|_, cx| {
+            logins::forget(&asked, cx);
+            assert!(!cx.global::<Logins>().was_refused("lab", &asked));
+        });
+        let reads = login.keychain.reads();
+        login.reconnect(cx);
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!((login.passwords(), login.keychain.reads()), (5, reads + 1));
+    }
+
+    #[gpui::test]
+    fn what_is_typed_is_only_kept_when_asked_and_right(cx: &mut TestAppContext) {
+        let (login, cx) = open(None, None, cx);
+        let note = login.wait_for_form(cx);
+        assert!(note.contains("doesn't have the password"), "{note}");
+        let asked = Asked::Password {
+            device: format!("{USER}@{}", login.device.address),
+        };
+        let kept = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Logins>().kept(&asked).is_some())
+        };
+        let form = login.view.read_with(cx, |view, _| view.form.clone());
+        form.unwrap().update(cx, |form, cx| form.set_keep(true, cx));
+        cx.simulate_input("wrong");
+        cx.simulate_keystrokes("enter");
+        login.wait(cx, |_| login.passwords() == 1);
+        login.wait_for_form(cx);
+        // The box starts off each time.
+        cx.simulate_input(PASSWORD);
+        cx.simulate_keystrokes("enter");
+        login.wait_for(TabStatus::Connected, cx);
+        assert!(!kept(cx));
+    }
+
+    #[gpui::test]
+    fn without_a_keychain_the_user_is_asked(cx: &mut TestAppContext) {
+        let missing = Problem::Missing("There is no keychain.".into());
+        let (login, cx) = open(Some(PASSWORD), Some(missing), cx);
+        assert_eq!(login.wait_for_form(cx), "There is no keychain.");
+        cx.simulate_input(PASSWORD);
+        cx.simulate_keystrokes("enter");
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!(login.passwords(), 1);
     }
 }

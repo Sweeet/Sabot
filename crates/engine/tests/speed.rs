@@ -65,7 +65,11 @@ async fn speed_of_logged_output() {
     session.start_log(|| {
         let file = Box::new(std::io::sink());
         let path = "nowhere".into();
-        Ok(LogFile { path, file })
+        Ok(LogFile {
+            path,
+            file,
+            timestamps: true,
+        })
     });
     show(&session, &link, &"\r\n".repeat(HISTORY_LINES + 50), "full").await;
     for (what, text, limit) in [
@@ -125,6 +129,42 @@ async fn speed_of_highlighted_output() {
     }
 }
 
+/// Saving every tab at once reads each history, and output has to go on meanwhile.
+#[tokio::test]
+#[ignore = "speed check"]
+async fn speed_of_reading_the_history() {
+    let (session, link) = open().await;
+    show(&session, &link, &plain(200, HISTORY_LINES + 50), "full").await;
+    let mut best = Duration::MAX;
+    for run in 0..5 {
+        let started = Instant::now();
+        let mut history = session.history();
+        let output = async {
+            print(&link, format!("meanwhile {run}")).await;
+            let shown = format!("meanwhile {run}");
+            wait_for_screen(&session, |screen| *screen.lines.last().unwrap() == shown).await;
+            started.elapsed()
+        };
+        let reading = async {
+            let mut lines = 0;
+            while let Some(part) = history.next().await.unwrap() {
+                lines += part.text.lines().count();
+                tokio::task::yield_now().await;
+            }
+            (lines, started.elapsed())
+        };
+        let (shown, (lines, read)) = tokio::join!(output, reading);
+        assert!(lines >= HISTORY_LINES, "{lines}");
+        assert!(
+            shown < Duration::from_millis(100),
+            "output waited {shown:?}"
+        );
+        print(&link, "\r\n").await;
+        best = best.min(read);
+    }
+    check("reading the history", best, limit(65., 72.));
+}
+
 /// The session's thread makes this copy for every frame it publishes.
 #[test]
 #[ignore = "speed check"]
@@ -151,12 +191,16 @@ fn speed_of_highlighting_a_screen() {
     let mut best = Duration::MAX;
     for _ in 0..50 {
         terminal.feed(screens.next().unwrap().concat().as_bytes(), &mut Vec::new());
-        best = best.min(fastest(1, || {
+        let time = fastest(1, || {
             black_box(terminal.screen());
-        }));
-        // Otherwise it ran out of time, and this would measure the limit.
-        assert!(!terminal.is_highlighting());
+        });
+        // One that ran out of time would measure the limit. That also happens when the system
+        // gives the processor to something else for a moment.
+        if !terminal.is_highlighting() {
+            best = best.min(time);
+        }
     }
+    assert!(best < Duration::MAX, "no screen was highlighted in time");
     check("highlighting a screen", best, limit(0.4, 0.15));
 }
 

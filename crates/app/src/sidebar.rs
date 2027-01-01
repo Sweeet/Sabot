@@ -1,8 +1,8 @@
 //! The sidebar's sections, such as Sessions. Each folds away by a click on its heading.
 
 use gpui::{
-    AnyView, App, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, AnyView, App, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
@@ -14,24 +14,26 @@ use crate::theme::{self, TEXT_SIZE};
 use crate::window_state;
 
 const HEADER_HEIGHT: Pixels = px(24.);
-/// Of every open section but the first, which takes what is left.
+/// Of the open sections that aren't tall, except the first, which takes what is left.
 const OTHER_SECTIONS_HEIGHT: Pixels = px(200.);
 
 pub struct Section {
     /// The heading. The window's state knows the section by it too.
     pub name: &'static str,
     /// On the right of the heading while the section is open. Make them with [`header_button`].
-    pub buttons: Vec<Button>,
+    pub buttons: Vec<AnyElement>,
     pub body: AnyView,
+    /// Shares the free height with the other tall ones, instead of having a small fixed one.
+    pub tall: bool,
 }
 
-/// In the order from top to bottom. The first open one takes the free height, so that folded ones
-/// end up below it.
+/// In the order from top to bottom. The first open one and the tall ones share the free height, so
+/// that folded ones end up below them.
 pub fn sidebar(sections: Vec<Section>, cx: &App) -> Div {
     let is_open = |section: &Section| is_open(section.name, cx);
-    let tallest = sections.iter().position(is_open);
+    let first = sections.iter().position(is_open);
     let sections = sections.into_iter().enumerate().map(|(place, section)| {
-        let open = is_open(&section);
+        let (open, tall) = (is_open(&section), section.tall);
         let body = open.then(|| div().flex_1().min_h_0().child(section.body));
         let header = header(section.name, open, section.buttons, cx);
         div()
@@ -39,7 +41,7 @@ pub fn sidebar(sections: Vec<Section>, cx: &App) -> Div {
             .flex_col()
             .w_full()
             .map(|element| match open {
-                true if Some(place) == tallest => element.flex_1().min_h_0(),
+                true if tall || Some(place) == first => element.flex_1().min_h_0(),
                 true => element.flex_none().h(OTHER_SECTIONS_HEIGHT),
                 false => element.flex_none(),
             })
@@ -60,7 +62,7 @@ pub fn sidebar(sections: Vec<Section>, cx: &App) -> Div {
         .children(sections)
 }
 
-fn is_open(name: &str, cx: &App) -> bool {
+pub fn is_open(name: &str, cx: &App) -> bool {
     let open = &window_state::get(cx).open_sections;
     open.iter().any(|open| open == name)
 }
@@ -77,7 +79,7 @@ pub fn set_open(name: &'static str, open: bool, cx: &mut App) {
     );
 }
 
-fn header(name: &'static str, open: bool, buttons: Vec<Button>, cx: &App) -> Div {
+fn header(name: &'static str, open: bool, buttons: Vec<AnyElement>, cx: &App) -> Div {
     let arrow = match open {
         true => IconName::ChevronDown,
         false => IconName::ChevronRight,

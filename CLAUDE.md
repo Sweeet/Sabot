@@ -51,8 +51,10 @@ If part of the work can only be proven on real gear, a real desktop or over a lo
 - `gpui-kit` pins one exact GPUI version, so GPUI and the kit must be upgraded together.
 - Dragging files out of the window is missing on Windows in GPUI 0.3.0. It is merged upstream for the next release. Linux with X11 has no support at all.
 - GPUI can only drag out files that are already on disk. A file still on a device has to be downloaded before the drop, or nothing arrives.
+- After a key press, GPUI 0.3.0 loses files that are dropped on the window, until the mouse moves. `workspace.rs` works around it, so new drop targets need nothing.
 - GPUI Kit's layout lock stops panels moving but not resizing.
 - GPUI Kit binds keys such as Tab and Ctrl+C for the whole window. A test in `terminal_view.rs` fails if one takes a key from the terminal. Add it to the list in `terminal_view::init`.
+- GPUI Kit bundles only some of its icons, and draws nothing for the rest. Add others to `crates/app/src/icons.rs`.
 - We turn off the default features of russh, so an algorithm needs its feature in `Cargo.toml`, and nothing is offered unless `ssh/algorithms.rs` lists it.
 - russh has no MD5 or 96-bit MACs, and its MAC trait is private, so adding them means patching russh.
 - alacritty_terminal gives every history line its full width, so short lines cost as much memory as long ones.

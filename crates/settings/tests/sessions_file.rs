@@ -57,6 +57,7 @@ fn starts_empty_and_keeps_what_is_saved() {
         settings: SessionSettings {
             protocol: Some(Protocol::Telnet),
             port: Some(3083),
+            forwards: Some(vec!["8443 to 192.0.2.1:443".parse().unwrap()]),
             ..SessionSettings::default()
         },
         ..session("x", Some("f"))
@@ -75,6 +76,10 @@ fn starts_empty_and_keeps_what_is_saved() {
     assert_eq!(file.read().unwrap(), all);
     let text = fs::read_to_string(file.path()).unwrap();
     assert!(text.starts_with("# Saved sessions"), "{text}");
+    assert!(
+        text.contains(r#"forwards = ["8443 to 192.0.2.1:443"]"#),
+        "{text}"
+    );
     // Only what was chosen is there.
     assert!(!text.contains("baud_rate"), "{text}");
 }
@@ -122,6 +127,10 @@ fn a_file_with_a_mistake_is_left_alone() {
         (edit("115200", "1"), "baud_rate must be a number"),
         (edit("baud_rate", "baud"), "unknown setting, \"baud\""),
         (edit("\"serial\"", "\"modem\""), "modem"),
+        (
+            edit("baud_rate = 115200", "forwards = [\"8443\"]"),
+            "a forward is written like",
+        ),
         (
             edit("id = \"b\"", "id = \"rack\""),
             "\"rack\" is there twice",

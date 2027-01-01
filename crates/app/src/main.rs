@@ -2,17 +2,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod boxes;
+mod connect_bar;
 mod connection;
 mod connection_log;
+mod credentials_panel;
+mod file_list;
+mod file_names;
+#[cfg(test)]
+#[path = "../../engine/tests/common/file_server.rs"]
+mod file_server;
+mod files_panel;
 mod find;
 mod findable;
+mod forwards;
+mod icons;
+mod import_panel;
 mod keys;
+mod logins;
 mod panel;
 mod paste;
 mod preferences;
 mod question_form;
 mod quick_connect;
+mod reconnect;
 mod saved;
+mod saved_output;
 mod scrollbar;
 mod serial;
 mod session_log;
@@ -23,6 +37,9 @@ mod sidebar;
 mod smoke;
 #[cfg(test)]
 mod speed;
+#[cfg(test)]
+#[path = "../../engine/tests/common/ssh_server.rs"]
+mod ssh_server;
 mod terminal_view;
 mod text_file;
 mod theme;
@@ -62,7 +79,7 @@ fn main() -> ExitCode {
     }
 
     gpui_platform::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Icons)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -75,6 +92,7 @@ fn main() -> ExitCode {
                 preferences::load(cx).await;
                 window_state::load(cx).await;
                 saved::load(cx).await;
+                logins::load(cx).await;
                 cx.update(|cx| open_window(connection, smoke_test, cx));
             })
             .detach();

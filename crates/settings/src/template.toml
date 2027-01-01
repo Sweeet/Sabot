@@ -50,6 +50,8 @@
 
 [log]
 # every_connection = false        # Otherwise, right-click a tab to start a log
+# timestamps = false              # Start each line with the date and time
+# file_name = "{session} {date} {time}" # {folder} and {address} work too, and / makes a folder
 # folder = ""                     # Empty means "Sabot logs" in your home folder. On Windows, use
 #                                 # single quotes: 'D:\Logs'
 
@@ -69,3 +71,7 @@
 
 [web]
 # search = "https://www.google.com/search?q="  # "Search the web" adds the selected text to this
+
+[files]
+# download_folder = ""            # Empty means "Downloads" in your home folder. On Windows, use
+#                                 # single quotes: 'D:\Files'

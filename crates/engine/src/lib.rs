@@ -1,13 +1,17 @@
 //! Sessions and the command API. Never depends on GPUI and works with no window open.
 //!
 //! Everything that drives a session goes through [`Session`]: the window now, and scripts and
-//! workflows later. Nothing here blocks except [`Output::recv`] and [`Changes::changed`], which
-//! are async and run on any executor.
+//! workflows later. Nothing here blocks except [`Output::recv`], [`Changes::changed`] and
+//! [`Expect::wait`], which are async and run on any executor.
 
 mod echo;
+mod expect;
+mod forwards;
+mod history;
 mod log;
 mod mask;
 mod paste;
+mod tl1;
 mod worker;
 
 use std::fmt;
@@ -17,18 +21,29 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use echo::LocalEcho;
+pub use expect::{Expect, Expected, Matched, NoMatch};
+pub use forwards::SessionForward;
+pub use history::{History, HistoryText};
 pub use log::{LogFile, LogStatus, logs_finished};
 pub use paste::{PasteDelays, PasteProgress};
+pub use tl1::{Tl1Code, Tl1Reply};
+/// Files on a device, and copying them.
+pub use transport::{
+    Access, Entry, Existing, FileError, Files, Kind, Progress, RemoteItem, RemotePath, Summary,
+    Transfer, TransferState, shown,
+};
 pub use transport::{
     Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
-    HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
-    KnownHosts, Link, LocalShell, LoginKey, LoginPrompts, MAX_OUTPUT, OldAlgorithm, Parity, Prompt,
-    Question, Secret, Sent, Serial, SerialPort, SerialSettings, ShellNamed, Ssh, SshAddress,
-    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, WindowSize,
-    installed_shells, serial_ports,
+    Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
+    HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidForwardTarget,
+    InvalidTelnetAddress, KeyInfo, KnownHosts, Link, LocalShell, LoginKey, LoginPrompts,
+    MAX_OUTPUT, OldAlgorithm, Parity, Prompt, Question, Secret, Sent, Serial, SerialPort,
+    SerialSettings, ShellNamed, Ssh, SshAddress, SshSettings, StopBits, Telnet, TelnetAddress,
+    TerminalName, Transport, WindowSize, installed_shells, serial_ports,
 };
 pub use vt::{
     Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES, Highlight,
@@ -37,7 +52,9 @@ pub use vt::{
     Style, Terminal, Underline, WebLink, create_terminal,
 };
 
+use expect::Heard;
 use paste::{PIECE, Paste};
+use vt::MASK;
 use worker::{Command, Worker};
 
 /// Pieces of device output that may wait for the terminal, up to `MAX_OUTPUT` bytes each. When
@@ -110,6 +127,8 @@ pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
     view: Arc<View>,
     changes: watch::Receiver<()>,
+    /// Where output is searched.
+    searches: Handle,
 }
 
 /// What the worker last published. Swapped whole, so readers never wait on a lock.
@@ -118,9 +137,13 @@ struct View {
     status: ArcSwap<Status>,
     question: ArcSwapOption<PendingQuestion>,
     connection_log: ArcSwap<Vec<Arc<str>>>,
+    files: ArcSwapOption<Files>,
     log: ArcSwapOption<LogStatus>,
     paste: ArcSwapOption<PasteProgress>,
     finding: ArcSwapOption<Finding>,
+    forwards: ArcSwap<Vec<SessionForward>>,
+    /// How many forwards there have been.
+    forward_ids: AtomicU64,
     /// Pastes that the worker hasn't finished, including ones it hasn't heard of yet.
     pastes: AtomicUsize,
     echoes: AtomicBool,
@@ -172,7 +195,7 @@ impl Session {
         transport: Box<dyn Transport>,
         size: Size,
         create_terminal: impl FnOnce(Size) -> Box<dyn Terminal> + Send + 'static,
-        subscribers: Vec<mpsc::Sender<Arc<[u8]>>>,
+        subscribers: Vec<mpsc::Sender<Heard>>,
     ) -> io::Result<Self> {
         let size = usable(size);
         let (commands, worker_commands) = mpsc::unbounded_channel();
@@ -188,9 +211,12 @@ impl Session {
             status: ArcSwap::from_pointee(Status::Connecting),
             question: ArcSwapOption::empty(),
             connection_log: ArcSwap::default(),
+            files: ArcSwapOption::empty(),
             log: ArcSwapOption::empty(),
             paste: ArcSwapOption::empty(),
             finding: ArcSwapOption::empty(),
+            forwards: ArcSwap::default(),
+            forward_ids: AtomicU64::new(0),
             pastes: AtomicUsize::new(0),
             echoes: AtomicBool::new(false),
             input: ArcSwap::from_pointee(input),
@@ -200,6 +226,8 @@ impl Session {
             last_input: AtomicU64::new(0),
         });
 
+        let searches = expect::runtime()?;
+        let worker_searches = searches.clone();
         let publisher = worker::Publisher::new(view.clone(), changed);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -213,6 +241,7 @@ impl Session {
                     worker_commands,
                     subscribers,
                     publisher,
+                    worker_searches,
                 );
                 worker.connect(transport, link_input);
                 runtime.block_on(worker.run());
@@ -221,6 +250,7 @@ impl Session {
             commands,
             view,
             changes,
+            searches,
         })
     }
 
@@ -235,16 +265,32 @@ impl Session {
         self.send_input(Input::Break)
     }
 
+    /// Sends a password without Enter. From now on it is hidden in logs wherever it appears, also
+    /// when the device repeats it in a place where nobody expects one.
+    pub fn send_secret(&self, secret: &Secret) -> Result<(), SessionClosed> {
+        // First, so that the device's answer can't overtake it.
+        self.command(Command::Hide(secret.clone()));
+        let sent = Input::Bytes(secret.text().into());
+        self.send_showing(sent, MASK.as_bytes())
+    }
+
     fn send_input(&self, input: Input) -> Result<(), SessionClosed> {
+        let typed = match &input {
+            Input::Bytes(bytes) => bytes.clone(),
+            _ => vec![],
+        };
+        self.send_showing(input, &typed)
+    }
+
+    /// With local echo, `typed` is what appears.
+    fn send_showing(&self, input: Input, typed: &[u8]) -> Result<(), SessionClosed> {
         // The transport can take a moment to stop listening after the session has closed.
         if matches!(**self.view.status.load(), Status::Closed(_)) {
             return Err(SessionClosed);
         }
-        if let Input::Bytes(bytes) = &input
-            && self.echoes_locally()
-        {
+        if !typed.is_empty() && self.echoes_locally() {
             // First, so that the device's answer can't overtake it.
-            self.command(Command::Echo(bytes.clone()));
+            self.command(Command::Echo(typed.into()));
         }
         self.view.note_input();
         let sent = self.view.input.load().send(input);
@@ -254,7 +300,9 @@ impl Session {
     /// Sends text as if it was typed, with every line break as Enter and without other control
     /// characters. A paste waits for the ones before it.
     pub fn paste(&self, text: &str, delays: PasteDelays) -> Result<(), SessionClosed> {
-        self.send_text(text, delays, self.screen().modes.bracketed_paste)
+        // Otherwise a shell would wait for the whole text before it shows a prompt.
+        let bracketed = self.screen().modes.bracketed_paste && !delays.prompt;
+        self.send_text(text, delays, bracketed)
     }
 
     /// Like [`Session::paste`], but the program is never told that the text was pasted, so a shell
@@ -296,6 +344,16 @@ impl Session {
     /// Stops sending what is left of all pastes.
     pub fn cancel_paste(&self) {
         self.command(Command::CancelPaste);
+    }
+
+    /// Everything that the terminal holds now, as plain lines with passwords hidden. Full-screen
+    /// programs are left out. Output and typing go on meanwhile, and nothing is lost if the
+    /// session closes or every handle to it is dropped.
+    pub fn history(&self) -> History {
+        let (sender, parts) = mpsc::unbounded_channel();
+        let (hide, secrets) = oneshot::channel();
+        self.command(Command::ReadHistory(sender, hide));
+        History::new(parts, secrets)
     }
 
     /// Starts a selection, which replaces the one before. Get the line from
@@ -453,6 +511,12 @@ impl Session {
         self.view.connection_log.load_full()
     }
 
+    /// The files of the device, while the session is connected over SSH. Another connection of the
+    /// same session has other ones.
+    pub fn files(&self) -> Option<Arc<Files>> {
+        self.view.files.load_full()
+    }
+
     /// Starts a log of the lines that appear from now on, with passwords hidden. While the session
     /// is still connecting or has closed, the log starts with the next connection's first output.
     /// Each connection needs its own: the log ends when the connection does.
@@ -473,6 +537,29 @@ impl Session {
         self.view.log.load_full()
     }
 
+    /// Forwards a port while the session is connected over SSH, now and after connecting again.
+    /// Returns its ID. [`Session::forwards`] says how it goes.
+    pub fn add_forward(&self, forward: Forward) -> u64 {
+        let id = self.view.forward_ids.fetch_add(1, Ordering::Relaxed) + 1;
+        self.command(Command::AddForward(id, forward));
+        id
+    }
+
+    /// Also ends the connections that it carries.
+    pub fn remove_forward(&self, id: u64) {
+        self.command(Command::RemoveForward(id));
+    }
+
+    /// Tries again, for one that failed.
+    pub fn restart_forward(&self, id: u64) {
+        self.command(Command::RestartForward(id));
+    }
+
+    /// In the order they were added.
+    pub fn forwards(&self) -> Arc<Vec<SessionForward>> {
+        self.view.forwards.load_full()
+    }
+
     /// Tells the caller when anything that can be read here has changed.
     pub fn changes(&self) -> Changes {
         Changes(self.changes.clone())
@@ -483,6 +570,16 @@ impl Session {
         let (subscriber, output) = output_channel();
         self.command(Command::Subscribe(subscriber));
         output
+    }
+
+    /// Waits for things in the output from now on. Call it before sending what the device is to
+    /// answer, so that a quick answer isn't missed. Use a new one to forget what came before.
+    ///
+    /// It ends with the connection, and [`Session::connect_again`] needs another.
+    pub fn expect(&self) -> Expect {
+        let (expect, listener) = Expect::new(&self.searches);
+        self.command(Command::Expect(listener));
+        expect
     }
 
     /// Closes the connection. The last screen and the history stay until the handle is dropped.
@@ -511,16 +608,20 @@ impl Changes {
 ///
 /// Nothing is ever skipped, so a reader that stops reading makes the device wait. Drop it when
 /// it is no longer needed.
-pub struct Output(mpsc::Receiver<Arc<[u8]>>);
+pub struct Output(mpsc::Receiver<Heard>);
 
 impl Output {
     /// Returns `None` once the session has closed and everything has been read.
     pub async fn recv(&mut self) -> Option<Arc<[u8]>> {
-        self.0.recv().await
+        loop {
+            if let Heard::Output(bytes) = self.0.recv().await? {
+                return Some(bytes);
+            }
+        }
     }
 }
 
-fn output_channel() -> (mpsc::Sender<Arc<[u8]>>, Output) {
+fn output_channel() -> (mpsc::Sender<Heard>, Output) {
     let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
     (sender, Output(receiver))
 }

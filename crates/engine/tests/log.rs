@@ -27,7 +27,11 @@ async fn open() -> (Session, Link) {
 fn create(path: PathBuf) -> impl FnOnce() -> io::Result<LogFile> + Send + 'static {
     move || {
         let file = Box::new(File::create_new(&path)?);
-        Ok(LogFile { path, file })
+        Ok(LogFile {
+            path,
+            file,
+            timestamps: false,
+        })
     }
 }
 
@@ -226,6 +230,7 @@ async fn a_full_disk_ends_only_the_log() {
         Ok(LogFile {
             path: "a.log".into(),
             file,
+            timestamps: false,
         })
     });
     print(&link, "one\r\n").await;
@@ -276,6 +281,7 @@ async fn a_slow_disk_makes_only_the_device_wait() {
         Ok(LogFile {
             path: "slow".into(),
             file,
+            timestamps: false,
         })
     });
     let mut printed = 0;
@@ -308,3 +314,61 @@ async fn a_slow_disk_makes_only_the_device_wait() {
 
 /// The session had not taken these when the log was stopped.
 const OUTPUT_THAT_CAME_LATER: usize = 32;
+
+#[tokio::test]
+async fn a_password_that_the_app_sends_is_hidden_everywhere() {
+    let folder = tempfile::tempdir().unwrap();
+    let (session, mut link) = open().await;
+    session.set_local_echo(LocalEcho::On);
+    print(&link, "code? ").await;
+    wait_for_screen(&session, |screen| screen.lines[0] == "code?").await;
+    let first = folder.path().join("first");
+    start(&session, &first).await;
+    session.send_secret(&"s3cret".into()).unwrap();
+    session.send("\r").unwrap();
+    for expected in ["s3cret", "\r"] {
+        let input = link.input.recv().await;
+        assert_eq!(input, Some(Input::Bytes(expected.into())));
+    }
+    print(&link, "s3cret is wrong\r\nbye\r\n").await;
+    let text = read_when(&first, |text| text.contains("bye")).await;
+    assert_eq!(text, "code? ****\n**** is wrong\nbye\n");
+    wait_for_screen(&session, |screen| screen.lines[0] == "code? ****").await;
+
+    // Also in a log that starts later.
+    session.stop_log();
+    let second = folder.path().join("second");
+    start(&session, &second).await;
+    print(&link, "you sent s3cret\r\n").await;
+    let text = read_when(&second, |text| text.contains("sent")).await;
+    assert!(text.ends_with("you sent ****\n"), "{text:?}");
+}
+
+#[tokio::test]
+async fn each_line_can_have_its_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("log");
+    let (session, link) = open().await;
+    let log = path.clone();
+    session.start_log(move || {
+        Ok(LogFile {
+            timestamps: true,
+            ..create(log)()?
+        })
+    });
+    print(&link, "one\r\n\r\nmo").await;
+    print(&link, "re\r\n").await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    print(&link, "two\r\nlast").await;
+    wait_for_screen(&session, |screen| screen.lines[4] == "last").await;
+    session.stop_log();
+    let text = read_when(&path, |text| text.contains("last")).await;
+    let (times, lines): (Vec<_>, Vec<_>) = text.lines().map(|line| line.split_at(24)).unzip();
+    assert_eq!(lines, ["one", "", "more", "two", "last"]);
+    assert!(times.is_sorted() && times[2] < times[3], "{times:?}");
+    for time in times {
+        let time = time.strip_suffix(' ').unwrap();
+        let parsed = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", time);
+        assert!(parsed.is_ok(), "{time}");
+    }
+}

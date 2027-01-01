@@ -13,6 +13,7 @@ use engine::{
 const NONE: PasteDelays = PasteDelays {
     character: Duration::ZERO,
     line: Duration::ZERO,
+    prompt: false,
 };
 
 async fn open() -> (Session, Link) {
@@ -90,6 +91,53 @@ async fn the_delay_starts_when_the_line_has_left() {
     sent.report();
     assert_eq!(next_text(&mut link).await, "two\r");
     assert!(left.elapsed() >= Duration::from_millis(100));
+}
+
+const PROMPTS: PasteDelays = PasteDelays {
+    prompt: true,
+    ..NONE
+};
+
+#[tokio::test]
+async fn each_line_waits_for_a_prompt() {
+    let (session, mut link) = open().await;
+    print(&link, "\x1b[?2004hr1# ").await;
+    wait_for_screen(&session, |screen| screen.modes.bracketed_paste).await;
+    session.paste("one\ntwo\nthree\n", PROMPTS).unwrap();
+    assert_eq!(next_text(&mut link).await, "one\r");
+    // Neither the old prompt nor the echo counts, and typing can answer a question.
+    print(&link, "one\r\nsure? ").await;
+    let early = tokio::time::timeout(Duration::from_millis(500), next_text(&mut link)).await;
+    assert!(early.is_err(), "{early:?}");
+    let progress = session.paste_progress().unwrap();
+    assert!(progress.waits_for_prompt);
+    assert_eq!((progress.lines_sent, progress.lines), (1, 3));
+    session.send("y").unwrap();
+    assert_eq!(next_text(&mut link).await, "y");
+    print(&link, "y\r\nr1# ").await;
+    assert_eq!(next_text(&mut link).await, "two\r");
+    // Nothing waits after the last line.
+    print(&link, "two\r\nr1# ").await;
+    assert_eq!(next_text(&mut link).await, "three\r");
+    wait_for_paste_to_end_quickly(&session, &mut link).await;
+
+    session.paste("one\ntwo", PROMPTS).unwrap();
+    assert_eq!(next_text(&mut link).await, "one\r");
+    session.cancel_paste();
+    print(&link, "one\r\nr1# ").await;
+    session.paste("new", NONE).unwrap();
+    assert_eq!(next_text(&mut link).await, "\x1b[200~");
+    assert_eq!(next_text(&mut link).await, "new");
+}
+
+/// Reports what is left to report.
+async fn wait_for_paste_to_end_quickly(session: &Session, link: &mut Link) {
+    while session.paste_progress().is_some() {
+        if let Ok(Input::Report(sent)) = link.input.try_recv() {
+            sent.report();
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 #[tokio::test]

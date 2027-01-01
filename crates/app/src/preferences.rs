@@ -6,7 +6,7 @@ use engine::{Highlight, HighlightColor, Highlights, Rgb};
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
 use settings::{Color, Find, Keys, Log, Paste, Settings, SettingsFile, Terminal, Web};
 
-use crate::saved;
+use crate::{logins, saved};
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -258,6 +258,12 @@ pub fn open_sessions_file(cx: &mut App) {
     }
 }
 
+pub fn open_credentials_file(cx: &mut App) {
+    if let Some(path) = logins::path(cx) {
+        open_in_editor(&path, cx);
+    }
+}
+
 fn open_in_editor(path: &Path, cx: &mut App) {
     // Windows and macOS often have no program for .toml files, and then opening one does nothing.
     let mut command = if cfg!(windows) {
@@ -298,6 +304,10 @@ impl Preferences {
 
     pub fn paste(&self) -> &Paste {
         &self.settings.paste
+    }
+
+    pub fn files(&self) -> &settings::Files {
+        &self.settings.files
     }
 
     pub fn log(&self) -> &Log {

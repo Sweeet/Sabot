@@ -25,15 +25,16 @@ pub enum Entry {
 }
 
 use AppAction::{
-    Clear as ClearWhat, CloneTab, Close, CloseDisconnected, CloseWindow, Copy, CopyAll, Disconnect,
-    Find, FindSession, FullScreen, NewWindow, NextGroup, NextTab, OnlyTerminals, OpenLogFolder,
-    OpenWebPage, Paste, PreviousTab, QuickConnect, Reconnect, RenameTab, Reset, ResetZoom,
-    SearchWeb, SelectAll, SendBreak, SendTextFile, Settings, Split, ToggleLog, ToggleSidebar,
-    ZoomIn, ZoomOut,
+    Clear as ClearWhat, CloneTab, Close, CloseDisconnected, CloseWindow, ConnectBar, Copy, CopyAll,
+    Credentials, Disconnect, Find, FindSession, ForwardPort, FullScreen, NewWindow, NextGroup,
+    NextTab, OnlyTerminals, OpenLogFolder, OpenWebPage, Paste, PreviousTab, QuickConnect,
+    Reconnect, RenameTab, Reset, ResetZoom, SaveOutput, SearchWeb, SelectAll, SendBreak,
+    SendTextFile, Settings, Split, ToggleFiles, ToggleLog, ToggleSidebar, ZoomIn, ZoomOut,
 };
 use Entry::{Action, Separator, Submenu};
 
 const FILE: &[Entry] = &[
+    Action(ConnectBar),
     Action(QuickConnect),
     Action(FindSession),
     Action(NewWindow),
@@ -41,7 +42,9 @@ const FILE: &[Entry] = &[
     Action(Reconnect(Tabs::All)),
     Action(Disconnect(Tabs::All)),
     Action(CloseDisconnected(Tabs::All)),
+    Action(SaveOutput(Tabs::All)),
     Separator,
+    Action(Credentials),
     Action(Settings),
     Separator,
     Action(Close(Tabs::This)),
@@ -65,6 +68,7 @@ const EDIT: &[Entry] = &[
 
 const VIEW: &[Entry] = &[
     Action(ToggleSidebar),
+    Action(ToggleFiles),
     Action(OnlyTerminals),
     Action(FullScreen),
     Separator,
@@ -86,6 +90,7 @@ const SESSION: &[Entry] = &[
     Action(CloneTab),
     Action(RenameTab),
     Separator,
+    Action(SaveOutput(Tabs::This)),
     Action(ToggleLog),
     Action(OpenLogFolder),
     Separator,
@@ -93,6 +98,7 @@ const SESSION: &[Entry] = &[
     Action(SendBreak),
     Action(Reset),
     Separator,
+    Action(ForwardPort),
     Action(OpenWebPage),
 ];
 
@@ -118,6 +124,7 @@ pub const TAB: &[Entry] = &[
     Action(CloneTab),
     Action(RenameTab),
     Separator,
+    Action(SaveOutput(Tabs::This)),
     Action(ToggleLog),
     Action(OpenLogFolder),
     Separator,
@@ -139,6 +146,7 @@ pub const GROUP: &[Entry] = &[
     Action(Reconnect(Tabs::Group)),
     Action(Disconnect(Tabs::Group)),
     Action(CloseDisconnected(Tabs::Group)),
+    Action(SaveOutput(Tabs::Group)),
     Separator,
     Action(Close(Tabs::Group)),
 ];

@@ -3,6 +3,7 @@
 mod alacritty;
 mod emulation;
 mod find;
+mod history;
 mod marks;
 mod palette;
 mod plain_text;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub use find::{Direction, Found, InvalidPattern, Pattern};
+pub use history::HistoryPart;
 pub use marks::{Highlight, HighlightColor, Highlights, InvalidHighlight, WebLink};
 pub use palette::{Appearance, Palette};
 pub use plain_text::{MASK, PlainText};
@@ -301,6 +303,19 @@ pub trait Terminal {
     fn go_on_searching(&mut self, _until: Instant) -> Option<Found> {
         None
     }
+
+    /// Starts reading every line that is there now, from the oldest to the newest. Full-screen
+    /// programs are left out.
+    fn start_reading(&mut self) {}
+
+    /// Goes on with reading until the time is up. What is printed meanwhile drops nothing that is
+    /// still to come.
+    fn go_on_reading(&mut self, _until: Instant) -> HistoryPart {
+        HistoryPart::nothing()
+    }
+
+    /// For a reader that doesn't want the rest.
+    fn stop_reading(&mut self) {}
 
     /// Does nothing on the alternate screen, which has no history and belongs to a program.
     fn clear(&mut self, _what: Clear) {}

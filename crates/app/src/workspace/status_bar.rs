@@ -67,6 +67,9 @@ fn details(view: &SessionView) -> Vec<String> {
         Some(_) => "Logging on",
         None => "Logging off",
     };
+    if !view.has_terminal() {
+        return vec![place];
+    }
     let size = view.grid_now();
     let mut details = vec![place, logging.into()];
     details.extend(connection.terminal_name().map(Into::into));
@@ -89,7 +92,10 @@ impl Workspace {
                 .whitespace_nowrap()
                 .overflow_hidden()
         };
-        let left = side().children(state).children(self.dropped(cx));
+        let left = side()
+            .children(state)
+            .children(self.dropped(cx))
+            .child(self.saver.clone());
         let right = side().children(details.into_iter().map(|detail| div().child(detail)));
         let theme = cx.theme();
         keeps_the_keyboard(div())

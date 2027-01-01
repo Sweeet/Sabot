@@ -11,15 +11,15 @@ use engine::{
 };
 
 use settings::{
-    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedSession,
-    SessionSettings,
+    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedForward,
+    SavedSession, SessionSettings,
 };
 
 use crate::serial;
 
 pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
        app [--smoke-test] shell [name]
-       app [--smoke-test] ssh [user@]host[:port] [old] [nokey | key FILE]
+       app [--smoke-test] ssh [user@]host[:port] [files] [old] [nokey | key FILE]
        app [--smoke-test] telnet host[:port] [echo|noecho] [crlf]
        app [--smoke-test] serial PORT [BAUD] [8N1] [none|hardware|software]";
 
@@ -29,7 +29,8 @@ pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
 pub enum Connection {
     LocalShell(LocalShell),
     ShellNamed(ShellNamed),
-    Ssh(Ssh),
+    /// With the ID of a saved credential.
+    Ssh(Ssh, Option<String>),
     Telnet(Telnet, LocalEcho),
     Serial(Serial),
 }
@@ -52,10 +53,17 @@ pub struct Settings {
     /// Asked for while connecting if there is none. One in the address wins.
     pub user: Option<String>,
     pub ssh: SshSettings,
+    /// Open the device's files over SSH instead of a terminal.
+    pub files_only: bool,
     pub local_echo: LocalEcho,
     pub enter: Enter,
     pub serial: SerialSettings,
     pub idle_text: Option<IdleText>,
+    /// The ID of a saved credential. Only SSH asks for a login that it can answer.
+    pub credential: Option<String>,
+    /// Only for SSH. The session gets them after it is opened.
+    pub forwards: Vec<SavedForward>,
+    pub auto_reconnect: bool,
 }
 
 impl Settings {
@@ -76,13 +84,15 @@ impl Settings {
                     address.port = self.port.unwrap_or(address.port);
                 }
                 address.user = address.user.or_else(|| self.user.clone());
-                Ok(Connection::Ssh(Ssh {
+                let ssh = Ssh {
                     address,
                     known_hosts: known_hosts()?,
                     settings: self.ssh.clone(),
                     agents: Agent::on_this_computer(),
                     terminal: TerminalName::default(),
-                }))
+                    files_only: self.files_only,
+                };
+                Ok(Connection::Ssh(ssh, self.credential.clone()))
             }
             Protocol::Telnet => {
                 let mut address: TelnetAddress = address.parse().map_err(|_| wrong(address))?;
@@ -172,6 +182,7 @@ impl From<&SessionSettings> for Settings {
                 key,
                 ..default.ssh
             },
+            files_only: saved.files_only.unwrap_or_default(),
             local_echo: (saved.local_echo)
                 .and_then(|echo| other(&swapped(ECHOES), echo))
                 .unwrap_or_default(),
@@ -199,6 +210,9 @@ impl From<&SessionSettings> for Settings {
                     after: Duration::from_secs(u64::from(after) * 60),
                     text: text.clone().into_bytes(),
                 }),
+            credential: saved.credential.clone(),
+            forwards: saved.forwards.clone().unwrap_or_default(),
+            auto_reconnect: saved.auto_reconnect.unwrap_or_default(),
         }
     }
 }
@@ -218,12 +232,16 @@ impl Settings {
             idle_minutes: (self.idle_text.as_ref())
                 .map(|idle| (idle.after.as_secs() / 60) as u32)
                 .filter(|minutes| *minutes != IDLE_MINUTES),
+            auto_reconnect: self.auto_reconnect.then_some(true),
             ..SessionSettings::default()
         };
         match self.protocol {
             Protocol::Ssh => {
                 saved.port = self.port.filter(|port| *port != SshAddress::PORT);
                 saved.user = self.user.clone();
+                saved.credential = self.credential.clone();
+                saved.forwards = Some(self.forwards.clone()).filter(|all| !all.is_empty());
+                saved.files_only = self.files_only.then_some(true);
                 saved.old_algorithms = self.ssh.old_algorithms.then_some(true);
                 (saved.key, saved.key_file) = match &self.ssh.key {
                     LoginKey::Agent => (None, None),
@@ -256,7 +274,7 @@ impl Settings {
     /// returns the rest.
     pub fn take_from_address(&mut self, address: &str) -> Result<String, String> {
         match self.connect_to(address)? {
-            Connection::Ssh(ssh) => {
+            Connection::Ssh(ssh, _) => {
                 self.port = Some(ssh.address.port);
                 self.user = ssh.address.user;
                 Ok(ssh.address.host)
@@ -336,7 +354,7 @@ impl Connection {
         match self.clone() {
             Self::LocalShell(shell) => Box::new(shell),
             Self::ShellNamed(shell) => Box::new(shell),
-            Self::Ssh(ssh) => Box::new(ssh),
+            Self::Ssh(ssh, _) => Box::new(ssh),
             Self::Telnet(telnet, _) => Box::new(telnet),
             Self::Serial(serial) => Box::new(serial),
         }
@@ -346,7 +364,7 @@ impl Connection {
     /// really is, and a serial port can't tell anyone.
     pub fn set_terminal_name(&mut self, name: &str) {
         match self {
-            Self::Ssh(Ssh { terminal, .. }) | Self::Telnet(Telnet { terminal, .. }, _) => {
+            Self::Ssh(Ssh { terminal, .. }, _) | Self::Telnet(Telnet { terminal, .. }, _) => {
                 *terminal = TerminalName(name.into());
             }
             _ => {}
@@ -357,6 +375,15 @@ impl Connection {
         matches!(self, Self::LocalShell(_) | Self::ShellNamed(_))
     }
 
+    pub fn is_ssh(&self) -> bool {
+        matches!(self, Self::Ssh(..))
+    }
+
+    /// It shows the device's files, and there is no terminal.
+    pub fn is_files_only(&self) -> bool {
+        matches!(self, Self::Ssh(ssh, _) if ssh.files_only)
+    }
+
     pub fn is_serial(&self) -> bool {
         matches!(self, Self::Serial(_))
     }
@@ -365,7 +392,7 @@ impl Connection {
     pub fn terminal_name(&self) -> Option<&str> {
         match self {
             Self::LocalShell(_) | Self::ShellNamed(_) => Some("xterm-256color"),
-            Self::Ssh(Ssh { terminal, .. }) | Self::Telnet(Telnet { terminal, .. }, _) => {
+            Self::Ssh(Ssh { terminal, .. }, _) | Self::Telnet(Telnet { terminal, .. }, _) => {
                 Some(&terminal.0)
             }
             Self::Serial(_) => None,
@@ -375,7 +402,7 @@ impl Connection {
     pub fn protocol(&self) -> &'static str {
         match self {
             Self::LocalShell(_) | Self::ShellNamed(_) => "Local shell",
-            Self::Ssh(_) => "SSH",
+            Self::Ssh(..) => "SSH",
             Self::Telnet(..) => "Telnet",
             Self::Serial(_) => "Serial",
         }
@@ -384,7 +411,7 @@ impl Connection {
     /// Where the device's own web page would be.
     pub fn web_page(&self) -> Option<String> {
         let host = match self {
-            Self::Ssh(ssh) => &ssh.address.host,
+            Self::Ssh(ssh, _) => &ssh.address.host,
             Self::Telnet(telnet, _) => &telnet.address.host,
             _ => return None,
         };
@@ -408,7 +435,7 @@ impl Connection {
                 return name.map_or("Shell".into(), |name| name.to_string_lossy().into());
             }
             Self::ShellNamed(ShellNamed(name)) => name,
-            Self::Ssh(ssh) => &ssh.address.host,
+            Self::Ssh(ssh, _) => &ssh.address.host,
             Self::Telnet(telnet, _) => &telnet.address.host,
             Self::Serial(serial) if serial.port.is_empty() => "Serial",
             Self::Serial(serial) => &serial.port,
@@ -416,10 +443,34 @@ impl Connection {
         name.into()
     }
 
+    /// The ID of the saved credential to log in with.
+    pub fn credential(&self) -> Option<&str> {
+        match self {
+            Self::Ssh(_, credential) => credential.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// For the next time it is opened. Only SSH sends the name by itself.
+    pub fn set_user(&mut self, user: &str) {
+        if let Self::Ssh(ssh, _) = self {
+            ssh.address.user = Some(user.into());
+        }
+    }
+
     /// For the next time it is opened.
     pub fn allow_old_algorithms(&mut self) {
-        if let Self::Ssh(ssh) = self {
+        if let Self::Ssh(ssh, _) = self {
             ssh.settings.old_algorithms = true;
+        }
+    }
+
+    /// Like the address, without the user. For a local shell, its name.
+    pub fn place(&self) -> String {
+        let address = self.address().unwrap_or_else(|| self.name());
+        match address.rsplit_once('@') {
+            Some((_, place)) => place.into(),
+            None => address,
         }
     }
 
@@ -427,7 +478,7 @@ impl Connection {
     pub fn address(&self) -> Option<String> {
         match self {
             Self::LocalShell(_) | Self::ShellNamed(_) => None,
-            Self::Ssh(ssh) => Some(ssh.address.to_string()),
+            Self::Ssh(ssh, _) => Some(ssh.address.to_string()),
             Self::Telnet(telnet, _) => Some(telnet.address.to_string()),
             // Without a port, the session only lists the ones there are.
             Self::Serial(serial) => Some(serial.port.clone()).filter(|port| !port.is_empty()),
@@ -435,16 +486,18 @@ impl Connection {
     }
 }
 
-/// The address, then `old` and one choice of key, in any order.
+/// The address, then `files`, `old` and one choice of key, in any order.
 fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, String> {
     let address = args.next().ok_or(USAGE)?;
     let address: SshAddress = address
         .parse()
         .map_err(|error| format!("{address}: {error}"))?;
     let mut settings = SshSettings::default();
+    let mut files_only = false;
     while let Some(arg) = args.next() {
         let key_chosen = settings.key != LoginKey::default();
         match arg.as_str() {
+            "files" if !files_only => files_only = true,
             "old" if !settings.old_algorithms => settings.old_algorithms = true,
             "nokey" if !key_chosen => settings.key = LoginKey::None,
             "key" if !key_chosen => {
@@ -453,13 +506,15 @@ fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, S
             _ => return Err(USAGE.into()),
         }
     }
-    Ok(Connection::Ssh(Ssh {
+    let ssh = Ssh {
         address,
         known_hosts: known_hosts()?,
         settings,
         agents: Agent::on_this_computer(),
         terminal: TerminalName::default(),
-    }))
+        files_only,
+    };
+    Ok(Connection::Ssh(ssh, None))
 }
 
 /// A path as people type or copy it: with `~` for the home folder, or in the quotes that Windows
@@ -529,6 +584,8 @@ mod tests {
         ] {
             let connection = settings.connect_to(address).unwrap();
             assert_eq!(connection.address().unwrap(), expected);
+            let place = expected.split_once('@').unwrap().1;
+            assert_eq!(connection.place(), place);
         }
         for address in ["", "  ", "a b"] {
             assert!(settings.connect_to(address).is_err(), "{address:?}");
@@ -558,7 +615,10 @@ mod tests {
                 key: LoginKey::File("/keys/a.ppk".into()),
                 ..SshSettings::default()
             },
+            files_only: true,
             idle_text,
+            credential: Some("a1b2".into()),
+            auto_reconnect: true,
             ..Settings::default()
         };
         let telnet = Settings {
@@ -614,7 +674,7 @@ mod tests {
             ("ssh admin@device", false),
             ("ssh admin@device:22 old", true),
         ] {
-            let Ok(Connection::Ssh(ssh)) = parse(line) else {
+            let Ok(Connection::Ssh(ssh, _)) = parse(line) else {
                 panic!("{line} was not understood");
             };
             assert_eq!(ssh.settings.old_algorithms, old, "{line}");
@@ -631,7 +691,7 @@ mod tests {
             ("ssh device nokey", LoginKey::None),
             ("ssh device key a.ppk old", LoginKey::File("a.ppk".into())),
         ] {
-            let Ok(Connection::Ssh(ssh)) = parse(line) else {
+            let Ok(Connection::Ssh(ssh, _)) = parse(line) else {
                 panic!("{line} was not understood");
             };
             assert_eq!(ssh.settings.key, key, "{line}");
@@ -639,6 +699,14 @@ mod tests {
         for line in ["ssh device key", "ssh device nokey key a"] {
             assert!(parse(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn reads_whether_only_the_files_are_wanted() {
+        assert!(!parse("ssh device").unwrap().is_files_only());
+        assert!(parse("ssh device files").unwrap().is_files_only());
+        assert!(parse("ssh device old files nokey").unwrap().is_files_only());
+        assert!(parse("ssh device files files").is_err());
     }
 
     #[test]

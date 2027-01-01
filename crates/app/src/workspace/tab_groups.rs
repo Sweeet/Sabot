@@ -134,6 +134,9 @@ impl Workspace {
         let place = view.connection().address().unwrap_or(name.to_string());
         let log = view.log_path().map(|path| path.display().to_string());
         let mut tooltip = format!("{place}: {}", describe(status));
+        if view.is_waiting() {
+            tooltip.push_str(", trying again soon");
+        }
         if let Some(path) = &log {
             tooltip = format!("{tooltip}, logging to {path}");
         }

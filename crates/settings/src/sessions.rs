@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use toml_edit::DocumentMut;
 
 use crate::folder;
+use crate::forward::SavedForward;
 use crate::text_file::{Entry, TextFile, mistake, parse, write_entries};
 
 const NAME: &str = "sessions.toml";
@@ -17,6 +18,12 @@ const HEADING: &str = "\
 # Saved sessions and their folders. You can edit this file while the app runs.
 # In an entry you add, the id can be any text that no other entry uses.
 # Passwords are never kept here.
+";
+
+const EXPORT_HEADING: &str = "\
+# Exported sessions and their folders. Import this file to add them to others.
+# It has no passwords.
+
 ";
 
 /// Everything in the file, in its order.
@@ -74,6 +81,9 @@ pub struct SessionSettings {
     /// For [`KeyFrom::File`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    /// Open the device's files over SSH instead of a terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_algorithms: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +114,15 @@ pub struct SessionSettings {
         deserialize_with = "idle_minutes"
     )]
     pub idle_minutes: Option<u32>,
+    /// The ID of a saved credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// Ports that are forwarded whenever the session connects over SSH.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwards: Option<Vec<SavedForward>>,
+    /// Connect again after the connection is lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_reconnect: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +264,13 @@ impl Sessions {
         self.sessions.iter().filter(inside).count()
     }
 
+    /// How many sessions log in with a credential.
+    pub fn count_using(&self, credential: &str) -> usize {
+        let uses =
+            |session: &&SavedSession| session.settings.credential.as_deref() == Some(credential);
+        self.sessions.iter().filter(uses).count()
+    }
+
     /// The names from the top down to a folder.
     pub fn path(&self, folder: &str) -> Vec<&str> {
         let mut path: Vec<_> = (self.way_up(folder))
@@ -261,6 +287,35 @@ impl Sessions {
         std::iter::successors(self.folder(folder), next).take(self.folders.len())
     }
 
+    /// A folder with everything in it, or all there is. For an export.
+    pub fn part(&self, folder: Option<&str>) -> Self {
+        let Some(top) = folder else {
+            return self.clone();
+        };
+        let inside = self.folders_in(top);
+        let folders = self.folders.iter().filter(|f| inside.contains(&f.id));
+        let in_folder = |session: &&SavedSession| {
+            let folder = session.folder.as_ref();
+            folder.is_some_and(|folder| inside.contains(folder))
+        };
+        Self {
+            folders: folders
+                .map(|folder| Folder {
+                    parent: folder.parent.clone().filter(|_| folder.id != top),
+                    ..folder.clone()
+                })
+                .collect(),
+            sessions: self.sessions.iter().filter(in_folder).cloned().collect(),
+        }
+    }
+
+    /// Writes them to a file of their own, which can be imported again. The error is a sentence for
+    /// the user.
+    pub fn export(&self, path: &Path) -> Result<(), String> {
+        let text = toml::to_string(self).map_err(|error| format!("Could not export: {error}."))?;
+        TextFile::at(path.into()).write(&format!("{EXPORT_HEADING}{text}"))
+    }
+
     fn is_inside(&self, folder: &str, outer: &str) -> bool {
         self.way_up(folder).any(|folder| folder.id == outer)
     }
@@ -273,7 +328,7 @@ impl Sessions {
     }
 
     /// The error is the rest of a sentence, without its period.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         let mut ids = HashSet::new();
         let folders = self.folders.iter().map(|folder| (&folder.id, &folder.name));
         let sessions = (self.sessions.iter()).map(|session| (&session.id, &session.name));

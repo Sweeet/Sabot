@@ -240,7 +240,7 @@ async fn says_how_it_ended() {
     };
     let session = Session::open(telnet, SIZE, create_terminal).unwrap();
     wait_for_status(&session, |status| match status {
-        Status::Closed(CloseReason::Failed(why)) => why.contains("refused"),
+        Status::Closed(CloseReason::Lost(why)) => why.contains("refused"),
         _ => false,
     })
     .await;

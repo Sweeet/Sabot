@@ -2,24 +2,25 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    Anchor, AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp},
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     tooltip::Tooltip,
 };
-use settings::{Folder, SavedSession, new_id};
+use settings::{Folder, SavedSession, Sessions, new_id};
 
 use crate::panel::small_button;
 use crate::saved::{self, Saved};
@@ -38,6 +39,11 @@ pub enum TreeEvent {
     Edit {
         session: Box<SavedSession>,
         is_new: bool,
+    },
+    /// Show what is in a file. It goes into the folder, if there is one.
+    Import {
+        file: PathBuf,
+        folder: Option<SharedString>,
     },
     /// Give the keyboard back to the terminal.
     Leave,
@@ -120,6 +126,10 @@ impl SessionTree {
         };
         this.read_sessions(cx);
         this
+    }
+
+    pub fn tree(&self) -> &Tree {
+        &self.tree
     }
 
     fn read_sessions(&mut self, cx: &mut Context<Self>) {
@@ -345,7 +355,7 @@ impl SessionTree {
         if name.is_empty() || unchanged {
             return;
         }
-        let change = move |sessions: &mut settings::Sessions| {
+        let change = move |sessions: &mut Sessions| {
             if let Some(mut session) = sessions.session(&id).cloned() {
                 session.name = name.clone();
                 sessions.put_session(session);
@@ -378,7 +388,7 @@ impl SessionTree {
 
     fn move_to(&mut self, id: SharedString, folder: Option<SharedString>, cx: &mut Context<Self>) {
         let moved = id.clone();
-        let change = move |sessions: &mut settings::Sessions| {
+        let change = move |sessions: &mut Sessions| {
             sessions.move_to(&moved, folder.as_deref());
         };
         saved::change(change, cx);
@@ -482,6 +492,67 @@ impl SessionTree {
         cx.stop_propagation();
     }
 
+    fn choose_import(&mut self, folder: Option<SharedString>, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            // The outer error means that the window is closing.
+            let Ok(chosen) = chosen.await else {
+                return;
+            };
+            // This fails when the window has closed.
+            let _ = this.update(cx, |_, cx| match chosen {
+                Ok(Some(files)) => {
+                    if let Some(file) = files.into_iter().next() {
+                        cx.emit(TreeEvent::Import { file, folder });
+                    }
+                }
+                Ok(None) => {}
+                // Some Linux desktops have none.
+                Err(_) => {
+                    let problem = "No file picker opened. Drop the file on the sessions instead.";
+                    saved::show_problem(problem.into(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Writes a folder with everything in it, or all sessions, to a file that the user chooses.
+    fn export(&mut self, folder: Option<&Row>, cx: &mut Context<Self>) {
+        let sessions = cx.global::<Saved>().sessions().clone();
+        let id = folder.map(|row| row.id.clone());
+        let name = folder.map_or("sessions", |row| &row.name);
+        // Some characters can't be in the name of a file.
+        let name = name.replace(
+            |char: char| char.is_control() || "<>:\"/\\|?*".contains(char),
+            "_",
+        );
+        let directory = std::env::home_dir().unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&directory, Some(&format!("{name}.toml")));
+        cx.spawn(async move |_, cx| {
+            let Ok(chosen) = chosen.await else {
+                return;
+            };
+            let result = match chosen {
+                Ok(Some(path)) => {
+                    let writing = async move { write_export(&sessions, id.as_deref(), &path) };
+                    cx.background_executor().spawn(writing).await
+                }
+                Ok(None) => Ok(()),
+                Err(_) => Err("No file picker opened, so nothing was exported.".into()),
+            };
+            if let Err(problem) = result {
+                cx.update(|cx| saved::show_problem(problem, cx));
+            }
+        })
+        .detach();
+    }
+
     /// Keeps what is selected in view after other rows came back.
     fn select_again(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.clone() {
@@ -490,12 +561,30 @@ impl SessionTree {
     }
 
     /// For the section's heading.
-    pub fn buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
+    pub fn buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let add = header_button("new-session", IconName::Plus, "New session")
             .on_click(cx.listener(|this, _, _, cx| this.add_session(cx)));
         let add_folder = header_button("new-folder", IconName::Folder, "New folder")
             .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx)));
-        vec![add, add_folder]
+        let tree = cx.weak_entity();
+        let more = header_button("more", IconName::Ellipsis, "Import and export")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let nothing = cx.global::<Saved>().sessions().sessions.is_empty();
+                menu.item(menu_item("Import sessions…", &tree, |tree, _, cx| {
+                    tree.choose_import(None, cx);
+                }))
+                .item(
+                    menu_item("Export all sessions…", &tree, |tree, _, cx| {
+                        tree.export(None, cx);
+                    })
+                    .disabled(nothing),
+                )
+            });
+        vec![
+            add.into_any_element(),
+            add_folder.into_any_element(),
+            more.into_any_element(),
+        ]
     }
 
     fn row(&self, place: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -615,7 +704,9 @@ impl SessionTree {
     /// What to say when there are no rows.
     fn empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let text = match self.filtered.trim().is_empty() {
-            true => "No saved sessions yet. Use + to add one, or Save in Quick Connect.",
+            true => {
+                "No saved sessions yet. Use + to add one, Save in Quick Connect, or … to import a file."
+            }
             false => "Nothing matches.",
         };
         let quiet = cx.theme().muted_foreground;
@@ -657,17 +748,33 @@ impl SessionTree {
     }
 }
 
-fn row_menu(menu: PopupMenu, row: &Row, tree: &gpui::WeakEntity<SessionTree>) -> PopupMenu {
+/// An item that does something with the tree after the menu has closed, which gives the keyboard back
+/// to where it was.
+fn menu_item(
+    label: &'static str,
+    tree: &WeakEntity<SessionTree>,
+    act: impl Fn(&mut SessionTree, &mut Window, &mut Context<SessionTree>) + 'static,
+) -> PopupMenuItem {
+    let (tree, act) = (tree.clone(), Rc::new(act));
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let (tree, act) = (tree.clone(), act.clone());
+        window.defer(cx, move |window, cx| {
+            // This fails when the window is closing.
+            let _ = tree.update(cx, |tree, cx| act(tree, window, cx));
+        });
+    })
+}
+
+fn write_export(sessions: &Sessions, folder: Option<&str>, path: &Path) -> Result<(), String> {
+    sessions.part(folder).export(path)
+}
+
+fn row_menu(menu: PopupMenu, row: &Row, tree: &WeakEntity<SessionTree>) -> PopupMenu {
     type Act = fn(&mut SessionTree, Row, &mut Window, &mut Context<SessionTree>);
     let item = |label: &'static str, act: Act| {
-        let (tree, row) = (tree.clone(), row.clone());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            let (tree, row) = (tree.clone(), row.clone());
-            // After the menu has closed, which gives the keyboard back to where it was.
-            window.defer(cx, move |window, cx| {
-                // This fails when the window is closing.
-                let _ = tree.update(cx, |tree, cx| act(tree, row, window, cx));
-            });
+        let row = row.clone();
+        menu_item(label, tree, move |tree, window, cx| {
+            act(tree, row.clone(), window, cx);
         })
     };
     let menu = match row.kind {
@@ -685,6 +792,15 @@ fn row_menu(menu: PopupMenu, row: &Row, tree: &gpui::WeakEntity<SessionTree>) ->
             tree.add_folder(window, cx);
         }))
         .separator()
+        .when(matches!(row.kind, Kind::Folder { .. }), |menu| {
+            menu.item(item("Import here…", |tree, row, _, cx| {
+                tree.choose_import(Some(row.id), cx);
+            }))
+            .item(item("Export folder…", |tree, row, _, cx| {
+                tree.export(Some(&row), cx);
+            }))
+            .separator()
+        })
         .item(item("Rename", |tree, row, window, cx| {
             tree.rename(row.id, window, cx);
         }))
@@ -734,6 +850,14 @@ impl Render for SessionTree {
                     // Below the rows is the top level.
                     .on_drop(cx.listener(|this, dragged: &DraggedRow, _, cx| {
                         this.move_to(dragged.id.clone(), None, cx);
+                    }))
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                        style.bg(accent.opacity(0.07))
+                    })
+                    .on_drop(cx.listener(|_, files: &ExternalPaths, _, cx| {
+                        if let Some(file) = files.paths().first().cloned() {
+                            cx.emit(TreeEvent::Import { file, folder: None });
+                        }
                     }))
                     .children(empty)
                     .child(list)

@@ -425,6 +425,10 @@ impl TerminalView {
         self.focus.focus(window, cx);
     }
 
+    pub fn has_keyboard(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     fn send(&self, bytes: impl Into<Vec<u8>>) {
         // A closed session ignores keys. The window already says that it closed.
         let _ = self.session.send(bytes);
@@ -1439,7 +1443,7 @@ mod tests {
             crate::workspace::init(cx);
             let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
             // One more on macOS quits.
-            let expected = if cfg!(target_os = "macos") { 25 } else { 24 };
+            let expected = if cfg!(target_os = "macos") { 26 } else { 25 };
             assert_eq!(ours.len(), expected, "{ours:?}");
         });
     }

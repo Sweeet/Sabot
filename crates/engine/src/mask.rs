@@ -2,6 +2,8 @@
 
 use vt::MASK;
 
+use crate::Secret;
+
 /// TL1 commands that carry a password: logging in, such as `ACT-USER:TID:USER:CTAG::PASSWORD;`,
 /// adding and changing users, and changing one's own password. Vendors have more, which are added
 /// as we meet them.
@@ -21,8 +23,31 @@ const SECRETS: [&str; 4] = ["password", "passphrase", "passcode", "secret"];
 
 /// Whether what is typed after this text is a password.
 pub(crate) fn asks_for_secret(line: &str) -> bool {
-    let line = line.trim_end().to_lowercase();
-    line.ends_with(':') && SECRETS.iter().any(|word| line.contains(word))
+    let line = line.trim_end();
+    line.ends_with(':') && has_secret_word(line)
+}
+
+fn has_secret_word(line: &str) -> bool {
+    let line = line.to_lowercase();
+    SECRETS.iter().any(|word| line.contains(word))
+}
+
+/// Hides what follows a prompt for a secret, for lines that were printed earlier. A log sees the
+/// device wait at the prompt. This can't, so it also hides what only looks like an answer.
+pub(crate) fn hide_answer(line: &mut String) {
+    // Quickly rules out most lines.
+    if !line.contains(':') || !has_secret_word(line) {
+        return;
+    }
+    let ends = line.match_indices(':').map(|(at, _)| at + 1);
+    let Some(end) = ends.into_iter().find(|end| asks_for_secret(&line[..*end])) else {
+        return;
+    };
+    let answer = line[end..].trim_start();
+    if !answer.is_empty() {
+        line.truncate(line.len() - answer.len());
+        line.push_str(MASK);
+    }
 }
 
 /// How far we are in a command that carries a password.
@@ -118,12 +143,14 @@ impl TypedCommand {
     }
 }
 
-/// Hides the passwords in TL1 commands, line by line.
+/// Hides passwords, line by line: the ones in TL1 commands, and the ones that we sent.
 #[derive(Default)]
 pub(crate) struct Masker {
     /// A command that goes on in the next line, and for how many lines it still can.
     open: Option<(Position, usize)>,
     message: Message,
+    /// The longest first, because one can be a part of another.
+    sent: Vec<Secret>,
 }
 
 /// Devices report alarms at any time, also in the middle of a command. Such a message comes after
@@ -137,7 +164,30 @@ enum Message {
 }
 
 impl Masker {
-    pub(crate) fn mask(&mut self, line: String) -> String {
+    pub(crate) fn new(sent: Vec<Secret>) -> Self {
+        let mut masker = Self::default();
+        sent.into_iter().for_each(|secret| masker.hide(secret));
+        masker
+    }
+
+    /// Hides this wherever it appears. Nobody can tell where a device repeats it.
+    pub(crate) fn hide(&mut self, secret: Secret) {
+        if !secret.text().is_empty() {
+            self.sent.push(secret);
+            (self.sent).sort_by_key(|secret| std::cmp::Reverse(secret.text().len()));
+        }
+    }
+
+    pub(crate) fn mask(&mut self, mut line: String) -> String {
+        for secret in &self.sent {
+            if line.contains(secret.text()) {
+                line = line.replace(secret.text(), MASK);
+            }
+        }
+        self.mask_commands(line)
+    }
+
+    fn mask_commands(&mut self, line: String) -> String {
         if self.open.is_some() {
             let trimmed = line.trim();
             match self.message {
@@ -257,6 +307,18 @@ mod tests {
     }
 
     #[test]
+    fn what_was_sent_is_hidden_everywhere() {
+        let sent = ["pass", "pass;word:1", ""].map(Secret::from);
+        let mut masker = Masker::new(sent.into());
+        let mut mask = |line: &str| masker.mask(line.into());
+        assert_eq!(mask("login=pass;word:1, or pass?"), "login=****, or ****?");
+        assert_eq!(mask("ACT-USER::T:1::pass;word:1;"), "ACT-USER::T:1::****;");
+        assert_eq!(mask("nothing"), "nothing");
+        masker.hide("nothing".into());
+        assert_eq!(masker.mask("nothing".into()), MASK);
+    }
+
+    #[test]
     fn a_command_can_go_on_in_the_next_line() {
         let lines = mask(&["ACT-USER::TEST:1::", "SECRET", ";", "RTRV-HDR:::2;"]);
         assert_eq!(lines, ["ACT-USER::TEST:1::", "****", ";", "RTRV-HDR:::2;"]);
@@ -302,6 +364,29 @@ mod tests {
             r#""x;y""#
         );
         assert_eq!(secret("\rls\rACT-USER::T:1::\rpw\r;pw"), "pw");
+    }
+
+    #[test]
+    fn hides_answers_in_earlier_lines() {
+        for (line, expected) in [
+            ("Password: a:b c", "Password: ****"),
+            (
+                "joe@192.0.2.1's password:x",
+                "joe@192.0.2.1's password:****",
+            ),
+            (
+                "12:00 [sudo] password for joe: x",
+                "12:00 [sudo] password for joe: ****",
+            ),
+            ("Password: ", "Password: "),
+            ("login: password", "login: password"),
+            ("the password is gone", "the password is gone"),
+            ("Ärger: 1", "Ärger: 1"),
+        ] {
+            let mut hidden = line.to_owned();
+            hide_answer(&mut hidden);
+            assert_eq!(hidden, expected);
+        }
     }
 
     #[test]

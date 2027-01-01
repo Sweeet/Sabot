@@ -34,10 +34,12 @@ russh = { version = "=0.67.1", default-features = false, features = [
 
 bench = { path = "crates/bench" }
 engine = { path = "crates/engine" }
+keychain = { path = "crates/keychain" }
 settings = { path = "crates/settings" }
 transport = { path = "crates/transport" }
 vt = { path = "crates/vt" }
 
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 arc-swap = "1.7"
 # Prebuilt assembly, so that building on Windows needs no NASM.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["prebuilt-nasm"] }
@@ -45,10 +47,15 @@ encoding_rs = "0.8.35"
 futures = "0.3"
 hmac = "0.13"
 jiff = "1.1"
+keyring-core = "1.1"
 portable-pty = "0.9.0"
 regex = "1.13"
 # What `regex` is made of. It can look for many patterns at once and say which one matched.
 regex-automata = "0.4"
+roxmltree = "0.21"
+# Only needs a byte stream, so its russh version doesn't matter.
+# With raw strings, a name that isn't UTF-8 stays as it is.
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 serde = { version = "1.0", features = ["derive"] }
 sha1 = "0.11"
 socket2 = "0.6"
@@ -58,8 +65,12 @@ tokio-serial = "5.5"
 toml = "1.2"
 toml_edit = "0.25"
 unicode-width = "0.2"
+windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-registry = "0.6.1"
+zbus-secret-service-keyring-store = { version = "2.1", features = ["crypto-rust"] }
 zeroize = "1.8"
+# Writing a zip needs only the one usual way to compress.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Skipping debug info for dependencies makes builds faster and smaller.
 [profile.dev.package."*"]

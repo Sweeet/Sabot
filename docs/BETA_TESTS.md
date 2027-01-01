@@ -66,7 +66,9 @@ Joe tests on Windows. These fill the biggest gaps:
 | 306 | Log in with a PuTTY key (PPK) and an OpenSSH key, each with a passphrase | Both work | 1.2 |
 | 307 | Log in with a key from an agent: Pageant, the Windows OpenSSH agent, or the one on a Mac or Linux | It works without asking for the key's passphrase | 1.2 |
 | 308 | Reach a device through one jump host, then through two | It logs in without extra steps, including the enable password | 2.5 |
-| 309 | Open a device's web page through port forwarding | The page loads | 3.9 |
+| 309 | Connect to a jump host over SSH. Under "Port forwards" in the sidebar, press +, paste the address of a device's web page and add it. Double-click the new row, and type in the terminal while the page loads | The page loads in your browser, perhaps after a warning about its certificate, and typing stays quick | 3.9 |
+| 314 | Save a forward with a session, disconnect and reconnect, then restart the app and open the session again | The forward is ready each time, without adding it again | 3.9 |
+| 315 | Add a forward through a network device instead of a server | It works, or the row says that the device doesn't allow it | 3.9 |
 | 310 | Connect over SSH to a device that lets SSH in without a password and asks for a login afterwards, and log in by hand | The app asks for no SSH password, and the device's own login works in the terminal | 1.1 |
 | 311 | Set up logon steps for a device that asks for a login after SSH has connected. If you have one that also asks during SSH, try that too | You end up logged in without typing, and no password shows | 2.5 |
 | 312 | With several keys in the agent, connect to a device that takes only a password | You get to the password. If the device hangs up first, the message says that it refused some keys, and "None" under Key in Quick Connect helps | 1.2 |
@@ -107,6 +109,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 517 | Hold Ctrl (Cmd on a Mac) over a web address in the output, then click it. Try a long one that wraps too | The note shows the whole address, and your browser opens it | 3.1 |
 | 518 | Select an error message and choose "Search the web" in the Edit menu | Your browser searches for it | 3.1 |
 | 519 | Choose "Open settings file" and add your own list of highlights, as the example there shows. Make a mistake in it on purpose too | The colors show when you come back to the app, and a mistake is explained | 3.1 |
+| 520 | ⚠ Paste 20 or more lines of configuration into a lab device with "Wait for a prompt after each line" on, and no delays. Include a line that the device asks a question about | Each line goes out after the device's prompt, also where the prompt changes between modes. It stops at the question until you answer it. Report prompts that aren't recognized | 2.1 |
 
 ## 600: Each operating system
 
@@ -124,26 +127,43 @@ Joe tests on Windows. These fill the biggest gaps:
 
 | No. | Do this | It passes if | Ready after |
 | --- | --- | --- | --- |
-| 701 | Import your own session export from another client. Keep the file to yourself | Folders, names and addresses are right. Report what didn't come across | 2.7 |
+| 701 | Import your own session export from another client, with "…" beside Sessions. Keep the file to yourself | The preview counts are right, and so are folders, names, addresses, ports and users. Report what didn't come across | 2.7 |
+| 724 | Import a device list from a spreadsheet, saved as CSV. Then import the same file again | The columns are matched, or you can choose them. The second time there is nothing to add | 2.7 |
+| 725 | Export a folder, look at the file in a text editor, then import it on another computer | Everything is there and no password is | 2.7 |
 | 702 | Find and open a device in your full session list, with Ctrl+Shift+E, part of its name or notes, and Enter | Filtering is instant | 2.2 |
 | 713 | Save a few devices, from + and from Save in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
 | 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |
 | 715 | Save an old device as a session without allowing old algorithms, and connect twice | You are asked only the first time | 2.2 |
+| 726 | In the box in the title bar, type part of a session's name and press Enter. Do the same with the address of a device that isn't saved | Each opens in a new tab, and the first row was always what you meant | 2.6 |
+| 727 | ⚠ Turn on "Reconnect when the connection is lost" for a lab device, connect, and restart the device | The tab counts down, keeps trying and comes back, or stops at the password. Report how long it took to notice, also if you cut the power instead | 2.6 |
+| 728 | Connect to a device without that setting, unplug the network, and choose "Keep trying" once the tab says it closed. Plug it in again after a few minutes | The tab connects again by itself, and Stop ends it | 2.6 |
+| 729 | With the setting on, unplug a USB console cable and plug it in again | The console comes back in the same tab | 2.6 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
+| 716 | Save a credential, use it in two sessions, then change its password once. Delete it at the end | Both sessions log in with the new password. Deleting says that two sessions use it, and they ask for a password afterwards | 2.4 |
+| 717 | Save a wrong password and connect. Use a lab device that doesn't lock accounts | It is tried once. You are asked, and the message names the credential | 2.4 |
+| 718 | Save the passphrase of a key file and connect with that key | You aren't asked for it | 2.4 |
+| 719 | Type a password, tick "Keep this password until Sabot closes", reconnect, and open another tab to the same device. Then restart the app | You are asked only once before the restart, and again after it | 2.4 |
+| 720 | On Linux, lock the keyring and connect with a saved password. Then try a desktop that has no keyring | The system asks to unlock it and other tabs keep working. Without a keyring, the app says so and asks for the password | 2.4 |
+| 721 | On macOS, connect with a saved password, also after updating the app | Login works. Report it if macOS asks for permission each time | 2.4 |
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
 | 705 | ⚠ Send one harmless command to several lab devices at once | The count is right before sending, and each device gets it once | 3.3 |
-| 706 | Copy files both ways with a server and with a network device, including a large one such as a software image | Files match (compare checksums), and typing stays quick | 3.5 |
+| 706 | Open Files in the sidebar. Copy files both ways with a server and with a network device, including a large one such as a software image, and cancel one | Files match (compare checksums), and typing stays quick | 3.5 |
 | 707 | Copy a file to a device that has no SFTP | It copies with SCP | 3.6 |
+| 730 | Drag files and a folder from your desktop onto the file list, onto a folder in it, and right after typing in the terminal | They are uploaded to where you dropped them | 3.5 |
+| 731 | Choose "Files only" in Quick Connect, connect to a server, and download and upload something | The tab shows the files, and no terminal | 3.5 |
+| 732 | Open the Files section with an old device, and then go on working in its terminal | The section shows its files, or says that there are none. The terminal isn't disturbed | 3.5 |
 | 708 | Arrange panels, lock them and restart the app | The layout and tabs come back | 3.8 |
+| 722 | In the settings, change the log name, for example to `{address}/{date} {time}`, and turn on the time on each line. Log a session | The file is where the name says, and each line starts with the right time | 2.10 |
+| 723 | Save the output of one tab on each system you have, also with vim or a menu open in it | The system's own dialog opens, and the file has everything from before the program was opened | 2.10 |
 | 709 | Do a normal day's work with highlighting and logging on | Report anything that feels slow, and where. Task 3.11 does the measuring | 3.11 |
 | 710 | Use only this app for a week | Report each time you went back to another client, and why | 3.10 |
 | 711 | Open several busy tabs, including one with a login in it, and save the output of all tabs | You get one zip with a text file for each tab, nothing is missing, no password shows, and typing stays quick meanwhile | 2.10 |
-| 716 | Put three devices beside and below each other by dragging their tabs, and work in them for an hour. Drag the lines between them | You always see which one you are typing in, and each device uses its new size | 2.9 |
-| 717 | Disconnect from the network or VPN with several tabs open, connect again, and press the reconnect link at the bottom left | Every dropped tab comes back, and the count was right | 2.9 |
-| 718 | Go through every menu, by mouse and by arrow keys. Right-click tabs, and use "..." on a tab group | The counts are right, several tabs are only disconnected or closed after a question, and you can type in the terminal again afterwards | 2.9 |
-| 719 | Press F11, then the button at the right end of the title bar, and then F11 again. Open a second window too | Only the terminals are left, and F11 brings the title bar back | 2.9 |
-| 720 | Press Alt+1 to Alt+9 and Ctrl+F6 with your keyboard layout, and use Alt in programs on a device that need it | Tabs and groups switch. Report any program that needed Alt and a number | 2.9 |
+| 733 | Put three devices beside and below each other by dragging their tabs, and work in them for an hour. Drag the lines between them | You always see which one you are typing in, and each device uses its new size | 2.9 |
+| 734 | Disconnect from the network or VPN with several tabs open, connect again, and press the reconnect link at the bottom left | Every dropped tab comes back, and the count was right | 2.9 |
+| 735 | Go through every menu, by mouse and by arrow keys. Right-click tabs, and use "..." on a tab group | The counts are right, several tabs are only disconnected or closed after a question, and you can type in the terminal again afterwards | 2.9 |
+| 736 | Press F11, then the button at the right end of the title bar, and then F11 again. Open a second window too | Only the terminals are left, and F11 brings the title bar back | 2.9 |
+| 737 | Press Alt+1 to Alt+9 and Ctrl+F6 with your keyboard layout, and use Alt in programs on a device that need it | Tabs and groups switch. Report any program that needed Alt and a number | 2.9 |
 
 ## Before the first tester starts
 

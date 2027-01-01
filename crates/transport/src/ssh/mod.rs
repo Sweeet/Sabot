@@ -4,6 +4,8 @@
 //! here follow one connection from the first address to the end of the shell.
 
 mod algorithms;
+mod files;
+mod forward;
 mod keys;
 mod overheard;
 mod tied;
@@ -12,11 +14,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use russh::client::{
-    AuthResult, Config, DisconnectReason, GexParams, Handle, Handler,
-    KeyboardInteractiveAuthResponse,
+    AuthResult, ChannelOpenHandle, Config, DisconnectReason, GexParams, Handle, Handler,
+    KeyboardInteractiveAuthResponse, Msg,
 };
 use russh::keys::{PublicKey, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet, Preferred};
+use russh::{Channel, ChannelMsg, Disconnect, MethodKind, MethodSet, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -27,11 +29,20 @@ use crate::{
     Question, Secret, SshAddress, TerminalName, Transport, WindowSize, runtime,
 };
 use algorithms::{Missing, Offer, Remedy};
+use forward::{DevicePorts, Forwards};
 use keys::Keys;
 use overheard::Overheard;
 use tied::Tied;
 
 pub use algorithms::{AlgorithmKind, AlgorithmLists, OldAlgorithm, SshSettings};
+pub use files::{
+    Access, Entry, Existing, FileError, Files, Kind, Progress, RemoteItem, RemotePath, Summary,
+    Transfer, TransferState, shown,
+};
+pub use forward::{
+    Forward, ForwardFrom, ForwardProgress, ForwardReports, ForwardState, ForwardTarget, Forwarder,
+    InvalidForwardTarget,
+};
 pub use keys::{Agent, LoginKey};
 
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
@@ -60,6 +71,8 @@ pub struct Ssh {
     /// Asked for keys if the settings say so.
     pub agents: Vec<Agent>,
     pub terminal: TerminalName,
+    /// Start no shell, for a session that is only used for its files.
+    pub files_only: bool,
 }
 
 impl Transport for Ssh {
@@ -93,6 +106,19 @@ fn failed(why: impl Into<String>) -> CloseReason {
     CloseReason::Failed(why.into())
 }
 
+/// For what may work later.
+fn lost(why: impl Into<String>) -> CloseReason {
+    CloseReason::Lost(why.into())
+}
+
+/// For a failure that no login has been part of, or that came after it worked.
+fn may_work_later(reason: CloseReason) -> CloseReason {
+    match reason {
+        CloseReason::Failed(why) => CloseReason::Lost(why),
+        reason => reason,
+    }
+}
+
 impl Ssh {
     async fn run(self, link: Link) -> Result<CloseReason> {
         let Link {
@@ -105,7 +131,8 @@ impl Ssh {
             connection = self.log_in(&events) => connection?,
             () = session_closed(&mut closing) => return Ok(CloseReason::Requested),
         };
-        run_shell(connection, &self.terminal.0, events, input, size).await
+        let terminal = (!self.files_only).then_some(&*self.terminal.0);
+        run(connection, terminal, events, input, size).await
     }
 
     async fn log_in(&self, events: &mpsc::Sender<Event>) -> Result<Connection> {
@@ -122,7 +149,7 @@ impl Ssh {
         // Every new try allows old algorithms or gives up group exchange, so there are at most
         // three.
         let mut connection = loop {
-            let stream = dial::connect(host, port, events).await.map_err(failed)?;
+            let stream = dial::connect(host, port, events).await.map_err(lost)?;
             let offer = algorithms::offered(&settings, group_exchange, saved.algorithms());
             let (why, heard) = match self
                 .shake_hands(stream, offer, saved.clone(), events)
@@ -215,6 +242,7 @@ impl Ssh {
         let (stream, open) = Tied::new(stream, overheard.clone());
         let (report_end, mut ended) = watch::channel(None);
         let (key_arrived, key_arrival) = oneshot::channel();
+        let device_ports = DevicePorts::default();
         let client = Client {
             address: self.address.clone(),
             known_hosts: self.known_hosts.clone(),
@@ -223,6 +251,7 @@ impl Ssh {
             overheard: overheard.clone(),
             key_arrived: Some(key_arrived),
             ended: report_end,
+            device_ports: device_ports.clone(),
         };
         // From here on the user may be reading a question, so there is no limit any more.
         let too_slow = async {
@@ -236,7 +265,7 @@ impl Ssh {
             () = too_slow => {
                 log_overheard(&overheard, events).await;
                 let speaks_ssh = lock(&overheard).version.is_some();
-                return Err(failed(if speaks_ssh {
+                return Err(lost(if speaks_ssh {
                     "The device stopped answering\nIt may be busy. Try again in a moment."
                 } else {
                     "This port doesn't answer as SSH\nCheck the port. SSH is usually on 22."
@@ -248,6 +277,7 @@ impl Ssh {
                 return Ok(Ok(Connection {
                     handle,
                     ended,
+                    device_ports,
                     _open: open,
                 }));
             }
@@ -258,7 +288,7 @@ impl Ssh {
         log_overheard(&overheard, events).await;
         let heard = std::mem::replace(&mut *lock(&overheard), Overheard::new(Offer::default()));
         let why = match end {
-            Some(End::Message(message)) => closed_by_device(&message),
+            Some(End::Message(message)) => may_work_later(closed_by_device(&message)),
             _ => {
                 // The log already shows both lists.
                 let known =
@@ -270,7 +300,7 @@ impl Ssh {
                     )
                     .await;
                 }
-                failed(explain_handshake(&error, &heard))
+                explain_handshake(&error, &heard)
             }
         };
         Ok(Err((why, heard)))
@@ -426,10 +456,12 @@ impl Login<'_> {
     async fn none(&mut self) -> Result<Outcome> {
         let reply = self.connection.handle.authenticate_none(&self.user);
         let outcome = in_time(reply).await;
-        let outcome = self.check(outcome).await?;
+        // Nothing secret was sent yet.
+        let outcome = self.check(outcome).await.map_err(may_work_later)?;
         if let Outcome::Refused { methods, .. } = &outcome {
             if methods.is_empty() {
-                return Err(ended_early(why_it_ended(&mut self.connection.ended).await));
+                let end = why_it_ended(&mut self.connection.ended).await;
+                return Err(may_work_later(ended_early(end)));
             }
             let names: Vec<&str> = methods.iter().map(Into::into).collect();
             let names = names.join(", ");
@@ -594,6 +626,7 @@ struct Connection {
     handle: Handle<Client>,
     /// Set when the connection has ended by itself.
     ended: watch::Receiver<Option<End>>,
+    device_ports: DevicePorts,
     /// Hangs up when dropped.
     _open: oneshot::Sender<()>,
 }
@@ -631,7 +664,9 @@ fn closed_by_device(message: &str) -> CloseReason {
 fn ended_early(end: Option<End>) -> CloseReason {
     match end {
         Some(End::Message(message)) => closed_by_device(&message),
-        Some(End::Broken) => dial::connection_lost(),
+        Some(End::Broken) => failed(
+            "The connection was lost during the login\nCheck your network or VPN, then reconnect.",
+        ),
         _ => failed(
             "The device closed the connection during the login\nIt may limit the time or the \
              number of tries. Reconnect to try again.",
@@ -639,50 +674,56 @@ fn ended_early(end: Option<End>) -> CloseReason {
     }
 }
 
-fn explain_handshake(error: &russh::Error, heard: &Overheard) -> String {
+fn explain_handshake(error: &russh::Error, heard: &Overheard) -> CloseReason {
     let only_version_1 =
         |version: &String| version.starts_with("SSH-1.") && !version.starts_with("SSH-1.99-");
     if heard.version.as_ref().is_some_and(only_version_1) {
-        return "The device only speaks SSH version 1\nThat version isn't secure, so this app \
-                doesn't have it. Turn on version 2 on the device."
-            .into();
+        return failed(
+            "The device only speaks SSH version 1\nThat version isn't secure, so this app doesn't \
+             have it. Turn on version 2 on the device.",
+        );
     }
     if heard.version.is_none()
         && let Some(greeting) = heard.greeting.first()
     {
-        return format!("The device did not start an SSH connection\nIt said: {greeting}");
+        // Such as that it has too many connections right now.
+        return lost(format!(
+            "The device did not start an SSH connection\nIt said: {greeting}"
+        ));
     }
     if let Some((_, Some(size))) = &heard.key
         && *size < MIN_RSA_KEY
     {
-        return format!(
+        return failed(format!(
             "The device's RSA key is too short, with only {size} bits\nGenerate a new one on the \
              device, with at least {MIN_RSA_KEY} bits."
-        );
+        ));
     }
     if let Some(size) = heard.group_bits
         && size < MIN_GROUP
     {
-        return format!(
+        return failed(format!(
             "The device's key exchange is too weak, with only {size} bits\nRaise it to at least \
              {MIN_GROUP} in the device's SSH settings."
-        );
+        ));
     }
     match error {
         // `log_in` knows more about every other kind.
-        russh::Error::NoCommonAlgo { .. } => {
-            "The device and this app have no algorithm in common\nThe log shows what each offers."
-                .into()
-        }
+        russh::Error::NoCommonAlgo { .. } => failed(
+            "The device and this app have no algorithm in common\nThe log shows what each offers.",
+        ),
         russh::Error::Version => {
-            "This port doesn't answer as SSH\nCheck the port. SSH is usually on 22.".into()
+            lost("This port doesn't answer as SSH\nCheck the port. SSH is usually on 22.")
         }
-        russh::Error::Disconnect | russh::Error::HUP => {
+        russh::Error::Disconnect | russh::Error::HUP => lost(
             "The device closed the connection before the login\nIt may have too many sessions \
-             open, or not allow your address."
-                .into()
+             open, or not allow your address.",
+        ),
+        // The device can go away at any point.
+        russh::Error::IO(_) => {
+            lost("The secure connection could not be set up\nThe log shows how far it got.")
         }
-        _ => "The secure connection could not be set up\nThe log shows how far it got.".into(),
+        _ => failed("The secure connection could not be set up\nThe log shows how far it got."),
     }
 }
 
@@ -728,7 +769,7 @@ fn offers(missing: &[Missing]) -> String {
 /// The last line of the connection log. Nobody reads it after closing the session.
 fn why_for_log(reason: &CloseReason) -> Option<String> {
     match reason {
-        CloseReason::Failed(why) => Some(why.replace('\n', ". ")),
+        CloseReason::Failed(why) | CloseReason::Lost(why) => Some(why.replace('\n', ". ")),
         CloseReason::HostKeyChanged(_) => {
             Some("The device's key is not the saved one, so the connection was stopped".into())
         }
@@ -758,6 +799,7 @@ struct Client {
     overheard: Arc<Mutex<Overheard>>,
     key_arrived: Option<oneshot::Sender<()>>,
     ended: watch::Sender<Option<End>>,
+    device_ports: DevicePorts,
 }
 
 #[derive(Debug)]
@@ -800,6 +842,20 @@ impl Handler for Client {
         _: &mut russh::client::Session,
     ) -> std::result::Result<(), Failure> {
         print(&self.events, &printable(banner)).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        _: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut russh::client::Session,
+    ) -> std::result::Result<(), Failure> {
+        self.device_ports.connected(port, channel, reply);
         Ok(())
     }
 
@@ -878,17 +934,99 @@ impl Client {
     }
 }
 
-async fn run_shell(
+/// Runs the connection until it ends, with a shell if there is a name for the terminal.
+async fn run(
     connection: Connection,
+    terminal: Option<&str>,
+    events: mpsc::Sender<Event>,
+    input: mpsc::UnboundedReceiver<Input>,
+    size: watch::Receiver<WindowSize>,
+) -> Result<CloseReason> {
+    let Connection {
+        handle,
+        mut ended,
+        device_ports,
+        _open,
+    } = connection;
+    // Files have channels of their own. They end with the connection, whoever still has them.
+    let handle = Arc::new(handle);
+    let (ports, end) = (device_ports, ended.clone());
+    let reason = match terminal {
+        Some(terminal) => run_shell(&handle, end, ports, terminal, events, input, size).await,
+        None => run_without_shell(&handle, end, ports, events, input, size).await,
+    };
+    let goodbye = async {
+        let sent = handle.disconnect(Disconnect::ByApplication, "", "").await;
+        if sent.is_ok() {
+            let _ = ended.wait_for(Option::is_some).await;
+        }
+    };
+    let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
+    reason
+}
+
+/// The device is ready. Ports are forwarded while the result runs.
+async fn opened(
+    handle: &Arc<Handle<Client>>,
+    device_ports: DevicePorts,
+    events: &mpsc::Sender<Event>,
+) -> Forwards {
+    let (forwards, forwarder) = Forwards::new(handle.clone(), device_ports);
+    let _ = events.send(Event::Opened).await;
+    let _ = events.send(Event::Files(Files::new(handle.clone()))).await;
+    let _ = events.send(Event::Forwarding(forwarder)).await;
+    forwards
+}
+
+async fn run_without_shell(
+    handle: &Arc<Handle<Client>>,
+    mut ended: watch::Receiver<Option<End>>,
+    device_ports: DevicePorts,
+    events: mpsc::Sender<Event>,
+    mut input: mpsc::UnboundedReceiver<Input>,
+    mut size: watch::Receiver<WindowSize>,
+) -> Result<CloseReason> {
+    let forwards = opened(handle, device_ports, &events).await;
+    let writing = async {
+        while let Some(input) = input.recv().await {
+            match input {
+                Input::KeepAlive => {
+                    let _ = handle.send_keepalive(true).await;
+                }
+                Input::Report(sent) => sent.report(),
+                Input::Bytes(_) | Input::Break => {}
+            }
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        end = why_it_ended(&mut ended) => how_it_closed(end),
+        () = writing => unreachable!("writing never ends by itself"),
+        () = forwards.run() => unreachable!("forwarding never ends by itself"),
+        () = session_closed(&mut size) => Ok(CloseReason::Requested),
+    }
+}
+
+/// For an end that came after the login, without the code of a shell.
+fn how_it_closed(end: Option<End>) -> Result<CloseReason> {
+    match end {
+        Some(End::Message(message)) => Err(may_work_later(closed_by_device(&message))),
+        Some(End::Broken) => Err(dial::connection_lost()),
+        _ => Ok(CloseReason::Ended),
+    }
+}
+
+async fn run_shell(
+    handle: &Arc<Handle<Client>>,
+    mut ended: watch::Receiver<Option<End>>,
+    device_ports: DevicePorts,
     terminal: &str,
     events: mpsc::Sender<Event>,
     mut input: mpsc::UnboundedReceiver<Input>,
     mut size: watch::Receiver<WindowSize>,
 ) -> Result<CloseReason> {
-    let mut ended = connection.ended.clone();
     let mut closing = size.clone();
-    let handle = &connection.handle;
-    let opened = async {
+    let opening = async {
         let channel = handle.channel_open_session().await?;
         let WindowSize { columns, rows } = *size.borrow_and_update();
         let (columns, rows) = (columns.into(), rows.into());
@@ -899,22 +1037,25 @@ async fn run_shell(
         Ok::<_, russh::Error>(channel)
     };
     let channel = tokio::select! {
-        channel = opened => channel,
+        channel = opening => channel,
         () = session_closed(&mut closing) => return Ok(CloseReason::Requested),
     };
     let channel = match channel {
         Ok(channel) => channel,
         Err(russh::Error::ChannelOpenFailure(why)) => {
             log(&events, format!("The device refused a session: {why:?}")).await;
-            return Err(failed(
+            return Err(lost(
                 "The device refused to open a session\nIt may have too many open already.",
             ));
         }
-        Err(_) => return Err(ended_early(why_it_ended(&mut ended).await)),
+        Err(_) => {
+            let end = why_it_ended(&mut ended).await;
+            return Err(may_work_later(ended_early(end)));
+        }
     };
     // Some devices never confirm a shell, and a TL1 port can stay silent until it is spoken to,
     // so there is nothing to wait for.
-    let _ = events.send(Event::Opened).await;
+    let forwards = opened(handle, device_ports, &events).await;
 
     let (mut reader, writer) = channel.split();
     let reading = async {
@@ -954,11 +1095,7 @@ async fn run_shell(
         if let Some(code) = exit_code {
             return Ok(CloseReason::Exited { code });
         }
-        match why_it_ended(&mut ended).await {
-            Some(End::Message(message)) => Err(closed_by_device(&message)),
-            Some(End::Broken) => Err(dial::connection_lost()),
-            _ => Ok(CloseReason::Ended),
-        }
+        how_it_closed(why_it_ended(&mut ended).await)
     };
     // These have their own loops, so that a device that doesn't read can't hold up its output,
     // a new size or closing.
@@ -994,22 +1131,13 @@ async fn run_shell(
                 .await;
         }
     };
-    let reason = tokio::select! {
+    tokio::select! {
         reason = reading => reason,
         () = writing => unreachable!("writing never ends by itself"),
         () = resizing => Ok(CloseReason::Requested),
+        () = forwards.run() => unreachable!("forwarding never ends by itself"),
         () = session_closed(&mut closing) => Ok(CloseReason::Requested),
-    };
-
-    let goodbye = async {
-        let sent = handle.disconnect(Disconnect::ByApplication, "", "").await;
-        if sent.is_ok() {
-            let mut ended = connection.ended.clone();
-            let _ = ended.wait_for(Option::is_some).await;
-        }
-    };
-    let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
-    reason
+    }
 }
 
 /// Returns when the session wants the connection closed.

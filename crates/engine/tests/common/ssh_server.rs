@@ -1,6 +1,9 @@
 //! A small SSH server that plays a device.
 
+#![allow(dead_code)] // Each test file uses a different part.
+
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +16,12 @@ use russh::server::{
     Auth, ChannelOpenHandle, Config, Handler, Msg, PublicKeyOffer, Response, Session,
     VerifiedPublicKey,
 };
-use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
-use tokio::net::TcpListener;
+use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Pty};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::file_server::{self, FileSupport};
 
 pub const USER: &str = "admin";
 pub const PASSWORD: &str = "correct horse";
@@ -38,7 +44,10 @@ pub struct Device {
     pub flood: bool,
     /// Answers a group exchange with a group of 1024 bits, whatever it is asked for.
     pub small_group: bool,
+    /// Connects to other places for the client, and listens for it.
+    pub forwards: bool,
     pub preferred: russh::Preferred,
+    pub files: FileSupport,
 }
 
 impl Default for Device {
@@ -53,7 +62,9 @@ impl Default for Device {
             no_login: false,
             flood: false,
             small_group: false,
+            forwards: true,
             preferred: russh::Preferred::default(),
+            files: FileSupport::None,
         }
     }
 }
@@ -90,6 +101,12 @@ pub struct Seen {
     pub logins: Vec<String>,
     pub typed: Vec<u8>,
     pub terminal: String,
+    /// Ports that it listens on for the client.
+    pub listening: Vec<u16>,
+    /// Forwarded connections that are open now.
+    pub forwarded: usize,
+    /// How many have been opened, for a shell or anything else.
+    pub channels: usize,
 }
 
 pub struct Running {
@@ -118,6 +135,9 @@ impl Device {
                     answered: false,
                     refused_keys: 0,
                     size: Mutex::default(),
+                    listeners: HashMap::new(),
+                    channels: HashMap::new(),
+                    shell: None,
                 };
                 let (config, sender) = (config.clone(), sender.clone());
                 tokio::spawn(async move {
@@ -139,6 +159,10 @@ struct Login {
     answered: bool,
     refused_keys: usize,
     size: Mutex<(u32, u32)>,
+    listeners: HashMap<u16, JoinHandle<()>>,
+    /// Open, but not used for anything yet.
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    shell: Option<ChannelId>,
 }
 
 impl Login {
@@ -258,12 +282,92 @@ impl Handler for Login {
 
     async fn channel_open_session(
         &mut self,
-        _: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.seen.send_modify(|seen| seen.channels += 1);
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if !self.device.forwards {
+            // Dropping `reply` refuses.
+            return Ok(());
+        }
+        let (target, seen) = ((host.to_owned(), port as u16), self.seen.clone());
+        tokio::spawn(async move {
+            match TcpStream::connect(target).await {
+                Ok(stream) => {
+                    reply.accept().await;
+                    carry(channel, stream, &seen).await;
+                }
+                Err(_) => reply.reject(ChannelOpenFailure::ConnectFailed).await,
+            }
+        });
+        Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if !self.device.forwards {
+            return Ok(false);
+        }
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else {
+            return Ok(false);
+        };
+        let listening = listener.local_addr().unwrap().port();
+        *port = listening.into();
+        let (handle, address) = (session.handle(), address.to_owned());
+        let seen = self.seen.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, from)) = listener.accept().await {
+                let opened = handle.channel_open_forwarded_tcpip(
+                    address.clone(),
+                    listening.into(),
+                    from.ip().to_string(),
+                    from.port().into(),
+                );
+                if let Ok(channel) = opened.await {
+                    let seen = seen.clone();
+                    tokio::spawn(async move { carry(channel, stream, &seen).await });
+                }
+            }
+        });
+        self.listeners.insert(listening, task);
+        self.seen.send_modify(|seen| seen.listening.push(listening));
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _: &str,
+        port: u32,
+        _: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let Some(task) = self.listeners.remove(&(port as u16)) else {
+            return Ok(false);
+        };
+        task.abort();
+        let _ = task.await;
+        self.seen
+            .send_modify(|seen| seen.listening.retain(|known| u32::from(*known) != port));
+        Ok(true)
     }
 
     async fn pty_request(
@@ -288,6 +392,8 @@ impl Handler for Login {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
+        self.shell = Some(channel);
         session.channel_success(channel)?;
         let (columns, rows) = *self.size.lock().unwrap();
         session.data(channel, format!("ready {columns}x{rows}\r\n> "))?;
@@ -297,6 +403,47 @@ impl Handler for Login {
                 let line = "flood ".repeat(1000);
                 while handle.data(channel, line.clone()).await.is_ok() {}
             });
+        }
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let FileSupport::Sftp(files) = self.device.files.clone() else {
+            return session.channel_failure(channel);
+        };
+        assert_eq!(name, "sftp");
+        session.channel_success(channel)?;
+        let channel = self.channels.remove(&channel).unwrap();
+        file_server::run_sftp(channel, files).await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let files = self.device.files.clone();
+        if let FileSupport::None | FileSupport::Sftp(_) = files {
+            return session.channel_failure(channel);
+        }
+        session.channel_success(channel)?;
+        let channel = self.channels.remove(&channel).unwrap();
+        let command = command.to_vec();
+        match files {
+            FileSupport::Commands(folder) => {
+                tokio::spawn(file_server::run_command(channel, folder, command));
+            }
+            FileSupport::OnlyScp(flash) => {
+                tokio::spawn(file_server::run_only_scp(channel, flash, command));
+            }
+            _ => unreachable!(),
         }
         Ok(())
     }
@@ -320,6 +467,10 @@ impl Handler for Login {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // Files have a reader of their own, and `carry` passes on what is forwarded.
+        if self.shell != Some(channel) {
+            return Ok(());
+        }
         self.seen
             .send_modify(|seen| seen.typed.extend_from_slice(data));
         match data {
@@ -331,4 +482,10 @@ impl Handler for Login {
             data => session.data(channel, data.to_vec()),
         }
     }
+}
+
+async fn carry(channel: Channel<Msg>, mut stream: TcpStream, seen: &watch::Sender<Seen>) {
+    seen.send_modify(|seen| seen.forwarded += 1);
+    let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut stream).await;
+    seen.send_modify(|seen| seen.forwarded -= 1);
 }

@@ -4,18 +4,22 @@ use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, LazyLock};
+use std::time::SystemTime;
 
+use jiff::{Timestamp, tz::TimeZone};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::echo::Echo;
 use crate::mask::{Masker, asks_for_secret};
-use crate::{OUTPUT_QUEUE, PlainText, Size};
+use crate::{OUTPUT_QUEUE, PlainText, Secret, Size};
 
 /// Where a log goes.
 pub struct LogFile {
     /// To tell the user.
     pub path: PathBuf,
     pub file: Box<dyn Write + Send>,
+    /// Start each line with the time when it was finished.
+    pub timestamps: bool,
 }
 
 /// Creates the file on the log's own thread, where it can take its time.
@@ -33,19 +37,20 @@ enum Entry {
     Output(Arc<[u8]>, OwnedSemaphorePermit),
     Echo(Echo),
     Resize(Size, u16),
+    Hide(Secret),
 }
 
 /// The session's end of a log.
 pub(crate) struct Log {
     /// `None` once it has been told to finish.
-    entries: Option<std_mpsc::Sender<Entry>>,
+    entries: Option<std_mpsc::Sender<(SystemTime, Entry)>>,
     /// How much output may still wait for the disk.
     room: Arc<Semaphore>,
     statuses: mpsc::UnboundedReceiver<LogStatus>,
 }
 
 impl Log {
-    pub(crate) fn start(create: CreateLog, text: PlainText) -> Self {
+    pub(crate) fn start(create: CreateLog, text: PlainText, secrets: Vec<Secret>) -> Self {
         let (entries, waiting) = std_mpsc::channel();
         let (report, statuses) = mpsc::unbounded_channel();
         let running = Running::new();
@@ -54,7 +59,7 @@ impl Log {
             .name("log".into())
             .spawn(move || {
                 let _running = running;
-                if let Err(error) = write(create, text, &waiting, &report) {
+                if let Err(error) = write(create, text, secrets, &waiting, &report) {
                     let _ = report.send(LogStatus::Failed(error));
                 }
             });
@@ -94,6 +99,10 @@ impl Log {
         self.send(Entry::Echo(echo));
     }
 
+    pub(crate) fn hide(&self, secret: Secret) {
+        self.send(Entry::Hide(secret));
+    }
+
     pub(crate) fn resize(&self, size: Size, row: u16) {
         self.send(Entry::Resize(size, row));
     }
@@ -101,7 +110,7 @@ impl Log {
     fn send(&self, entry: Entry) {
         if let Some(entries) = &self.entries {
             // This fails only after an error, which has been reported.
-            let _ = entries.send(entry);
+            let _ = entries.send((SystemTime::now(), entry));
         }
     }
 }
@@ -129,17 +138,27 @@ pub(crate) async fn next_news(log: &mut Option<Log>) -> News {
 fn write(
     create: CreateLog,
     mut text: PlainText,
-    entries: &std_mpsc::Receiver<Entry>,
+    secrets: Vec<Secret>,
+    entries: &std_mpsc::Receiver<(SystemTime, Entry)>,
     report: &mpsc::UnboundedSender<LogStatus>,
 ) -> Result<(), String> {
-    let LogFile { path, file } =
-        create().map_err(|error| format!("Could not create the log: {error}."))?;
+    let LogFile {
+        path,
+        file,
+        timestamps,
+    } = create().map_err(|error| format!("Could not create the log: {error}."))?;
     let failed = |error| format!("Could not write to {}: {error}.", path.display());
     let _ = report.send(LogStatus::Writing(path.clone()));
     let mut file = BufWriter::new(file);
-    let mut masker = Masker::default();
-    let mut write_lines = |text: &mut PlainText, file: &mut BufWriter<_>| {
-        for line in text.take_lines() {
+    let mut masker = Masker::new(secrets);
+    let zone = TimeZone::system();
+    let write_lines = |at, masker: &mut Masker, text: &mut PlainText, file: &mut BufWriter<_>| {
+        let lines = text.take_lines();
+        let time = (timestamps && !lines.is_empty()).then(|| timestamp(at, &zone));
+        for line in lines {
+            if let Some(time) = &time {
+                file.write_all(time.as_bytes())?;
+            }
             file.write_all(masker.mask(line).as_bytes())?;
             file.write_all(b"\n")?;
         }
@@ -156,23 +175,34 @@ fn write(
             }
             entry => entry.ok(),
         };
+        let Some((at, entry)) = entry else {
+            break;
+        };
         // Kept until the text has been written.
         let mut _permit = None;
         match entry {
-            None => break,
-            Some(Entry::Output(bytes, permit)) => {
+            Entry::Output(bytes, permit) => {
                 _permit = Some(permit);
                 text.feed(&bytes);
                 hide_answer(&mut text);
             }
-            Some(Entry::Echo(echo)) => echo.log(&mut text),
-            Some(Entry::Resize(size, row)) => text.resize(size, row),
+            Entry::Echo(echo) => echo.log(&mut text),
+            Entry::Resize(size, row) => text.resize(size, row),
+            Entry::Hide(secret) => masker.hide(secret),
         }
-        write_lines(&mut text, &mut file).map_err(failed)?;
+        write_lines(at, &mut masker, &mut text, &mut file).map_err(failed)?;
     }
     text.end();
-    write_lines(&mut text, &mut file).map_err(failed)?;
+    write_lines(SystemTime::now(), &mut masker, &mut text, &mut file).map_err(failed)?;
     file.flush().map_err(failed)
+}
+
+/// In the computer's own time, and the same length for every line.
+fn timestamp(at: SystemTime, zone: &TimeZone) -> String {
+    let at = Timestamp::try_from(at).unwrap_or_default();
+    (at.to_zoned_datetime(zone.clone()))
+        .strftime("%Y-%m-%d %H:%M:%S%.3f ")
+        .to_string()
 }
 
 /// Few devices show a password while it is typed, but those that do mustn't put it in the log. The

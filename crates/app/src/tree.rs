@@ -12,6 +12,22 @@ pub struct Tree {
     sessions: Vec<Node>,
     /// What each folder holds, in order. `None` stands for the top.
     inside: HashMap<Option<SharedString>, Inside>,
+    /// All sessions in order, whatever folder they are in.
+    by_name: Vec<usize>,
+}
+
+/// A session that was looked for by name or address.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub id: SharedString,
+    pub name: SharedString,
+    pub address: SharedString,
+    /// The names of its folders, from the top.
+    pub place: SharedString,
+    /// How it connects.
+    pub label: &'static str,
+    /// Its name or address is the whole text that was looked for.
+    pub exact: bool,
 }
 
 #[derive(Default)]
@@ -28,6 +44,8 @@ struct Node {
     words: String,
     label: &'static str,
     details: SharedString,
+    address: SharedString,
+    place: SharedString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,8 +83,11 @@ impl Tree {
                 parents.get(folder.parent.as_deref()?).copied()
             });
             let path = way_up.take(parents.len()).map(|folder| &*folder.name);
-            let path = path.collect::<Vec<_>>().join("\n").to_lowercase();
-            paths.insert(folder.id.as_str(), path.clone());
+            let mut names = path.collect::<Vec<_>>();
+            let path = names.join("\n").to_lowercase();
+            names.reverse();
+            let place = SharedString::from(names.join(" / "));
+            paths.insert(folder.id.as_str(), (path.clone(), place));
             tree.folders.push(Node {
                 id: folder.id.clone().into(),
                 name: folder.name.clone().into(),
@@ -74,12 +95,16 @@ impl Tree {
                 words: path,
                 label: "",
                 details: SharedString::default(),
+                address: SharedString::default(),
+                place: SharedString::default(),
             });
         }
         for session in &saved.sessions {
             let user = session.settings.user.as_deref().unwrap_or_default();
             let folder = session.folder.as_deref();
-            let path = folder.and_then(|folder| paths.get(folder));
+            let (path, place) = (folder.and_then(|folder| paths.get(folder)))
+                .cloned()
+                .unwrap_or_default();
             let words = [&*session.name, &session.address, user, &session.notes].join("\n");
             let mut details = session.address.clone();
             if !session.notes.is_empty() {
@@ -89,20 +114,60 @@ impl Tree {
                 id: session.id.clone().into(),
                 name: session.name.clone().into(),
                 parent: session.folder.clone().map(Into::into),
-                words: words.to_lowercase() + "\n" + path.map_or("", |path| path),
+                words: words.to_lowercase() + "\n" + &path,
                 label: label(session.settings.protocol.unwrap_or_default()),
                 details: details.into(),
+                address: session.address.clone().into(),
+                place,
             });
         }
         for index in in_order(&tree.folders) {
             let parent = tree.folders[index].parent.clone();
             tree.inside.entry(parent).or_default().folders.push(index);
         }
-        for index in in_order(&tree.sessions) {
-            let parent = tree.sessions[index].parent.clone();
-            tree.inside.entry(parent).or_default().sessions.push(index);
+        tree.by_name = in_order(&tree.sessions);
+        for index in &tree.by_name {
+            let parent = tree.sessions[*index].parent.clone();
+            tree.inside.entry(parent).or_default().sessions.push(*index);
         }
         tree
+    }
+
+    /// The sessions that have all words of the text, like the filter, but the best ones first and
+    /// without folders.
+    pub fn find(&self, text: &str, most: usize) -> Vec<Found> {
+        let text = text.trim().to_lowercase();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        // Exactly this, names that start with it, names with all words in them, and the rest.
+        let mut ranks: [Vec<&Node>; 4] = Default::default();
+        for node in self.by_name.iter().map(|index| &self.sessions[*index]) {
+            if !words.iter().all(|word| node.words.contains(word)) {
+                continue;
+            }
+            let mut lines = node.words.split('\n');
+            let (name, address) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+            ranks[if name == text || address == text {
+                0
+            } else if name.starts_with(&text) {
+                1
+            } else if words.iter().all(|word| name.contains(word)) {
+                2
+            } else {
+                3
+            }]
+            .push(node);
+        }
+        let exact = ranks[0].len();
+        let best = ranks.into_iter().flatten().take(most).enumerate();
+        best.map(|(place, node)| Found {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            address: node.address.clone(),
+            place: node.place.clone(),
+            label: node.label,
+            exact: place < exact,
+        })
+        .collect()
     }
 
     /// The rows to show. With a filter, only what has all of its words, and every folder is open.
@@ -179,6 +244,15 @@ enum Part {
     /// numbers of any length.
     Number(usize, String),
     Text(String),
+}
+
+/// The path and ID of every folder, in order.
+pub fn folder_paths(saved: &Sessions) -> Vec<(String, String)> {
+    let mut folders: Vec<_> = (saved.folders.iter())
+        .map(|folder| (saved.path(&folder.id).join(" / "), folder.id.clone()))
+        .collect();
+    folders.sort_by_cached_key(|(path, _)| sort_key(path));
+    folders
 }
 
 /// Sorts `rtr-2` before `rtr-10`, and capitals like small letters.
@@ -321,6 +395,15 @@ mod tests {
             .min()
             .unwrap();
         println!("filtering 10,000 sessions: {fastest:?}");
+        assert!(fastest.as_millis() < 8, "{fastest:?}");
+        // The box in the title bar.
+        let finding = (0..20).map(|_| {
+            let started = Instant::now();
+            assert_eq!(tree.find("device", 8).len(), 8);
+            started.elapsed()
+        });
+        let fastest = finding.min().unwrap();
+        println!("finding the best of 10,000 sessions: {fastest:?}");
         assert!(fastest.as_millis() < 8, "{fastest:?}");
     }
 }

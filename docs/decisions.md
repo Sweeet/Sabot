@@ -164,7 +164,7 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Upper and lower case are the same unless "Match case" is on.** Guessing from the text would surprise people.
 - **Clearing the screen keeps the cursor's line and moves the rest into the history,** so nothing is lost by accident. Only "Clear scrollback" and "Clear both" delete anything.
 - **Clear screen has a key and the other two don't,** because they can't be undone.
-- **A small "..." menu in the tab bar** holds these until there are real menus.
+- **A small "..." menu in the tab bar** holds these until there are real menus. They are in the Edit menu since 43.
 
 **32. How sessions are saved (2027-01-01).** Choices made in the [M2 spec](specs/M2.md):
 
@@ -202,7 +202,80 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Only `http` and `https` links open.** Output from a device must not be able to start another program.
 - **"Search the web" uses Google** unless the settings file names another search engine.
 
-**36. How splits and menus work (2027-01-01).** Choices made while building task 2.9:
+**36. How credentials work (2027-01-01).** Choices made while building task 2.4, beyond the M2 spec:
+
+- **We use `keyring-core` and the store for each system directly,** not the `keyring` crate around them. We can then keep secrets on this computer only, where Windows could otherwise copy them to others on the same network, and try again if the keychain wasn't ready.
+- **A credential is either a password or a key's passphrase.** Otherwise a passphrase could be sent to a device that asks for a password.
+- **The credential's user name wins over the session's,** because the password belongs to it.
+- **Each secret is sent by itself once per connection, and not again after it was refused,** in any tab, until it is changed or the user presses "Use the saved one". Many tabs with one wrong password could lock an account.
+- **Prompts for codes, tokens and new passwords are left to the user,** even though they hide what is typed.
+- **A typed password is kept only if the device accepted it.** It goes before the saved one, because it is newer.
+- **Deleting a credential leaves its sessions pointing at nothing,** and they ask. They must not silently take another one from their folder.
+- **A password that was sent is hidden everywhere in the log.** This adds to 30, which hides the answer to a prompt only by its place. If a password is also a common word, that word is hidden too. We accept that for passwords the app sends, because a device may repeat them anywhere.
+
+**37. How waiting for output works (2027-01-01).** Choices made while building task 2.1, beyond the M2 spec:
+
+- **Everything waits through one object, `Expect`,** made before the command is sent. It remembers where the last match ended, so there are no separate marks to handle.
+- **Text and regexes match within one line.** Searching across lines would mean searching all the output again for every new piece. The text before a match still has all the lines.
+- **A regex waits for the end of its line or 200 ms of quiet.** Otherwise `Version (.*)` would match half a version whenever the output was cut there. Plain text, a known prompt and a TL1 reply match at once.
+- **A prompt that was seen before is matched at once too,** so only the first one costs 200 ms.
+- **A number with `%`, such as `50%`, isn't a prompt.** It is usually a download that pauses.
+- **All searching is on one thread of its own,** so a slow pattern holds up neither output nor the window.
+- **A paste that waits for prompts never gives up and never goes on by itself.** Sending the next line into a question could confirm something by accident. So text that gets no prompt between lines, such as a login banner, has to be pasted without this option.
+- **It also leaves out the marks for pasted text,** because a shell would then show no prompt until the end.
+
+**38. How log names and saved output work (2027-01-01).** Choices made while building task 2.10, beyond the M2 spec:
+
+- **A log's time on a line is when the line was finished,** so a command has the time when Enter was pressed, not when the prompt appeared.
+- **`{address}` has the port if it isn't the usual one,** and never the user. Otherwise all devices behind one console server would have the same name.
+- **A name in braces that we don't know is a mistake in the settings,** not text in the file name.
+- **Saved output is what the terminal holds at that moment.** All tabs are read together, and closing a tab meanwhile cuts nothing off. An open editor or menu is left out, and the history behind it is saved.
+- **The history may grow a little past its limit while it is read,** by at most 32,768 lines, so that new output can't push out lines that are still to come.
+- **Saved output hides more than a log does.** A log sees the device wait at a password prompt, but old lines only show text. So everything after a colon that follows a word such as "password" in its line is hidden, also in lines that only look like a prompt. Hiding too much is better than a file with a password in it.
+- **The `zip` crate** (MIT) writes the zip, with only the usual way to compress.
+
+**39. How port forwarding works (2027-01-01).** Choices made while building task 3.9, which the [M3 spec](specs/M3.md) describes:
+
+- **Built before the rest of M3,** because it needs only SSH and the sidebar.
+- **Forwards are added to a session that is open,** not in the session editor. That is where people notice that they need one, and the form can save it for next time.
+- **Saving is off at first.** An open port is a way in, so one that opens with every connection should be a choice.
+- **Any free port is the default.** Nobody has to think of one, and the double click uses it anyway.
+- **Saved as short text,** such as `8443 to 192.0.2.1:443`, because a list of tables inside a session is hard to edit by hand.
+- **A connection from the device is matched to a forward by its port only.** Devices write the address they listen on in different ways.
+
+**40. How import and export work (2027-01-01).** Choices made while building task 2.7, beyond the M2 spec:
+
+- **Importing a file again adds only what is new.** The new folder is named after the file, and a folder with that name is used again. A session that was changed here keeps its changes.
+- **Serial sessions in `.mxtsessions` files are skipped.** The format isn't documented, and descriptions of it disagree about them.
+- **Old algorithms aren't turned on by an import.** The app asks at the first connection, as for any session.
+- **Settings that we don't have are named only when somebody is likely to miss them,** such as jump hosts and logon steps. Exports can have hundreds for each session.
+- **XML is read with `roxmltree` and old text encodings with `encoding_rs`.** GPUI brings in both already. It follows no links to other files, so an import can't read anything else.
+
+**41. How the connect bar and auto reconnect work (2027-01-01).** Choices made while building task 2.6, beyond the M2 spec:
+
+- **Ctrl+Shift+O goes to the box in the title bar,** and Ctrl+Shift+K still opens the Quick Connect form. On macOS, they are Cmd+O and Cmd+K.
+- **An address goes before sessions that only contain it.** Otherwise Enter after `192.0.2.1` would open a session for `192.0.2.10`. A session with exactly that address still comes first.
+- **An address is offered with SSH and with Telnet,** because nothing in it says which one the device speaks. Quick Connect takes over what was typed.
+- **Whether a failure may pass is part of the reason that a connection closed.** A device that can't be reached is tried again, and a refused login never is, because that could lock an account.
+- **A try that had to ask something is the last one.** Otherwise a device nobody is watching would get a new login every minute.
+- **The waits start at 5 seconds again only after a connection has lasted a minute,** because some ports let you in and hang up at once.
+- **An SSH device that hangs up without an exit code counts as lost,** as with Telnet. Many devices end a logout and a restart in the same way, and Stop is one click.
+- **A try that starts by itself leaves the keyboard and the scroll position alone.** What you type elsewhere must not land in a password field.
+- **A device that loses power doesn't say goodbye,** so the app notices only when the system gives up on a message that wasn't confirmed. That can take a few minutes.
+
+**42. How the file browser works (2027-01-01).** Choices made while building tasks 3.5 and 3.6, described in the [M3 spec](specs/M3.md):
+
+- **It starts folded, and asks the device nothing until it is opened.** An extra channel can upset an old device, and most sessions never need files.
+- **SFTP uses `russh-sftp` for the messages only.** The copying is ours, because it has to slow down when it gets in the way of typing.
+- **SCP commands are the older protocol, with `scp -t` and `scp -f`,** because that is what devices without SFTP have.
+- **One transfer at a time for each connection.** Several at once would share the same line, and make typing slower.
+- **Nothing is replaced without asking.** The one exception is a device that can't list its files, and there the window says so first.
+- **Downloads go to one folder without asking,** and "Download to" asks. A question for every file would be in the way.
+- **Deleting always asks,** because devices have no trash.
+- **Files and Sessions share the height of the sidebar.** In 200 pixels, a folder would show seven files.
+- **Dragging files out waits for the next GPUI release** (decision 14). "Show" opens the folder that a file was copied to.
+
+**43. How splits and menus work (2027-01-01).** Choices made while building task 2.9:
 
 - **Tab groups are in GPUI Kit's dock now** (decision 14), and we draw their tab bars ourselves. Our window keeps track of the tab in use, because the dock only knows which tab each group shows.
 - **Splitting moves a tab and doesn't copy it.** With one tab in the group there is nothing to move, so it connects to the same device again.

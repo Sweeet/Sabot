@@ -20,12 +20,14 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use settings::{SavedSession, new_id};
+use settings::{Credential, SavedSession, new_id};
 
 use crate::connection::{Connection, IDLE_MINUTES, Protocol, Settings, typed_path};
+use crate::logins::Logins;
 use crate::panel::small_button;
 use crate::saved::Saved;
 use crate::theme::TEXT_SIZE;
+use crate::tree::folder_paths;
 use crate::tree::sort_key;
 
 pub enum QuickConnectEvent {
@@ -77,8 +79,9 @@ pub struct QuickConnect {
 impl EventEmitter<QuickConnectEvent> for QuickConnect {}
 
 impl QuickConnect {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(Settings::default(), "", None, window, cx)
+    /// The address can be empty.
+    pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with(Settings::default(), address, None, window, cx)
     }
 
     /// For a saved session, or one that will be.
@@ -201,6 +204,11 @@ impl QuickConnect {
         };
         form.choose_protocol(protocol, window, cx);
         form
+    }
+
+    /// Takes the keyboard back.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// It shows a saved session, instead of connecting once.
@@ -422,6 +430,13 @@ impl QuickConnect {
     }
 
     fn ssh_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let opens = self.choice(
+            "opens",
+            &[("Terminal", false), ("Files only", true)],
+            self.settings.files_only,
+            |this, files_only, _, _| this.settings.files_only = files_only,
+            cx,
+        );
         let old_algorithms = Checkbox::new("old-algorithms")
             .label("Allow old algorithms")
             .checked(self.settings.ssh.old_algorithms)
@@ -466,17 +481,67 @@ impl QuickConnect {
                 cx,
             )),
         };
+        let about_user = match self.credential(cx).and_then(|credential| credential.user) {
+            Some(user) => format!("The credential logs in as \"{user}\" instead."),
+            None => "If empty, you are asked. Some devices accept any name.".into(),
+        };
         vec![
             row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
             row("User name", cx).child(small_input(&self.user, "User name")),
-            row("", cx).child(hint(
-                "If empty, you are asked. Some devices accept any name.",
-                cx,
-            )),
+            row("", cx).child(hint(about_user, cx)),
+            row("Credential", cx).child(self.credentials(cx)),
             row("Key", cx).child(keys),
             key_detail,
+            row("Opens", cx).child(opens),
             row("", cx).child(old_algorithms),
         ]
+    }
+
+    fn credential(&self, cx: &App) -> Option<Credential> {
+        let credentials = cx.global::<Logins>().credentials();
+        credentials
+            .get(self.settings.credential.as_deref()?)
+            .cloned()
+    }
+
+    /// A menu with the saved credentials.
+    fn credentials(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = match (&self.settings.credential, self.credential(cx)) {
+            (None, _) => "None".into(),
+            (Some(_), Some(credential)) => credential.name,
+            (Some(_), None) => "Deleted".into(),
+        };
+        let this = cx.weak_entity();
+        Button::new("credential")
+            .label(label)
+            .dropdown_caret(true)
+            .xsmall()
+            .h(px(22.))
+            .px_2()
+            .dropdown_menu(move |menu, _, cx| {
+                let credentials = cx.global::<Logins>().credentials().clone();
+                let mut all: Vec<_> = credentials.all.iter().collect();
+                all.sort_by_cached_key(|credential| sort_key(&credential.name));
+                let item = |label: String, credential: Option<String>| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        // This fails when the form has closed.
+                        let _ = this.update(cx, |this, cx| {
+                            this.settings.credential = credential.clone();
+                            cx.notify();
+                        });
+                    })
+                };
+                let menu = menu.scrollable(true).max_h(px(320.));
+                let menu = menu.item(item("None".into(), None));
+                if all.is_empty() {
+                    let add = PopupMenuItem::new("Add one with the key button on the left");
+                    return menu.item(add.disabled(true));
+                }
+                all.into_iter().fold(menu, |menu, credential| {
+                    menu.item(item(credential.name.clone(), Some(credential.id.clone())))
+                })
+            })
     }
 
     fn telnet_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -636,6 +701,19 @@ impl QuickConnect {
         ]
     }
 
+    fn reconnect_row(&self, cx: &mut Context<Self>) -> Div {
+        let check = Checkbox::new("auto-reconnect")
+            .label("Reconnect when the connection is lost")
+            .checked(self.settings.auto_reconnect)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.settings.auto_reconnect = *checked;
+                cx.notify();
+            }));
+        row("", cx).child(check)
+    }
+
     /// The name, the folder and the notes of a saved session.
     fn edited_rows(&self, edited: &Edited, cx: &mut Context<Self>) -> (Vec<Div>, Div) {
         let sessions = cx.global::<Saved>().sessions().clone();
@@ -651,11 +729,7 @@ impl QuickConnect {
             .h(px(22.))
             .px_2()
             .dropdown_menu(move |menu, _, cx| {
-                let sessions = cx.global::<Saved>().sessions().clone();
-                let mut folders: Vec<_> = (sessions.folders.iter())
-                    .map(|folder| (sessions.path(&folder.id).join(" / "), &folder.id))
-                    .collect();
-                folders.sort_by_cached_key(|(path, _)| sort_key(path));
+                let folders = folder_paths(cx.global::<Saved>().sessions());
                 let item = |label: String, folder: Option<String>| {
                     let this = this.clone();
                     PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -670,7 +744,7 @@ impl QuickConnect {
                 };
                 let menu = menu.scrollable(true).max_h(px(320.));
                 (folders.into_iter()).fold(menu.item(item("None".into(), None)), |menu, folder| {
-                    menu.item(item(folder.0, Some(folder.1.clone())))
+                    menu.item(item(folder.0, Some(folder.1)))
                 })
             });
         let top = vec![
@@ -818,6 +892,8 @@ impl Render for QuickConnect {
             }
             None => (vec![], None),
         };
+        // An unsaved connection has "Keep trying" in its tab.
+        let reconnect = self.edited.is_some().then(|| self.reconnect_row(cx));
         let shells = self.edited.is_none().then(|| {
             div()
                 .flex()
@@ -836,6 +912,7 @@ impl Render for QuickConnect {
         let rows: Vec<Div> = rows
             .into_iter()
             .chain(self.idle_rows(cx))
+            .chain(reconnect)
             .chain(notes)
             .collect();
         let theme = cx.theme();

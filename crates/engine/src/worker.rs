@@ -1,21 +1,28 @@
 //! The session worker: one thread that owns the terminal, so nothing else needs a lock on it.
 
+use std::collections::VecDeque;
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until};
+use vt::HistoryPart;
 
 use crate::echo::{LocalEcho, Typed};
+use crate::expect::{Expect, Heard, Listener};
+use crate::forwards::Forwards;
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
-    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Found, Highlights, IdleText,
-    Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll,
-    SelectionKind, Sent, Size, Status, Terminal, Transport, View, WindowSize,
+    Answer, Appearance, Clear, CloseReason, Direction, Event, Files, Finding, Forward, Found,
+    Highlights, IdleText, Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question,
+    Screen, Scroll, Secret, SelectionKind, Sent, Size, Status, Terminal, Transport, View,
+    WindowSize,
 };
 
 /// The shortest time between two published screens. A starting guess that task 3.11 tunes.
@@ -29,10 +36,13 @@ const KEEP_ALIVE: Duration = Duration::from_secs(60);
 /// How long to search before output and commands get their turn.
 const SEARCH_SLICE: Duration = Duration::from_millis(2);
 
+/// The same for reading the history.
+const READING_SLICE: Duration = Duration::from_millis(2);
+
 /// A search that is done sooner isn't announced, so that nothing flickers.
 const LONG_SEARCH: Duration = Duration::from_millis(300);
 
-type Subscriber = mpsc::Sender<Arc<[u8]>>;
+type Subscriber = mpsc::Sender<Heard>;
 
 pub(crate) enum Command {
     Resize(Size),
@@ -42,8 +52,11 @@ pub(crate) enum Command {
     SetAnswerback(Vec<u8>),
     SetScrollOnOutput(bool),
     Subscribe(Subscriber),
+    Expect(Listener),
     Answer(u64, Answer),
     SetLocalEcho(LocalEcho),
+    /// From now on, in logs.
+    Hide(Secret),
     /// Something typed, to show it.
     Echo(Vec<u8>),
     SetKeepAlive(Option<Duration>),
@@ -56,11 +69,20 @@ pub(crate) enum Command {
     CancelPaste,
     StartLog(CreateLog),
     StopLog,
+    AddForward(u64, Forward),
+    RemoveForward(u64),
+    RestartForward(u64),
     Select(SelectionKind, Place),
     ExtendSelection(Place),
     SelectAll,
     ClearSelection,
     Copy(oneshot::Sender<Option<String>>),
+    /// Nobody waits for the parts, because there can only be as many as the history has.
+    /// The second gets what has to be hidden in it.
+    ReadHistory(
+        mpsc::UnboundedSender<HistoryPart>,
+        oneshot::Sender<Vec<Secret>>,
+    ),
     Find(Option<Pattern>),
     FindNext(Direction),
     Clear(Clear),
@@ -111,8 +133,18 @@ impl Publisher {
         self.view.connection_log.store(Arc::default());
     }
 
+    fn files(&self, files: Option<Files>) {
+        self.view.files.store(files.map(Arc::new));
+        self.changed.send_replace(());
+    }
+
     fn log(&self, status: Option<LogStatus>) {
         self.view.log.store(status.map(Arc::new));
+        self.changed.send_replace(());
+    }
+
+    fn forwards(&self, forwards: &Forwards) {
+        self.view.forwards.store(Arc::new(forwards.list()));
         self.changed.send_replace(());
     }
 
@@ -131,6 +163,7 @@ impl Drop for Publisher {
     fn drop(&mut self) {
         if !matches!(**self.view.status.load(), Status::Closed(_)) {
             self.question(None);
+            self.files(None);
             let reason = CloseReason::Failed("the session stopped unexpectedly".into());
             self.status(Status::Closed(reason));
         }
@@ -155,15 +188,23 @@ pub(crate) struct Worker {
     typed: Typed,
     pastes: Pastes,
     pace: Pace,
+    /// Finds the prompts that pastes wait for, while it isn't in `pace`.
+    prompts: Option<Expect>,
+    searches: Handle,
     /// When to say that the search is still going on.
     announce_search_at: Option<Instant>,
+    /// Who wants the whole history. It is being read for the first one.
+    readers: VecDeque<mpsc::UnboundedSender<HistoryPart>>,
     subscribers: Vec<Subscriber>,
     /// Subscribers that had no room for the latest output. No more is read until they take it.
-    undelivered: Vec<(Subscriber, Arc<[u8]>)>,
+    undelivered: VecDeque<(Subscriber, Heard)>,
     /// Can still be finishing after it was stopped.
     log: Option<Log>,
+    /// Passwords that were sent, to hide them.
+    secrets: Vec<Secret>,
     /// Starts once the device prints something or is ready.
     waiting_log: Option<CreateLog>,
+    forwards: Forwards,
     publisher: Publisher,
     keep_alive: Option<Duration>,
     idle_text: Option<IdleText>,
@@ -190,6 +231,7 @@ impl Worker {
         commands: mpsc::UnboundedReceiver<Command>,
         subscribers: Vec<Subscriber>,
         publisher: Publisher,
+        searches: Handle,
     ) -> Self {
         Self {
             terminal,
@@ -205,11 +247,16 @@ impl Worker {
             typed: Typed::default(),
             pastes: Pastes::default(),
             pace: Pace::default(),
+            prompts: None,
+            searches,
             announce_search_at: None,
+            readers: VecDeque::new(),
             subscribers,
-            undelivered: Vec::new(),
+            undelivered: VecDeque::new(),
             log: None,
+            secrets: Vec::new(),
             waiting_log: None,
+            forwards: Forwards::default(),
             publisher,
             keep_alive: Some(KEEP_ALIVE),
             idle_text: None,
@@ -275,8 +322,9 @@ impl Worker {
                     Some(command) => self.handle_commands(command),
                     None => break,
                 },
-                delay = self.pace.piece_sent() => {
+                (delay, prompts) = self.pace.ready() => {
                     self.pace = Pace::Until(Instant::now() + delay);
+                    self.prompts = prompts.or(self.prompts.take());
                 }
                 () = no_longer_asked(&mut self.asking) => {
                     self.asking = None;
@@ -288,6 +336,7 @@ impl Worker {
                         self.log_changed(status);
                     }
                 }
+                () = self.forwards.changed() => self.publisher.forwards(&self.forwards),
                 event = next_event(&mut self.connection),
                     if self.undelivered.is_empty()
                         && self.log.as_ref().is_none_or(Log::has_room) => {
@@ -302,8 +351,9 @@ impl Worker {
                 }
                 () = sleep_until(wake_at.unwrap_or_else(Instant::now)),
                     if wake_at.is_some() => {}
-                // Last, so that the search only waits when there is something else to do.
-                () = yield_now(), if self.terminal.is_searching() => {}
+                // Last, so that these only wait when there is something else to do.
+                () = yield_now(),
+                    if self.terminal.is_searching() || !self.readers.is_empty() => {}
             }
             if self
                 .terminal
@@ -317,10 +367,14 @@ impl Worker {
             }
             self.send_if_quiet();
             self.search();
+            self.read_history();
             self.publish_if_due();
         }
         // Nobody is left to read this, but it records that the end was wanted.
         self.close(CloseReason::Requested);
+        while !self.readers.is_empty() {
+            self.read_history();
+        }
     }
 
     /// Handles `first` and every other command that is waiting. Only the last size counts, because
@@ -356,9 +410,11 @@ impl Worker {
                 if let Some(connection) = &self.connection {
                     connection.size.send_replace(window_size(size));
                 }
+                let row = self.terminal.cursor_row();
                 if let Some(log) = &self.log {
-                    log.resize(size, self.terminal.cursor_row());
+                    log.resize(size, row);
                 }
+                self.deliver(|| Heard::Resize(size, row));
                 self.mark_changed();
             }
             Command::Scroll(scroll) => {
@@ -381,6 +437,7 @@ impl Worker {
                     self.subscribers.push(subscriber);
                 }
             }
+            Command::Expect(listener) => self.listen(listener),
             Command::Answer(id, answer) => {
                 if let Some((_, sender)) = self.asking.take_if(|(asked, _)| *asked == id) {
                     self.publisher.question(None);
@@ -390,6 +447,14 @@ impl Worker {
             Command::SetLocalEcho(echo) => {
                 self.local_echo = echo;
                 self.update_echo();
+            }
+            Command::Hide(secret) => {
+                if !secret.text().is_empty() && !self.secrets.contains(&secret) {
+                    if let Some(log) = &self.log {
+                        log.hide(secret.clone());
+                    }
+                    self.secrets.push(secret);
+                }
             }
             Command::Echo(bytes) => {
                 if self.connection.is_some() {
@@ -416,6 +481,18 @@ impl Worker {
                 self.finish_log();
                 self.publisher.log(None);
             }
+            Command::AddForward(id, forward) => {
+                self.forwards.add(id, forward);
+                self.publisher.forwards(&self.forwards);
+            }
+            Command::RemoveForward(id) => {
+                self.forwards.remove(id);
+                self.publisher.forwards(&self.forwards);
+            }
+            Command::RestartForward(id) => {
+                self.forwards.restart(id);
+                self.publisher.forwards(&self.forwards);
+            }
             Command::Select(kind, at) => {
                 self.terminal.select(kind, at);
                 self.mark_changed();
@@ -434,6 +511,13 @@ impl Worker {
             }
             Command::Copy(sender) => {
                 let _ = sender.send(self.terminal.selected_text());
+            }
+            Command::ReadHistory(reader, secrets) => {
+                let _ = secrets.send(self.secrets.clone());
+                self.readers.push_back(reader);
+                if self.readers.len() == 1 {
+                    self.terminal.start_reading();
+                }
             }
             Command::Find(pattern) => self.find(pattern.as_ref()),
             Command::FindNext(direction) => {
@@ -469,6 +553,8 @@ impl Worker {
                 self.start_waiting_log();
                 self.publisher.status(Status::Open);
             }
+            Event::Forwarding(forwarder) => self.forwards.connected(forwarder),
+            Event::Files(files) => self.publisher.files(Some(files)),
             Event::Output(bytes) => {
                 self.start_waiting_log();
                 self.publisher.view.received.fetch_add(1, Ordering::Relaxed);
@@ -484,7 +570,7 @@ impl Worker {
                 if let Some(log) = &self.log {
                     log.output(bytes.clone());
                 }
-                self.deliver(bytes);
+                self.deliver(|| Heard::Output(bytes.clone()));
             }
             Event::Closed(reason) => self.close(reason),
         }
@@ -526,10 +612,33 @@ impl Worker {
         }
     }
 
+    /// Goes on with reading the history for a moment, if somebody wants it.
+    fn read_history(&mut self) {
+        let Some(reader) = self.readers.front() else {
+            return;
+        };
+        if !reader.is_closed() {
+            let until = Instant::now() + READING_SLICE;
+            let part = self.terminal.go_on_reading(until.into_std());
+            let is_last = part.is_last;
+            // This fails only when nobody wants it any more, which the next turn notices.
+            let _ = reader.send(part);
+            if !is_last {
+                return;
+            }
+        }
+        self.terminal.stop_reading();
+        self.readers.pop_front();
+        if !self.readers.is_empty() {
+            self.terminal.start_reading();
+        }
+    }
+
     fn start_waiting_log(&mut self) {
         if let Some(create) = self.waiting_log.take() {
             // A log that this replaces finishes by itself.
-            self.log = Some(Log::start(create, self.terminal.plain_text()));
+            let text = self.terminal.plain_text();
+            self.log = Some(Log::start(create, text, self.secrets.clone()));
         }
     }
 
@@ -573,6 +682,14 @@ impl Worker {
             self.end_pastes();
             return;
         };
+        // From before it is sent, so that a quick answer isn't missed.
+        let prompts = piece.prompt.then(|| {
+            self.prompts.take().unwrap_or_else(|| {
+                let (prompts, listener) = Expect::new(&self.searches);
+                self.listen(listener);
+                prompts
+            })
+        });
         let view = &self.publisher.view;
         if view.echoes.load(Ordering::Relaxed) {
             let log = self.log.as_ref();
@@ -586,7 +703,11 @@ impl Worker {
             let _ = connection.input.send(Input::Bytes(piece.bytes));
             let _ = connection.input.send(Input::Report(sent.clone()));
         }
-        self.pace = Pace::Sending(sent, piece.delay);
+        self.pace = Pace::Sending {
+            sent,
+            delay: piece.delay,
+            prompts,
+        };
         self.publisher.paste(&self.pastes);
     }
 
@@ -603,6 +724,7 @@ impl Worker {
         let ended = self.pastes.count();
         self.pastes = Pastes::default();
         self.pace = Pace::NotPasting;
+        self.prompts = None;
         self.publisher
             .view
             .pastes
@@ -682,16 +804,30 @@ impl Worker {
         }
     }
 
-    fn deliver(&mut self, bytes: Arc<[u8]>) {
-        self.subscribers
-            .retain(|subscriber| match subscriber.try_send(bytes.clone()) {
+    /// Without a connection there is no output to come, so this drops the listener.
+    fn listen(&mut self, listener: Listener) {
+        if self.connection.is_some() && listener.text.send(self.terminal.plain_text()).is_ok() {
+            self.subscribers.push(listener.output);
+        }
+    }
+
+    fn deliver(&mut self, heard: impl Fn() -> Heard) {
+        self.subscribers.retain(|subscriber| {
+            let waits = |(other, _): &(Subscriber, _)| other.same_channel(subscriber);
+            // A new size must not overtake the output before it.
+            let sent = match self.undelivered.iter().any(waits) {
+                true => Err(TrySendError::Full(heard())),
+                false => subscriber.try_send(heard()),
+            };
+            match sent {
                 Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(bytes)) => {
-                    self.undelivered.push((subscriber.clone(), bytes));
+                Err(TrySendError::Full(heard)) => {
+                    self.undelivered.push_back((subscriber.clone(), heard));
                     true
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
-            });
+                Err(TrySendError::Closed(_)) => false,
+            }
+        });
     }
 
     /// Closes the connection. The terminal stays, so the last screen can still be scrolled.
@@ -703,7 +839,10 @@ impl Worker {
         self.undelivered.clear();
         self.asking = None;
         self.publisher.question(None);
+        self.publisher.files(None);
         self.end_pastes();
+        self.forwards.disconnected();
+        self.publisher.forwards(&self.forwards);
         self.finish_log();
         // A failure stays, so that it is seen.
         if let Some(LogStatus::Writing(_)) = self.publisher.view.log.load().as_deref() {
@@ -765,15 +904,15 @@ async fn no_longer_asked(asking: &mut Option<(u64, oneshot::Sender<Answer>)>) {
 }
 
 /// Hands one waiting subscriber its output. Losing the race in `select!` loses no output.
-async fn deliver_next(undelivered: &mut Vec<(Subscriber, Arc<[u8]>)>) {
-    let Some((subscriber, bytes)) = undelivered.last() else {
+async fn deliver_next(undelivered: &mut VecDeque<(Subscriber, Heard)>) {
+    let Some((subscriber, _)) = undelivered.front() else {
         return pending().await;
     };
     // An error means the subscriber has gone.
-    if let Ok(permit) = subscriber.reserve().await {
-        permit.send(bytes.clone());
+    let permit = subscriber.clone().reserve_owned().await;
+    if let (Some((_, heard)), Ok(permit)) = (undelivered.pop_front(), permit) {
+        permit.send(heard);
     }
-    undelivered.pop();
 }
 
 pub(crate) fn window_size(size: Size) -> WindowSize {

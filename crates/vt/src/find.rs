@@ -85,19 +85,25 @@ struct Search {
 /// Both ends are part of the match.
 pub(crate) type Match = (Point, Point);
 
-impl Finder {
-    pub(crate) fn new(pattern: &Pattern) -> Result<Self, InvalidPattern> {
-        let text = match pattern.regex {
-            true => pattern.text.clone(),
-            false => regex::escape(&pattern.text),
+impl Pattern {
+    /// Makes it ready to use. Searching for it takes no longer than the text is long.
+    pub fn compile(&self) -> Result<Regex, InvalidPattern> {
+        let text = match self.regex {
+            true => self.text.clone(),
+            false => regex::escape(&self.text),
         };
-        let regex = RegexBuilder::new(&text)
-            .case_insensitive(!pattern.match_case)
+        RegexBuilder::new(&text)
+            .case_insensitive(!self.match_case)
             .size_limit(MAX_REGEX_BYTES)
             .build()
-            .map_err(|error| InvalidPattern(describe(&error)))?;
+            .map_err(|error| InvalidPattern(describe(&error)))
+    }
+}
+
+impl Finder {
+    pub(crate) fn new(pattern: &Pattern) -> Result<Self, InvalidPattern> {
         Ok(Self {
-            regex,
+            regex: pattern.compile()?,
             search: None,
         })
     }

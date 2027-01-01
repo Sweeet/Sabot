@@ -7,13 +7,14 @@ mod tab_groups;
 
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use engine::IdleText;
 use gpui::{
     AnyElement, App, AppContext as _, Axis, Context, CursorStyle, Div, DragMoveEvent, Entity,
-    EntityId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    EntityId, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, PlatformInput, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowDecorations,
     WindowOptions, div, prelude::FluentBuilder as _, px,
 };
@@ -22,21 +23,28 @@ use gpui_kit::base::dock::{
     DockArea, DockEvent, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IconName, TitleBar,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
 };
 use settings::SavedSession;
 
+use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
+use crate::credentials_panel::CredentialsPanel;
+use crate::files_panel::{FileBrowser, NoFiles};
+use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
+use crate::import_panel::{ImportEvent, ImportPanel};
+use crate::logins::{self, Logins};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
 use crate::saved::{self, Saved};
+use crate::saved_output::OutputSaver;
 use crate::session_tree::{SessionTree, TreeEvent};
 use crate::session_view::{SessionView, Used};
 use crate::settings_panel::{Dismiss, SettingsPanel};
-use crate::sidebar::{self, Section, sidebar};
+use crate::sidebar::{self, Section, header_button, sidebar};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 use crate::window_state::{self, WindowState};
@@ -105,6 +113,14 @@ struct Renaming {
     _events: Subscription,
 }
 
+/// What the icons at the bottom of the strip open.
+#[derive(Clone)]
+enum Panel {
+    Settings(Entity<SettingsPanel>),
+    Import(Entity<ImportPanel>),
+    Credentials(Entity<CredentialsPanel>),
+}
+
 pub struct Workspace {
     /// Holds the tab groups and how they share the space. It knows each tab as a panel.
     dock: Entity<DockArea>,
@@ -113,11 +129,17 @@ pub struct Workspace {
     /// The tab in use. There is one if there are any tabs, and its group shows it.
     current: Option<Entity<SessionView>>,
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
-    /// Only one of Quick Connect, this and the question is open.
-    settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// Only one of Quick Connect, this, the form below and the question is open.
+    settings: Option<(Panel, Subscription)>,
+    forward_form: Option<(Entity<ForwardForm>, Subscription)>,
     question: Option<Question>,
     renaming: Option<Renaming>,
     sessions: Entity<SessionTree>,
+    forwards: Entity<ForwardList>,
+    connect_bar: Entity<ConnectBar>,
+    /// For a tab without files beside it.
+    no_files: Entity<NoFiles>,
+    saver: Entity<OutputSaver>,
     menu_bar: Entity<MenuBar>,
     system_menus: Option<SystemMenus>,
     /// Hides everything else that can be hidden, until it is turned off or the window closes.
@@ -148,6 +170,7 @@ impl Workspace {
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<Saved>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Logins>(|_, cx| cx.notify()).detach();
         cx.observe_global::<WindowState>(|_, cx| cx.notify())
             .detach();
         // The user may come back from changing a file in an editor.
@@ -155,11 +178,19 @@ impl Workspace {
             if window.is_window_active() {
                 preferences::reload(cx);
                 saved::reload(cx);
+                logins::reload(cx);
             }
         })
         .detach();
         let sessions = cx.new(|cx| SessionTree::new(window, cx));
         cx.subscribe_in(&sessions, window, Self::tree_event)
+            .detach();
+        let saver = cx.new(|_| OutputSaver::default());
+        // The status bar makes room for it.
+        cx.observe(&saver, |_, _, cx| cx.notify()).detach();
+        let keys = shortcut(AppAction::ConnectBar).unwrap_or_default();
+        let connect_bar = cx.new(|cx| ConnectBar::new(sessions.clone(), keys, window, cx));
+        cx.subscribe_in(&connect_bar, window, Self::connect_bar_event)
             .detach();
         let look = Rc::new(TabGroups::new(cx.weak_entity()));
         let dock = cx.new(|cx| DockArea::new("terminals", None, window, cx).with_renderer(look));
@@ -178,6 +209,11 @@ impl Workspace {
             current: None,
             quick_connect: None,
             settings: None,
+            forward_form: None,
+            forwards: cx.new(|_| ForwardList::new()),
+            connect_bar,
+            no_files: cx.new(|_| NoFiles { why: "" }),
+            saver,
             question: None,
             renaming: None,
             menu_bar: cx.new(|_| MenuBar::new(workspace)),
@@ -190,7 +226,7 @@ impl Workspace {
         }
     }
 
-    fn active_view(&self) -> Option<&Entity<SessionView>> {
+    pub fn active_view(&self) -> Option<&Entity<SessionView>> {
         self.current.as_ref()
     }
 
@@ -396,8 +432,7 @@ impl Workspace {
         });
         match opened {
             Ok(()) => {
-                self.quick_connect = None;
-                self.settings = None;
+                self.uncover();
             }
             Err(error) => {
                 let problem = format!("Could not open \"{}\". {error}", session.name);
@@ -418,7 +453,71 @@ impl Workspace {
             TreeEvent::Edit { session, is_new } => {
                 self.edit_session((**session).clone(), *is_new, window, cx);
             }
+            TreeEvent::Import { file, folder } => {
+                let folder = folder.as_ref().map(ToString::to_string);
+                self.import(file.clone(), folder, window, cx);
+            }
             TreeEvent::Leave => self.enter_current(window, cx),
+        }
+    }
+
+    fn connect_bar_event(
+        &mut self,
+        _: &Entity<ConnectBar>,
+        event: &ConnectBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ConnectBarEvent::Open(id) => self.open_saved(id, window, cx),
+            ConnectBarEvent::Connect(connection) => {
+                match self.open((**connection).clone(), None, window, cx) {
+                    Ok(()) => self.uncover(),
+                    Err(error) => saved::show_problem(format!("Could not connect. {error}"), cx),
+                }
+            }
+            ConnectBarEvent::QuickConnect(address) => {
+                self.open_quick_connect(address, window, cx);
+            }
+            // By mouse. The shortcut has done this before.
+            ConnectBarEvent::Entered => {
+                if self.close_forms(cx) {
+                    self.go_to_connect_bar(window, cx);
+                }
+            }
+            ConnectBarEvent::Leave => self.leave_connect_bar(window, cx),
+        }
+    }
+
+    fn leave_connect_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.quick_connect {
+            Some((form, _)) => form.update(cx, |form, cx| form.focus(window, cx)),
+            None => self.enter_current(window, cx),
+        }
+    }
+
+    /// The list would cover them. A session that is being edited stays.
+    fn close_forms(&mut self, cx: &App) -> bool {
+        let edits =
+            |(form, _): &mut (Entity<QuickConnect>, Subscription)| form.read(cx).is_editing();
+        let edited = self.quick_connect.take_if(edits);
+        let covered = self.is_covered();
+        self.uncover();
+        self.quick_connect = edited;
+        covered
+    }
+
+    fn go_to_connect_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_forms(cx);
+        self.leave_current(window, cx);
+        (self.connect_bar).update(cx, |bar, cx| bar.focus(window, cx));
+    }
+
+    /// From the shortcut, which gives the keyboard back when it is already there.
+    fn toggle_connect_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.connect_bar.read(cx).has_keyboard(window, cx) {
+            true => self.leave_connect_bar(window, cx),
+            false => self.go_to_connect_bar(window, cx),
         }
     }
 
@@ -433,6 +532,10 @@ impl Workspace {
 
     fn shows_sidebar(&self, cx: &App) -> bool {
         window_state::get(cx).sidebar && !self.only_terminals
+    }
+
+    fn shows_files(&self, cx: &App) -> bool {
+        self.shows_sidebar(cx) && sidebar::is_open(FileBrowser::NAME, cx)
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -468,12 +571,16 @@ impl Workspace {
 
     /// Whether something in front of the terminals has the keyboard.
     fn is_covered(&self) -> bool {
-        self.quick_connect.is_some() || self.settings.is_some() || self.question.is_some()
+        self.quick_connect.is_some()
+            || self.settings.is_some()
+            || self.forward_form.is_some()
+            || self.question.is_some()
     }
 
     fn uncover(&mut self) {
         self.quick_connect = None;
         self.settings = None;
+        self.forward_form = None;
         self.question = None;
     }
 
@@ -508,6 +615,8 @@ impl Workspace {
         if self.current.as_ref() != Some(view) {
             self.leave_current(window, cx);
             self.current = Some(view.clone());
+            // It belongs to its tab.
+            self.forward_form = None;
             cx.notify();
         }
         view.update(cx, |view, cx| view.enter(window, cx));
@@ -565,6 +674,7 @@ impl Workspace {
                 .next()
                 .map(|group| group.tabs[group.shown].clone());
             self.current = next;
+            self.forward_form = None;
             self.enter_current(window, cx);
         }
         cx.notify();
@@ -707,12 +817,21 @@ impl Workspace {
     pub fn toggle_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_connect.is_some() {
             self.close_quick_connect(window, cx);
-            return;
+        } else {
+            self.open_quick_connect("", window, cx);
         }
+    }
+
+    fn open_quick_connect(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.make_room(window, cx);
+        let form = cx.new(|cx| QuickConnect::new(address, window, cx));
+        self.show_form(form, window, cx);
+    }
+
+    /// For a form or a panel, which covers the terminal. Only one is open.
+    fn make_room(&mut self, window: &Window, cx: &mut App) {
         self.leave_current(window, cx);
         self.uncover();
-        let form = cx.new(|cx| QuickConnect::new(window, cx));
-        self.show_form(form, window, cx);
     }
 
     fn edit_session(
@@ -722,8 +841,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_current(window, cx);
-        self.uncover();
+        self.make_room(window, cx);
         let form = cx.new(|cx| QuickConnect::edit(session, is_new, window, cx));
         self.show_form(form, window, cx);
     }
@@ -764,22 +882,88 @@ impl Workspace {
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        if matches!(self.settings, Some((Panel::Settings(_), _))) {
             self.close_settings(window, cx);
             return;
         }
-        self.leave_current(window, cx);
-        self.uncover();
+        self.make_room(window, cx);
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
         let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
             this.close_settings(window, cx);
         });
-        self.settings = Some((panel, dismissed));
+        self.settings = Some((Panel::Settings(panel), dismissed));
+        cx.notify();
+    }
+
+    /// Shows what is in a file, before any of it is saved.
+    fn import(
+        &mut self,
+        file: PathBuf,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.make_room(window, cx);
+        let panel = cx.new(|cx| ImportPanel::new(file, folder, window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.close_settings(window, cx);
+            if let ImportEvent::Imported { folder } = event {
+                window_state::change(|state| state.sidebar = true, cx);
+                sidebar::set_open(SessionTree::NAME, true, cx);
+                if let Some(folder) = folder {
+                    (this.sessions).update(cx, |sessions, cx| sessions.reveal(folder, cx));
+                }
+            }
+        });
+        self.settings = Some((Panel::Import(panel), events));
+        cx.notify();
+    }
+
+    fn toggle_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.settings, Some((Panel::Credentials(_), _))) {
+            self.close_settings(window, cx);
+            return;
+        }
+        self.make_room(window, cx);
+        let panel = cx.new(|cx| CredentialsPanel::new(window, cx));
+        let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
+            this.close_settings(window, cx);
+        });
+        self.settings = Some((Panel::Credentials(panel), dismissed));
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
+        self.enter_current(window, cx);
+    }
+
+    /// Asks for a port to forward through the current tab.
+    fn toggle_forward_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.forward_form.is_some() {
+            self.close_forward_form(window, cx);
+            return;
+        }
+        let Some(view) = self.active_view().cloned() else {
+            return;
+        };
+        self.make_room(window, cx);
+        let (name, is_saved) =
+            view.read_with(cx, |view, cx| (view.name().to_owned(), view.is_saved(cx)));
+        let form = cx.new(|cx| ForwardForm::new(name, is_saved, window, cx));
+        // It closes when another tab comes to the front.
+        let events = cx.subscribe_in(&form, window, move |this, _, event, window, cx| {
+            if let ForwardFormEvent::Add { forward, keep } = event {
+                view.update(cx, |view, cx| view.add_forward(forward.clone(), *keep, cx));
+            }
+            this.close_forward_form(window, cx);
+        });
+        self.forward_form = Some((form, events));
+        cx.notify();
+    }
+
+    fn close_forward_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forward_form = None;
         self.enter_current(window, cx);
     }
 
@@ -793,7 +977,7 @@ impl Workspace {
         }
     }
 
-    /// Something is wrong with the settings or the saved sessions.
+    /// Something is wrong with one of the files.
     fn problems(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let mut strips = vec![];
         if let Some(problem) = cx.global::<Preferences>().problem().cloned() {
@@ -810,6 +994,13 @@ impl Workspace {
                 .on_click(|_, _, cx| saved::dismiss_problem(cx));
             strips.push(problem_strip(problem, open, dismiss, cx));
         }
+        if let Some(problem) = cx.global::<Logins>().problem().cloned() {
+            let open = small_button("open-credentials-file", "Open credentials file")
+                .on_click(|_, _, cx| preferences::open_credentials_file(cx));
+            let dismiss = small_button("dismiss-credentials", "Dismiss")
+                .on_click(|_, _, cx| logins::dismiss_problem(cx));
+            strips.push(problem_strip(problem, open, dismiss, cx));
+        }
         strips
     }
 
@@ -818,7 +1009,7 @@ impl Workspace {
         let shown = self.shows_sidebar(cx);
         let theme = cx.theme();
         let (quiet, text) = (theme.muted_foreground, theme.foreground);
-        let button = |id, icon, color| {
+        let button = |id, icon: gpui_kit::assets::IconName, color| {
             Button::new(id)
                 .icon(Icon::new(icon).size(px(16.)).text_color(color))
                 .ghost()
@@ -826,7 +1017,7 @@ impl Workspace {
                 .tab_stop(false)
         };
         let color = if shown { text } else { quiet };
-        let sessions = button("sessions-icon", IconName::SquareTerminal, color)
+        let sessions = button("sessions-icon", IconName::SquareTerminal.into(), color)
             .when(shown, |button| button.bg(gpui::white().opacity(0.07)))
             .tooltip(with_keys(
                 "Sessions",
@@ -835,7 +1026,18 @@ impl Workspace {
             ))
             .accessibility_label("Sessions")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        let settings = button("settings", IconName::Settings, quiet)
+        let files_shown = self.shows_files(cx);
+        let color = if files_shown { text } else { quiet };
+        let files = button("files-icon", IconName::Folder.into(), color)
+            .when(files_shown, |button| button.bg(gpui::white().opacity(0.07)))
+            .tooltip("Files of the device")
+            .accessibility_label("Files")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)));
+        let credentials = button("credentials", gpui_kit::assets::IconName::KeyRound, quiet)
+            .tooltip("Credentials")
+            .accessibility_label("Credentials")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_credentials(window, cx)));
+        let settings = button("settings", IconName::Settings.into(), quiet)
             .tooltip(with_keys("Settings", AppAction::Settings, ""))
             .accessibility_label("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
@@ -851,20 +1053,89 @@ impl Workspace {
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
-            .child(sessions)
-            .child(settings)
+            .child(div().flex().flex_col().gap_1().child(sessions).child(files))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(credentials)
+                    .child(settings),
+            )
+    }
+
+    /// The files of the active tab.
+    fn files_section(&self, cx: &mut Context<Self>) -> Section {
+        let view = self.active_view().map(|view| view.read(cx));
+        let files = view.and_then(|view| view.files_beside().cloned());
+        let why = match view.map(SessionView::connection) {
+            Some(connection) if connection.is_files_only() => "This tab shows the files itself.",
+            Some(_) => "Only SSH connections have files.",
+            None => "Connect over SSH to see the files of a device.",
+        };
+        let (buttons, body) = match files {
+            Some(files) => (
+                files.update(cx, |files, cx| files.buttons(cx)),
+                files.into(),
+            ),
+            None => {
+                self.no_files.update(cx, |no_files, _| no_files.why = why);
+                (vec![], self.no_files.clone().into())
+            }
+        };
+        Section {
+            name: FileBrowser::NAME,
+            buttons,
+            body,
+            tall: true,
+        }
+    }
+
+    /// Opens the files beside the terminal and goes there, or folds them away.
+    fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shows_files(cx);
+        self.only_terminals = false;
+        window_state::change(|state| state.sidebar = true, cx);
+        sidebar::set_open(FileBrowser::NAME, !shown, cx);
+        if self.is_covered() {
+            return;
+        }
+        let files = (self.active_view()).and_then(|view| view.read(cx).files_beside().cloned());
+        match files {
+            Some(files) if !shown => {
+                self.leave_current(window, cx);
+                files.update(cx, |files, cx| files.focus(window, cx));
+            }
+            _ => self.enter_current(window, cx),
+        }
     }
 
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let width = self.shown_sidebar(window, cx)?;
         let sessions = Section {
             name: SessionTree::NAME,
-            buttons: self
-                .sessions
-                .update(cx, |sessions, cx| sessions.buttons(cx)),
+            buttons: (self.sessions)
+                .update(cx, |sessions, cx| sessions.buttons(cx))
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect(),
             body: self.sessions.clone().into(),
+            tall: true,
         };
-        let sections = sidebar(vec![sessions], cx);
+        let active = self.active_view().cloned();
+        self.forwards
+            .update(cx, |list, cx| list.show(active.as_ref(), cx));
+        let can_forward = active.is_some_and(|view| view.read(cx).can_forward());
+        let add = header_button("new-forward", IconName::Plus, "Forward a port")
+            .disabled(!can_forward)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_forward_form(window, cx)));
+        let forwards = Section {
+            name: ForwardList::NAME,
+            buttons: vec![add.into_any_element()],
+            body: self.forwards.clone().into(),
+            tall: false,
+        };
+        let sections = sidebar(vec![sessions, self.files_section(cx), forwards], cx);
         let (border, accent) = (cx.theme().border, cx.theme().ring);
         // Wider than the line that it is over, so that it can be grabbed.
         let edge = div()
@@ -893,41 +1164,7 @@ impl Workspace {
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let quiet = theme.muted_foreground;
-        let form = self.quick_connect.as_ref().map(|(form, _)| form.read(cx));
-        let is_connecting = form.is_some_and(|form| !form.is_editing());
-        let search = div()
-            .id("quick-connect-box")
-            .occlude()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .w(px(320.))
-            .h(px(20.))
-            .px_2()
-            .rounded(px(3.))
-            .border_1()
-            .border_color(if is_connecting {
-                theme.ring
-            } else {
-                theme.border
-            })
-            .bg(theme.button)
-            .text_color(quiet)
-            .hover(|style| style.bg(cx.theme().button_hover))
-            .cursor(CursorStyle::PointingHand)
-            .child(Icon::new(IconName::Search).xsmall())
-            .child(div().flex_1().child("Connect to an address or shell"))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .children(shortcut(AppAction::QuickConnect)),
-            )
-            // The title bar must not take the press for moving the window.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
+        let quiet = cx.theme().muted_foreground;
         let menus = match cfg!(target_os = "macos") {
             // The system shows them at the top of the screen.
             true => div().text_color(quiet).child("Sabot"),
@@ -967,7 +1204,7 @@ impl Workspace {
             .bg(cx.theme().background)
             .text_size(TEXT_SIZE)
             .child(div().flex().flex_1().child(menus))
-            .child(search)
+            .child(self.connect_bar.clone())
             .child(div().flex().flex_1().justify_end().child(layout));
         keeps_the_keyboard(div().flex_none().child(bar))
     }
@@ -1042,9 +1279,14 @@ impl Render for Workspace {
             None => self.nothing_open(cx),
         };
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
-        let panel = (self.settings.as_ref()).map(|(panel, _)| panel.clone().into_any_element());
+        let panel = (self.settings.as_ref()).map(|(panel, _)| match panel.clone() {
+            Panel::Settings(panel) => panel.into_any_element(),
+            Panel::Import(panel) => panel.into_any_element(),
+            Panel::Credentials(panel) => panel.into_any_element(),
+        });
+        let forward = (self.forward_form.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let question = self.question(cx).map(IntoElement::into_any_element);
-        let overlay = form.or(panel).or(question).map(|overlay| {
+        let overlay = form.or(panel).or(forward).or(question).map(|overlay| {
             div()
                 .absolute()
                 .top_0()
@@ -1066,6 +1308,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, Run(action): &Run, window, cx| {
                 this.run(*action, this.current.clone(), window, cx);
             }))
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // After a key, GPUI 0.3.0 takes nothing for hovered until the mouse moves, and
+                // files that are dragged in don't count. The drop would be lost.
+                if window.last_input_was_keyboard() {
+                    let moved = event.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+                    });
+                }
+            })
             .on_drag_move(cx.listener(|_, event: &DragMoveEvent<DraggedEdge>, _, cx| {
                 let width = event.event.position.x - STRIP_WIDTH;
                 let width = f32::from(width).clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
@@ -1094,12 +1346,16 @@ impl Render for Workspace {
                     .children(overlay),
             )
             .children(self.problems(cx))
-            .when(!self.only_terminals, |body| body.child(self.status_bar(cx)))
+            // It says where output was saved, also when everything else is hidden.
+            .when(
+                !self.only_terminals || !self.saver.read(cx).is_idle(),
+                |body| body.child(self.status_bar(cx)),
+            )
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
@@ -1111,19 +1367,21 @@ mod tests {
     };
 
     use super::actions::{
-        CLEAR_SCREEN_KEYS, FIND_KEYS, FIND_SESSION_KEYS, QUICK_CONNECT_KEYS, Tabs, main_key,
+        CLEAR_SCREEN_KEYS, CONNECT_KEYS, FIND_KEYS, FIND_SESSION_KEYS, QUICK_CONNECT_KEYS, Tabs,
+        main_key,
     };
     use super::tab_groups::BAR_HEIGHT;
     use super::*;
     use crate::connection::{Protocol, Settings};
     use crate::session_view::TabStatus;
 
-    fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    pub fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(Preferences::default());
             cx.set_global(Saved::default());
+            logins::set_fake(None, cx);
             cx.set_global(WindowState::default());
             theme::init(cx);
             crate::terminal_view::init(cx);
@@ -1580,12 +1838,24 @@ mod tests {
             let mut session = all.session("a").unwrap().clone();
             session.name = "lab-rtr-01".into();
             session.settings.local_echo = Some(settings::Echo::On);
+            session.folder = Some("f".into());
+            all.put_folder(settings::Folder {
+                id: "f".into(),
+                name: "Lab".into(),
+                parent: None,
+            });
             all.put_session(session);
         };
         cx.update(|_, cx| saved::change(rename, cx));
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(workspace.tabs[0].view.read(cx).name(), "lab-rtr-01");
+            let view = workspace.tabs[0].view.read(cx);
+            assert_eq!(view.name(), "lab-rtr-01");
+            // Files are named after it too.
+            let labels = view.labels(cx);
+            assert_eq!(labels.session.as_deref(), Some("lab-rtr-01"));
+            assert_eq!(labels.folders, ["Lab"]);
+            assert_eq!(labels.address, format!("127.0.0.1:{port}"));
         });
         // Reconnecting uses the session as it is now.
         drop(device);
@@ -1609,6 +1879,130 @@ mod tests {
         cx.simulate_keystrokes("ctrl-tab");
         cx.simulate_input("back");
         expect(&mut device, "back");
+    }
+
+    #[gpui::test]
+    fn the_title_bar_connects_to_sessions_and_addresses(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        save_device("a", "lab-rtr", "127.0.0.1", cx);
+        save_device("b", "lab-sw", "192.0.2.1", cx);
+        let with_port = move |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.settings.port = Some(address.port());
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(with_port, cx));
+        cx.run_until_parked();
+
+        // A click works as well as the shortcut, and the arrow keys go around.
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let middle = point(width / 2., TITLE_BAR_HEIGHT / 2.);
+        cx.simulate_click(middle, Modifiers::none());
+        cx.simulate_input("LAB");
+        cx.simulate_keystrokes("down up enter");
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_input("hi");
+        expect(&mut device, "hi");
+
+        // The address is surely one. SSH is first, and Telnet below it.
+        cx.simulate_keystrokes(CONNECT_KEYS);
+        cx.simulate_input(&address.to_string());
+        cx.simulate_keystrokes("down enter");
+        let mut other = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        cx.simulate_input("there");
+        expect(&mut other, "there");
+
+        // The row below the mouse. The first is SSH, and the third is Quick Connect.
+        cx.simulate_keystrokes(CONNECT_KEYS);
+        cx.simulate_input("device");
+        cx.run_until_parked();
+        let third = middle + point(px(0.), px(10. + 2. + 4. + 24. * 2.5));
+        cx.simulate_click(third, Modifiers::none());
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some()));
+        // Going to the box closes it, and Escape leads back to the terminal.
+        cx.simulate_keystrokes(CONNECT_KEYS);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_none()));
+        cx.simulate_input("typed here");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("again");
+        expect(&mut other, "again");
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.simulate_input("back");
+        expect(&mut device, "back");
+    }
+
+    #[gpui::test]
+    fn a_lost_connection_comes_back_by_itself(cx: &mut TestAppContext) {
+        use TabStatus::{Closed, Connected};
+
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        save_device("a", "rtr", "127.0.0.1", cx);
+        let reconnect = move |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.settings.port = Some(address.port());
+            session.settings.auto_reconnect = Some(true);
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(reconnect, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_saved("a", window, cx);
+        });
+        let device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[Connected], cx);
+
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[0].view.clone());
+        let is_waiting = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.is_waiting())
+        };
+        // Nobody answers the first try.
+        drop((device, listener));
+        wait_for(&workspace, &[Closed], cx);
+        assert!(is_waiting(cx));
+        let second = Duration::from_secs(1);
+        let pass = |seconds: usize, cx: &mut VisualTestContext| {
+            for _ in 0..seconds {
+                cx.executor().advance_clock(second);
+                cx.run_until_parked();
+            }
+        };
+        pass(4, cx);
+        assert!(is_waiting(cx));
+        pass(1, cx);
+        let started = Instant::now();
+        while !is_waiting(cx) {
+            assert!(started.elapsed() < Duration::from_secs(20), "it gave up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The device is back before the second one.
+        let listener = TcpListener::bind(address).unwrap();
+        pass(9, cx);
+        assert!(is_waiting(cx));
+        pass(1, cx);
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[Connected], cx);
+        cx.simulate_input("hi");
+        expect(&mut device, "hi");
+
+        // Stop leaves it closed, and so does closing it by hand.
+        drop(device);
+        wait_for(&workspace, &[Closed], cx);
+        view.update(cx, |view, cx| view.stop_trying(cx));
+        pass(100, cx);
+        assert_eq!(statuses(&workspace, cx), [Closed]);
+        view.update_in(cx, |view, window, cx| view.connect_again(window, cx));
+        let _device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[Connected], cx);
+        view.read_with(cx, |view, _| view.disconnect());
+        wait_for(&workspace, &[Closed], cx);
+        assert!(!is_waiting(cx));
     }
 
     #[gpui::test]
@@ -1694,6 +2088,103 @@ mod tests {
     }
 
     #[gpui::test]
+    fn forwards_are_added_saved_and_removed(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        // It never answers, so the forwards wait.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = SavedSession {
+            id: "a".into(),
+            name: "gateway".into(),
+            address: "127.0.0.1".into(),
+            settings: settings::SessionSettings {
+                port: Some(listener.local_addr().unwrap().port()),
+                forwards: Some(vec!["8080 to 192.0.2.1:80".parse().unwrap()]),
+                ..settings::SessionSettings::default()
+            },
+            ..SavedSession::default()
+        };
+        cx.update(|_, cx| saved::change(move |all| all.put_session(session.clone()), cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_saved("a", window, cx);
+        });
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[0].view.clone());
+        let wait_for_forwards = |expected: &[&str], cx: &mut VisualTestContext| {
+            let started = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let now: Vec<_> = view.read_with(cx, |view, _| {
+                    let all = view.forwards().iter();
+                    all.map(|known| crate::forwards::to_saved(&known.forward).to_string())
+                        .collect()
+                });
+                if now == expected {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{now:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for_forwards(&["8080 to 192.0.2.1:80"], cx);
+
+        let open_form = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.toggle_forward_form(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.forward_form.is_some())
+        };
+        open_form(cx);
+        cx.simulate_input("192.0.2.2");
+        cx.simulate_keystrokes("enter");
+        assert!(is_open(cx), "a target without a port was taken");
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        open_form(cx);
+        cx.simulate_input("https://192.0.2.2/login");
+        cx.simulate_keystrokes("enter");
+        assert!(!is_open(cx));
+        let both = ["8080 to 192.0.2.1:80", "any to 192.0.2.2:443"];
+        wait_for_forwards(&both, cx);
+
+        // Only what was asked for is saved.
+        let saved = |cx: &mut VisualTestContext| {
+            let forwards = sessions(cx).session("a").unwrap().settings.forwards.clone();
+            let forwards = forwards.into_iter().flatten();
+            forwards.map(|one| one.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(saved(cx), both[..1]);
+        let kept = crate::forwards::from_saved(&"device 90 to [::1]:90".parse().unwrap());
+        view.update(cx, |view, cx| view.add_forward(kept.unwrap(), true, cx));
+        assert_eq!(saved(cx), [both[0], "device 90 to [::1]:90"]);
+        let first = view.read_with(cx, |view, _| view.forwards()[0].id);
+        view.update(cx, |view, cx| view.remove_forward(first, cx));
+        assert_eq!(saved(cx), ["device 90 to [::1]:90"]);
+        wait_for_forwards(&["any to 192.0.2.2:443", "device 90 to [::1]:90"], cx);
+
+        // Editing the session keeps them.
+        workspace.update_in(cx, |workspace, window, cx| {
+            let session = cx
+                .global::<Saved>()
+                .sessions()
+                .session("a")
+                .unwrap()
+                .clone();
+            workspace.edit_session(session, false, window, cx);
+        });
+        cx.simulate_input("renamed");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sessions(cx).session("a").unwrap().name, "renamed");
+        assert_eq!(saved(cx), ["device 90 to [::1]:90"]);
+
+        // The form belongs to its tab.
+        open_form(cx);
+        run(AppAction::Close(Tabs::This), cx);
+        assert!(!is_open(cx));
+    }
+
+    #[gpui::test]
     fn the_sidebar_hides_and_gives_its_room_away(cx: &mut TestAppContext) {
         let (workspace, cx) = open_window(cx);
         let _device = connect(&workspace, cx);
@@ -1752,7 +2243,7 @@ mod tests {
         };
         let first: std::path::PathBuf = wait_for_log(true, cx);
         let name = first.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("127.0.0.1 20") && name.ends_with(".log"));
+        assert!(name.starts_with("127.0.0.1-") && name.contains(" 20") && name.ends_with(".log"));
         device.write_all(b"hello\r\n").unwrap();
         let started = Instant::now();
         while std::fs::read_to_string(&first).unwrap() != "hello\n" {
@@ -1772,6 +2263,79 @@ mod tests {
         wait_for(&workspace, &[TabStatus::Closed], cx);
         wait_for_log(false, cx);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    /// Chooses a file in `folder`, and returns it once it is there.
+    fn wait_until_saved(
+        workspace: &Entity<Workspace>,
+        folder: &std::path::Path,
+        cx: &mut VisualTestContext,
+    ) -> std::path::PathBuf {
+        let started = Instant::now();
+        while !cx.did_prompt_for_new_path() {
+            cx.run_until_parked();
+            assert!(started.elapsed() < Duration::from_secs(20), "no dialog");
+        }
+        cx.simulate_new_path_selection(|_| Some(folder.join("saved")));
+        loop {
+            cx.run_until_parked();
+            let saver = workspace.read_with(cx, |workspace, _| workspace.saver.clone());
+            if let Some(path) = saver.read_with(cx, |saver, _| saver.saved().map(Into::into)) {
+                return path;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "nothing saved");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn one_tab_or_all_can_be_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (workspace, cx) = open_window(cx);
+        let path = folder.path().join("logs").to_str().unwrap().to_owned();
+        let change = move |settings: &mut settings::Settings| settings.log.folder = path.clone();
+        cx.update(|_, cx| preferences::change(change, cx));
+        // Without a tab there is nothing to save.
+        run(AppAction::SaveOutput(Tabs::All), cx);
+        let mut devices: Vec<_> = (0..3).map(|_| connect(&workspace, cx)).collect();
+        for (index, device) in devices.iter_mut().enumerate() {
+            select(&workspace, index, cx);
+            let text = format!("{index}\r\n< ACT-USER::TEST:1::SECRET;\r\n");
+            print(&workspace, device, &text, &index.to_string(), cx);
+        }
+        let expected = |index: usize| format!("{index}\n< ACT-USER::TEST:1::****;\n");
+
+        workspace.update(cx, |workspace, cx| {
+            let tab = workspace.tabs[1].view.clone();
+            (workspace.saver).update(cx, |saver, cx| saver.save_one(&tab, cx));
+        });
+        let saved = wait_until_saved(&workspace, folder.path(), cx);
+        // Printing on a new screen left an empty line above it.
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert_eq!(text.trim_start(), expected(1));
+
+        // Into the same file.
+        workspace.update(cx, |workspace, cx| {
+            workspace.saver.update(cx, |saver, cx| saver.dismiss(cx));
+        });
+        cx.run_until_parked();
+        run(AppAction::SaveOutput(Tabs::All), cx);
+        let saved = wait_until_saved(&workspace, folder.path(), cx);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(saved).unwrap()).unwrap();
+        assert_eq!(zip.len(), 3);
+        for index in 0..3 {
+            let mut file = zip.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            assert!(
+                name.starts_with("127.0.0.1-") && name.ends_with(".txt"),
+                "{name}"
+            );
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            assert_eq!(text.trim_start(), expected(index));
+        }
+        let files = std::fs::read_dir(folder.path()).unwrap().count();
+        assert_eq!(files, 2, "a temporary file was left behind");
     }
 
     #[gpui::test]
@@ -2026,6 +2590,29 @@ mod tests {
         expect(&mut device, "first\rsecond\r");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+
+        // Now with the check box for prompts, which comes after the text and the two delays.
+        cx.simulate_keystrokes(keys);
+        for _ in 0..4 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("space");
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        let paste = match cfg!(target_os = "macos") {
+            true => "cmd-enter",
+            false => "ctrl-enter",
+        };
+        cx.simulate_keystrokes(paste);
+        expect(&mut device, "first\r");
+        device
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut early = [0];
+        assert!(device.read(&mut early).is_err(), "sent early: {early:?}");
+        device.write_all(b"\r\nr1# ").unwrap();
+        expect(&mut device, "second\r");
     }
 
     /// Sends a file like the menu does.
@@ -2066,6 +2653,17 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+
+        // A form that covers the terminal makes room for it.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_forward_form(window, cx);
+        });
+        run(AppAction::SendTextFile, cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.forward_form.is_none()));
+        cx.simulate_path_prompt_response(|_| Some(vec![file]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        expect(&mut device, "reload");
     }
 
     #[gpui::test]
@@ -2088,6 +2686,80 @@ mod tests {
         expect(&mut first, "\r");
         cx.simulate_keystrokes("ctrl-tab enter");
         expect(&mut second, "vlan 1\r");
+    }
+
+    /// Opens the menu beside the heading of the sessions and presses these keys.
+    fn sessions_menu(keys: &str, cx: &mut VisualTestContext) {
+        let width = cx.update(|_, cx| window_state::get(cx).sidebar_width);
+        let menu = point(STRIP_WIDTH + px(width - 15.), TITLE_BAR_HEIGHT + px(12.));
+        cx.simulate_click(menu, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_exported_folder_can_be_imported_again(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Lab devices.toml");
+        save_device("a", "lab-rtr", "192.0.2.1", cx);
+        save_device("b", "other", "192.0.2.2", cx);
+
+        // The second item exports everything.
+        sessions_menu("down down enter", cx);
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        cx.run_until_parked();
+
+        // The first one imports. Escape changes nothing.
+        let before = sessions(cx);
+        for key in ["escape", "enter"] {
+            sessions_menu("down enter", cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+            assert_eq!(sessions(cx), before);
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
+        }
+        let after = sessions(cx);
+        assert_eq!(after.sessions.len(), 4);
+        // It is named after the file.
+        assert_eq!(after.folders[0].name, "Lab devices");
+        assert_eq!(after.count_in(&after.folders[0].id), 2);
+
+        // Again, there is nothing to add, so Enter does nothing.
+        sessions_menu("down enter", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        assert_eq!(sessions(cx), after);
+        cx.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_imported_changes_nothing(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("notes.csv");
+        for text in ["", "one,two\nthree,four\n"] {
+            std::fs::write(&file, text).unwrap();
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.import(file.clone(), None, window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(sessions(cx), settings::Sessions::default());
+            assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        }
+        // The settings take the place of an import, and close from there.
+        run(AppAction::Settings, cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_some()));
+        run(AppAction::Settings, cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.settings.is_none()));
     }
 
     /// Waits for the screen of the tab in use.

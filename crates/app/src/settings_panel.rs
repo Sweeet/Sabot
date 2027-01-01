@@ -1,16 +1,17 @@
 //! The settings that people change often. The settings file has the rest.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{InputEvent, InputState},
 };
-use settings::{Backspace, Bell, CursorStyle, Settings, Terminal};
+use settings::{Backspace, Bell, CursorStyle, Log, Settings, Terminal};
 
+use crate::files_panel::{download_folder, open_download_folder};
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{choice_button, hint, row, small_input};
@@ -44,7 +45,9 @@ pub struct SettingsPanel {
     /// Empty until they are listed.
     installed: Vec<String>,
     font_error: Option<SharedString>,
-    _changes: [Subscription; 2],
+    log_name: Entity<InputState>,
+    log_name_error: Option<SharedString>,
+    _changes: [Subscription; 3],
 }
 
 impl EventEmitter<Dismiss> for SettingsPanel {}
@@ -57,6 +60,16 @@ impl SettingsPanel {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.use_typed_font(cx),
             InputEvent::Change => {
                 this.font_error = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        let name = cx.global::<Preferences>().log().file_name.clone();
+        let log_name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let named = cx.subscribe(&log_name, |this, _, event, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.use_typed_log_name(cx),
+            InputEvent::Change => {
+                this.log_name_error = None;
                 cx.notify();
             }
             _ => {}
@@ -78,7 +91,9 @@ impl SettingsPanel {
             font,
             installed: vec![],
             font_error: None,
-            _changes: [typed, changed],
+            log_name,
+            log_name_error: None,
+            _changes: [typed, named, changed],
         }
     }
 
@@ -92,6 +107,22 @@ impl SettingsPanel {
             Some(font) => preferences::change_font(font.clone(), cx),
             None => {
                 self.font_error = Some(format!("\"{typed}\" is not installed.").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn use_typed_log_name(&mut self, cx: &mut Context<Self>) {
+        let typed = self.log_name.read(cx).value().trim().to_owned();
+        if typed == cx.global::<Preferences>().log().file_name {
+            return;
+        }
+        match Log::check_file_name(&typed) {
+            Ok(()) => {
+                preferences::change(move |settings| settings.log.file_name = typed.clone(), cx);
+            }
+            Err(error) => {
+                self.log_name_error = Some(format!("The name {error}.").into());
                 cx.notify();
             }
         }
@@ -211,6 +242,55 @@ impl SettingsPanel {
             .child(choices)
             .child(open)
     }
+
+    fn downloads(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let folder = download_folder(cx).map(|folder| folder.display().to_string());
+        let change = small_button("change-download-folder", "Change")
+            .on_click(|_, _, cx| choose_download_folder(cx));
+        let open = small_button("open-download-folder", "Open folder")
+            .on_click(|_, _, cx| open_download_folder(cx));
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().truncate().children(folder))
+            .child(change)
+            .child(open)
+    }
+}
+
+fn choose_download_folder(cx: &mut App) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Choose".into()),
+    });
+    cx.spawn(async move |cx| {
+        // The outer error means that the app is closing.
+        let Ok(chosen) = chosen.await else {
+            return;
+        };
+        cx.update(|cx| match chosen {
+            Ok(paths) => {
+                if let Some(folder) = paths.and_then(|mut paths| paths.pop()) {
+                    let folder = folder.to_string_lossy().into_owned();
+                    let set = move |settings: &mut Settings| {
+                        settings.files.download_folder = folder.clone();
+                    };
+                    preferences::change(set, cx);
+                }
+            }
+            // Some Linux desktops have none.
+            Err(_) => preferences::show_problem(
+                "No folder picker opened. Set download_folder in the settings file.".into(),
+                cx,
+            ),
+        });
+    })
+    .detach();
 }
 
 impl Render for SettingsPanel {
@@ -239,7 +319,19 @@ impl Render for SettingsPanel {
         let logs = cx.global::<Preferences>().log().every_connection;
         let logs = self.logs(logs, cx);
         let highlights = self.highlights(cx);
+        let set_times = |settings: &mut Settings, on| settings.log.timestamps = on;
+        let times = cx.global::<Preferences>().log().timestamps;
+        let times = self.choices(&[("No", false), ("Yes", true)], times, set_times, cx);
+        let downloads = self.downloads(cx);
         let theme = cx.theme();
+        let log_hint = match &self.log_name_error {
+            Some(error) => div().text_color(theme.danger).child(error.clone()),
+            None => hint(
+                "{session}, {folder}, {address}, {date} and {time} are filled in. A / makes a \
+                 folder.",
+                cx,
+            ),
+        };
         let error = (self.font_error.clone()).map(|error| {
             let error = div().text_color(theme.danger).child(error);
             row("", cx).child(error)
@@ -271,6 +363,10 @@ impl Render for SettingsPanel {
             .child(row("Backspace", cx).child(backspace))
             .child(row("Highlights", cx).child(highlights))
             .child(row("Session log", cx).child(logs))
+            .child(row("Log name", cx).child(small_input(&self.log_name, "Log name")))
+            .child(row("", cx).child(log_hint))
+            .child(row("Time on lines", cx).child(times))
+            .child(row("Downloads", cx).child(downloads))
             .child(
                 div()
                     .flex()

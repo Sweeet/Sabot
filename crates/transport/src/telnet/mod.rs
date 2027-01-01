@@ -58,7 +58,7 @@ impl Telnet {
         };
         match stream {
             Ok(stream) => talk(stream, self, link).await,
-            Err(error) => CloseReason::Failed(error),
+            Err(error) => CloseReason::Lost(error),
         }
     }
 }

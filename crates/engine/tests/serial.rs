@@ -35,7 +35,7 @@ fn open(port: &str, mut settings: SerialSettings) -> Session {
 async fn wait_for_failure(session: &Session) -> String {
     wait_for_status(session, |status| matches!(status, Status::Closed(_))).await;
     match &*session.status() {
-        Status::Closed(CloseReason::Failed(reason)) => reason.clone(),
+        Status::Closed(CloseReason::Failed(reason) | CloseReason::Lost(reason)) => reason.clone(),
         status => panic!("unexpected status {status:?}"),
     }
 }

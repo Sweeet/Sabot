@@ -21,7 +21,7 @@ The layout follows VS Code.
 | Part | What it holds |
 | --- | --- |
 | Title bar | Menus, a centered box to find a session or type an address, layout buttons, window buttons |
-| Icon strip | Sessions, search, saved commands, logs. Settings at the bottom. Clicking the current icon hides the sidebar |
+| Icon strip | Sessions, search, saved commands, logs. Credentials and settings at the bottom. Clicking the current icon hides the sidebar |
 | Sidebar | Sections that fold: Sessions, Templates, Files, Port forwards. Sessions takes the free height, and folded sections sit at the bottom |
 | Terminals | Splits, each with its own tabs. A blue line marks the tab you are typing in |
 | Button bar | Saved commands, under the terminals. See [Button bar](#button-bar) |
@@ -42,8 +42,50 @@ Built in task 2.2.
 - **Pointing at a session** shows its address and notes.
 - **Deleting** asks at the bottom of the sidebar, and says how many sessions go with a folder.
 - **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it.
-- **Icon strip:** it has Sessions and the settings so far. The others come with their tasks.
-- **More sections:** `sidebar.rs` stacks and folds them. The first open one takes the free height, and each other open one is 200 high.
+- **Import and export:** the "…" beside the heading has both for all sessions, and a folder's right-click menu has them for that folder. Dropping a file on the list imports it. The import shows first what comes in, what doesn't and why.
+- **Icon strip:** it has Sessions, Files, credentials and the settings so far. The others come with their tasks.
+- **More sections:** `sidebar.rs` stacks and folds them. The first open one and the tall ones, such as Files, share the free height. Each other open one is 200 high.
+
+## Files
+
+Built in task 3.5. They are in the sidebar for the tab in use, or fill a tab that was opened without a terminal.
+
+- **Header:** up, refresh, and a "..." menu with upload, new folder, hidden files and the download folder. In a tab of its own, these are left of the path.
+- **Path:** below the header. It can be typed over, also with `~` or from the folder that is shown.
+- **Rows:** folders first, with a blue icon. The size is on the right, and a tab of its own also shows when a file changed. Pointing at a row shows the exact size and time.
+- **Mouse:** a double click opens a folder or downloads a file. Shift and Ctrl (Cmd on macOS) select several. Everything else is in the right-click menu. Files dropped on the list or on a folder are uploaded.
+- **Keys:** arrows, Enter, Backspace for up, F2 to rename, Delete, F5 to refresh, and Escape for the terminal. A letter goes to the next name that starts with it.
+- **Transfers** are at the bottom, with a 4 high bar, the amount, the speed and Cancel. Questions about files that are there already come up in the same place.
+- **Nothing to show** is one quiet line that says why.
+
+## Credentials
+
+Built in task 2.4. The key in the icon strip opens a panel where the settings open.
+
+- **The list** has a row for each credential, with its user name or "Key passphrase", and Edit and Delete.
+- **A saved password is never shown again.** When editing, an empty field says "Unchanged".
+- **Deleting** asks in the same place, and says how many sessions use the credential.
+- **One quiet line at the bottom** says where passwords are kept.
+- **In Quick Connect and the session editor,** "Credential" is a menu under the user name. If the credential has its own user name, the line there says that it is used instead.
+- **The login question** says when a saved password didn't work. "Keep this password until Sabot closes" is a check box under the field, off at first.
+
+## Port forwards in the sidebar
+
+Built in task 3.9. The section shows the forwards of the tab on screen.
+
+- **A row** has a mark, the port, an arrow and the target. The arrow points right when this computer listens, and left when the device does. The number at the right is how many connections are open.
+- **The mark** is filled green when the port is ready, hollow yellow while it starts, hollow red when it failed and hollow gray while the session isn't connected.
+- **A problem** is in red below its row.
+- **Double click** opens the browser, if the target's port is one that web pages use. The right-click menu also copies the address, tries again and removes.
+- **"+"** opens the form in the same place as Quick Connect. Its target field also takes the address of a web page.
+
+## The box in the title bar
+
+Built in task 2.6. It finds saved sessions and connects to an address. Ctrl+Shift+O (Cmd+O on macOS) goes there.
+
+- **The list** opens below it, 440 wide with rows 24 high. A session shows its name, its address and folders in quiet text, and how it connects. At most 8 are shown.
+- **Order:** the session with exactly this name or address, names that start with the text, other names, and the rest. Then the address with SSH and with Telnet, and Quick Connect last. Text that is surely an address goes before sessions that only contain it.
+- **Keys:** Up and Down choose, Enter takes the chosen row, which is the first one to start, and Escape goes back to the terminal.
 
 ## Tabs
 
@@ -85,6 +127,7 @@ Built in task 2.9. Each split is a tab group with its own tab bar.
 
 - **Left:** "Connected 01:12:40", counting up, or what the connection is doing instead. When two or more tabs have dropped, a link beside it reconnects them all.
 - **Right:** "SSH to 192.0.2.1", whether it is being logged, the terminal name, columns and rows, and the encoding.
+- **While output is saved,** its progress is on the left, also when the status bar is hidden otherwise.
 - The layout lock comes with task 3.8.
 
 ## Connection messages
@@ -94,12 +137,14 @@ Built in task 1.12. They are in a strip along the bottom of the terminal.
 - **A failure** has a red heading that says what went wrong, and one line below it that says what to do. Both together fit in a line or two.
 - **Details stay in the log,** behind a "Show log" button beside Reconnect. That includes lists of algorithms and errors from the system.
 - **A question** has a heading, one short line and its buttons.
+- **Waiting to reconnect** shows "Trying again in 12 s" in quiet text, with Stop and Try now.
+- **"Keep trying"** is beside Reconnect after a connection that may come back, and turns this on for that tab.
 
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
-- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel. A text file gets the same strip, with its name in the heading and Send instead of Paste.
-- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when sending takes longer than 0.3 seconds. A text file that can't be sent says why in the same place, in a red outline.
+- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, a check box to wait for a prompt after each line, Paste and Cancel. A text file gets the same strip, with its name in the heading and Send instead of Paste.
+- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when sending takes longer than 0.3 seconds, and says so if the next line waits for a prompt. A text file that can't be sent says why in the same place, in a red outline.
 
 ## Find
 
@@ -174,7 +219,8 @@ This saves the history a tab already holds, for when logging wasn't on. It is pa
 - **Several tabs:** a tab group or all open tabs save as one text file for each tab, in a single zip.
 - **File names** have the session name, address, date and time. Characters a system doesn't allow are replaced, and repeated names are numbered.
 - **Passwords are masked** as they are in session logs.
-- **It runs in the background,** with progress and Cancel, because full tabs can be large.
+- **It runs in the background,** with progress and Cancel at the right end of the tab bar, because full tabs can be large. Afterwards, "Show in folder" is there until it is dismissed.
+- **Where:** a dialog asks, and starts in the log folder.
 
 ## Session templates
 
@@ -243,6 +289,7 @@ One dark theme so far. The colors are our own, close to Arc Dark for the app and
 ## Building it
 
 - Movable panels are GPUI Kit's dock (decision 14). Implement `DockAreaRenderer` and `TabGroupRenderer` from `gpui_kit::base::dock` to draw the tabs and dividers this way.
+- GPUI Kit bundles only some of its icons. Others have to be listed in `icons.rs`, or nothing is drawn.
 - The icon strip and sidebar are our own views, not dock panels.
 - To turn ligatures off, set `FontFeatures::disable_ligatures()` on the terminal font.
 - The settings open from the gear in the icon strip, or with Ctrl+Comma. The panel holds what people change often, and the settings file has the rest.

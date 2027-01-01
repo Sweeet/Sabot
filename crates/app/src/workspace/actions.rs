@@ -27,6 +27,8 @@ pub enum AppAction {
     Disconnect(Tabs),
     Close(Tabs),
     CloseDisconnected(Tabs),
+    /// One tab into a text file, and several into a zip.
+    SaveOutput(Tabs),
     CloneTab,
     RenameTab,
     ToggleLog,
@@ -45,18 +47,23 @@ pub enum AppAction {
     Reset,
     SendBreak,
     OpenWebPage,
+    ForwardPort,
     ZoomIn,
     ZoomOut,
     ResetZoom,
 
     QuickConnect,
+    /// The box in the title bar.
+    ConnectBar,
     FindSession,
     Settings,
+    Credentials,
     NewWindow,
     CloseWindow,
     /// Only in the menu bar of macOS. Elsewhere, the app ends with its last window.
     Quit,
     ToggleSidebar,
+    ToggleFiles,
     OnlyTerminals,
     FullScreen,
     NextTab,
@@ -107,6 +114,7 @@ macro_rules! shift_key {
 }
 
 pub const QUICK_CONNECT_KEYS: &str = shift_key!("k");
+pub const CONNECT_KEYS: &str = shift_key!("o");
 pub const FIND_KEYS: &str = shift_key!("f");
 pub const CLEAR_SCREEN_KEYS: &str = shift_key!("l");
 /// Devices get Ctrl+E without Shift.
@@ -124,6 +132,7 @@ const FULL_SCREEN_KEYS: &str = if cfg!(target_os = "macos") {
 /// The first one of an action is the one that menus show.
 const KEYS: &[(&str, AppAction)] = &[
     (QUICK_CONNECT_KEYS, AppAction::QuickConnect),
+    (CONNECT_KEYS, AppAction::ConnectBar),
     (FIND_SESSION_KEYS, AppAction::FindSession),
     (shift_key!("n"), AppAction::NewWindow),
     (shift_key!("w"), AppAction::Close(Tabs::This)),
@@ -186,7 +195,8 @@ impl AppAction {
             Self::Reconnect(tabs)
             | Self::Disconnect(tabs)
             | Self::Close(tabs)
-            | Self::CloseDisconnected(tabs) => Some(tabs),
+            | Self::CloseDisconnected(tabs)
+            | Self::SaveOutput(tabs) => Some(tabs),
             _ => None,
         }
     }
@@ -206,6 +216,9 @@ impl AppAction {
             Self::Disconnect(Tabs::Right) | Self::Close(Tabs::Right) => "Tabs to the right…",
             Self::CloseDisconnected(Tabs::All) => "Close all disconnected tabs",
             Self::CloseDisconnected(_) => "Close disconnected tabs",
+            Self::SaveOutput(Tabs::This) => "Save output to file",
+            Self::SaveOutput(Tabs::All) => "Save output of all tabs",
+            Self::SaveOutput(_) => "Save output of these tabs",
             Self::CloneTab => "Clone tab",
             Self::RenameTab => "Rename…",
             Self::ToggleLog => "Start logging",
@@ -225,16 +238,20 @@ impl AppAction {
             Self::Reset => "Reset terminal",
             Self::SendBreak => "Send break",
             Self::OpenWebPage => "Open web page of this device",
+            Self::ForwardPort => "Forward a port…",
             Self::ZoomIn => "Larger text",
             Self::ZoomOut => "Smaller text",
             Self::ResetZoom => "Normal text size",
             Self::QuickConnect => "Quick Connect",
+            Self::ConnectBar => "Find or connect",
             Self::FindSession => "Find a session",
             Self::Settings => "Settings",
+            Self::Credentials => "Credentials",
             Self::NewWindow => "New window",
             Self::CloseWindow => "Close window",
             Self::Quit => "Quit Sabot",
             Self::ToggleSidebar => "Sidebar",
+            Self::ToggleFiles => "Files of the device",
             Self::OnlyTerminals => "Only the terminals",
             Self::FullScreen => "Full screen",
             Self::NextTab => "Next tab",
@@ -313,6 +330,7 @@ impl Workspace {
         tabs.retain(|tab| {
             let closed = tab.read(cx).tab_status() == TabStatus::Closed;
             match action {
+                AppAction::SaveOutput(_) => tab.read(cx).has_terminal(),
                 AppAction::Reconnect(_) | AppAction::CloseDisconnected(_) => closed,
                 AppAction::Disconnect(_) => !closed,
                 _ => true,
@@ -352,21 +370,30 @@ impl Workspace {
             } else if number == 0 && view.is_some() {
                 choice.hint = Some(match action {
                     AppAction::Reconnect(_) => "already connected".into(),
+                    AppAction::SaveOutput(_) => "no terminal".into(),
                     _ => "not connected".into(),
                 });
+            }
+            if let AppAction::SaveOutput(_) = action
+                && self.saver.read(cx).is_busy()
+            {
+                choice.enabled = false;
+                choice.hint = Some("already saving".into());
             }
             return choice;
         }
         match action {
-            AppAction::CloneTab
-            | AppAction::RenameTab
-            | AppAction::Find
+            AppAction::CloneTab | AppAction::RenameTab => choice.enabled = view.is_some(),
+            AppAction::Find
             | AppAction::SelectAll
             | AppAction::CopyAll
             | AppAction::Reset
             | AppAction::ZoomIn
             | AppAction::ZoomOut
-            | AppAction::ResetZoom => choice.enabled = view.is_some(),
+            | AppAction::ResetZoom => {
+                choice.enabled = view.is_some_and(SessionView::has_terminal);
+            }
+            AppAction::ForwardPort => choice.enabled = view.is_some_and(SessionView::can_forward),
             AppAction::ToggleLog => {
                 choice.enabled = view.is_some_and(SessionView::is_open);
                 if view.is_some_and(|view| view.log_path().is_some()) {
@@ -397,6 +424,7 @@ impl Workspace {
             }
             AppAction::NextGroup => choice.enabled = self.groups(cx).len() > 1,
             AppAction::ToggleSidebar => choice.checked = self.shows_sidebar(cx),
+            AppAction::ToggleFiles => choice.checked = self.shows_files(cx),
             AppAction::OnlyTerminals => choice.checked = self.only_terminals,
             AppAction::FullScreen => choice.checked = window.is_fullscreen(),
             _ => {}
@@ -453,6 +481,15 @@ impl Workspace {
                     tab.read(cx).disconnect();
                 }
             }
+            AppAction::SaveOutput(Tabs::This) => {
+                for tab in tabs {
+                    self.saver.update(cx, |saver, cx| saver.save_one(tab, cx));
+                }
+            }
+            AppAction::SaveOutput(_) => {
+                let tabs = tabs.iter().map(Entity::downgrade).collect();
+                self.saver.update(cx, |saver, cx| saver.save_all(tabs, cx));
+            }
             _ => self.close(tabs, window, cx),
         }
     }
@@ -467,12 +504,16 @@ impl Workspace {
         match action {
             AppAction::OpenLogFolder => session_log::open_folder(cx),
             AppAction::QuickConnect => self.toggle_quick_connect(window, cx),
+            AppAction::ConnectBar => self.toggle_connect_bar(window, cx),
             AppAction::FindSession => self.find_session(window, cx),
             AppAction::Settings => self.toggle_settings(window, cx),
+            AppAction::Credentials => self.toggle_credentials(window, cx),
             AppAction::NewWindow => crate::open_window(None, false, cx),
             AppAction::CloseWindow => window.remove_window(),
             AppAction::Quit => cx.quit(),
             AppAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+            AppAction::ToggleFiles => self.toggle_files(window, cx),
+            AppAction::ForwardPort => self.toggle_forward_form(window, cx),
             AppAction::OnlyTerminals => self.toggle_only_terminals(window, cx),
             AppAction::FullScreen => window.toggle_fullscreen(),
             AppAction::NextTab => self.select_next(1, window, cx),
@@ -509,6 +550,11 @@ impl Workspace {
             }
             AppAction::Clear(what) => view.read(cx).clear(what),
             AppAction::SendTextFile => {
+                // The preview takes the keyboard, so nothing may cover it.
+                if self.is_covered() {
+                    self.uncover();
+                    self.enter_current(window, cx);
+                }
                 view.update(cx, |view, cx| view.choose_text_file(window, cx));
             }
             AppAction::Reset => view.read(cx).reset(),
