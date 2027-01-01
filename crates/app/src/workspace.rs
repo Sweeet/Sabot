@@ -1844,7 +1844,7 @@ mod tests {
         let width = cx.update(|window, _| window.viewport_size().width);
         let menu = point(width - px(15.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.);
         cx.simulate_click(menu, Modifiers::none());
-        cx.simulate_keystrokes("up enter");
+        cx.simulate_keystrokes("up up enter");
         cx.simulate_path_prompt_response(|_| Some(vec![path.into()]));
         cx.run_until_parked();
     }
