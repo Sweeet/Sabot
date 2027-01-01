@@ -1279,7 +1279,7 @@ mod tests {
             // Ours are on top. They must be keys that devices have no use for.
             crate::workspace::init(cx);
             let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
-            assert_eq!(ours.len(), 11, "{ours:?}");
+            assert_eq!(ours.len(), 12, "{ours:?}");
         });
     }
 }

@@ -1,0 +1,326 @@
+//! The saved sessions in the order they are shown, and the filter.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::SharedString;
+use settings::{Protocol, Sessions};
+
+/// Prepared once after each change, so that filtering only compares text.
+#[derive(Default)]
+pub struct Tree {
+    folders: Vec<Node>,
+    sessions: Vec<Node>,
+    /// What each folder holds, in order. `None` stands for the top.
+    inside: HashMap<Option<SharedString>, Inside>,
+}
+
+#[derive(Default)]
+struct Inside {
+    folders: Vec<usize>,
+    sessions: Vec<usize>,
+}
+
+struct Node {
+    id: SharedString,
+    name: SharedString,
+    parent: Option<SharedString>,
+    /// Everything that the filter looks at, in lower case.
+    words: String,
+    label: &'static str,
+    details: SharedString,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: SharedString,
+    pub name: SharedString,
+    /// The folder that it is in.
+    pub parent: Option<SharedString>,
+    pub depth: usize,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Folder {
+        open: bool,
+    },
+    Session {
+        /// How it connects.
+        label: &'static str,
+        /// The address, and the notes below it.
+        details: SharedString,
+    },
+}
+
+impl Tree {
+    pub fn new(saved: &Sessions) -> Self {
+        let mut tree = Self::default();
+        let parents: HashMap<&str, _> = (saved.folders.iter())
+            .map(|folder| (folder.id.as_str(), folder))
+            .collect();
+        let mut paths = HashMap::new();
+        for folder in &saved.folders {
+            let way_up = std::iter::successors(Some(folder), |folder| {
+                parents.get(folder.parent.as_deref()?).copied()
+            });
+            let path = way_up.take(parents.len()).map(|folder| &*folder.name);
+            let path = path.collect::<Vec<_>>().join("\n").to_lowercase();
+            paths.insert(folder.id.as_str(), path.clone());
+            tree.folders.push(Node {
+                id: folder.id.clone().into(),
+                name: folder.name.clone().into(),
+                parent: folder.parent.clone().map(Into::into),
+                words: path,
+                label: "",
+                details: SharedString::default(),
+            });
+        }
+        for session in &saved.sessions {
+            let user = session.settings.user.as_deref().unwrap_or_default();
+            let folder = session.folder.as_deref();
+            let path = folder.and_then(|folder| paths.get(folder));
+            let words = [&*session.name, &session.address, user, &session.notes].join("\n");
+            let mut details = session.address.clone();
+            if !session.notes.is_empty() {
+                details = format!("{details}\n{}", session.notes);
+            }
+            tree.sessions.push(Node {
+                id: session.id.clone().into(),
+                name: session.name.clone().into(),
+                parent: session.folder.clone().map(Into::into),
+                words: words.to_lowercase() + "\n" + path.map_or("", |path| path),
+                label: label(session.settings.protocol.unwrap_or_default()),
+                details: details.into(),
+            });
+        }
+        for index in in_order(&tree.folders) {
+            let parent = tree.folders[index].parent.clone();
+            tree.inside.entry(parent).or_default().folders.push(index);
+        }
+        for index in in_order(&tree.sessions) {
+            let parent = tree.sessions[index].parent.clone();
+            tree.inside.entry(parent).or_default().sessions.push(index);
+        }
+        tree
+    }
+
+    /// The rows to show. With a filter, only what has all of its words, and every folder is open.
+    pub fn rows(&self, open: &HashSet<SharedString>, filter: &str) -> Vec<Row> {
+        let filter = filter.to_lowercase();
+        let words: Vec<&str> = filter.split_whitespace().collect();
+        let mut rows = vec![];
+        self.add_rows(None, 0, open, &words, &mut rows);
+        rows
+    }
+
+    fn add_rows(
+        &self,
+        folder: Option<SharedString>,
+        depth: usize,
+        open: &HashSet<SharedString>,
+        words: &[&str],
+        rows: &mut Vec<Row>,
+    ) {
+        let Some(inside) = self.inside.get(&folder) else {
+            return;
+        };
+        let matches = |node: &Node| words.iter().all(|word| node.words.contains(word));
+        for folder in inside.folders.iter().map(|index| &self.folders[*index]) {
+            let open_now = !words.is_empty() || open.contains(&folder.id);
+            let place = rows.len();
+            rows.push(Row {
+                id: folder.id.clone(),
+                name: folder.name.clone(),
+                parent: folder.parent.clone(),
+                depth,
+                kind: Kind::Folder { open: open_now },
+            });
+            if open_now {
+                self.add_rows(Some(folder.id.clone()), depth + 1, open, words, rows);
+            }
+            if rows.len() == place + 1 && !matches(folder) {
+                rows.pop();
+            }
+        }
+        let sessions = inside.sessions.iter().map(|index| &self.sessions[*index]);
+        rows.extend(sessions.filter(|node| matches(node)).map(|node| Row {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            parent: node.parent.clone(),
+            depth,
+            kind: Kind::Session {
+                label: node.label,
+                details: node.details.clone(),
+            },
+        }));
+    }
+}
+
+fn label(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Ssh => "SSH",
+        Protocol::Telnet => "Telnet",
+        Protocol::Serial => "Serial",
+    }
+}
+
+/// Indexes, sorted by name.
+fn in_order(nodes: &[Node]) -> Vec<usize> {
+    let mut indexes: Vec<usize> = (0..nodes.len()).collect();
+    indexes.sort_by_cached_key(|index| sort_key(&nodes[*index].name));
+    indexes
+}
+
+/// Numbers come before letters, and sort by their value.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    /// How many digits there are, without zeros in front, and then the digits. That works for
+    /// numbers of any length.
+    Number(usize, String),
+    Text(String),
+}
+
+/// Sorts `rtr-2` before `rtr-10`, and capitals like small letters.
+pub fn sort_key(name: &str) -> impl Ord + use<> {
+    let name = name.to_lowercase();
+    let mut parts = vec![];
+    let mut rest = name.as_str();
+    while let Some(first) = rest.chars().next() {
+        let is_number = first.is_ascii_digit();
+        let end = rest.find(|char: char| char.is_ascii_digit() != is_number);
+        let (part, after) = rest.split_at(end.unwrap_or(rest.len()));
+        parts.push(if is_number {
+            let digits = part.trim_start_matches('0');
+            Part::Number(digits.len(), digits.into())
+        } else {
+            Part::Text(part.into())
+        });
+        rest = after;
+    }
+    // Names that differ only in zeros or capitals still have one order.
+    (parts, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use settings::{Folder, SavedSession, SessionSettings};
+
+    use super::*;
+
+    fn folder(id: &str, parent: Option<&str>) -> Folder {
+        Folder {
+            id: id.into(),
+            name: id.to_uppercase(),
+            parent: parent.map(Into::into),
+        }
+    }
+
+    fn session(name: &str, folder: Option<&str>, address: &str) -> SavedSession {
+        SavedSession {
+            id: name.into(),
+            name: name.into(),
+            folder: folder.map(Into::into),
+            address: address.into(),
+            ..SavedSession::default()
+        }
+    }
+
+    fn example() -> Sessions {
+        let mut server = session("server", None, "web.example");
+        server.notes = "Runs the Backups".into();
+        server.settings = SessionSettings {
+            user: Some("ops".into()),
+            ..SessionSettings::default()
+        };
+        Sessions {
+            folders: vec![
+                folder("lab", None),
+                folder("rack", Some("lab")),
+                folder("core", None),
+            ],
+            sessions: vec![
+                session("rtr-10", Some("rack"), "192.0.2.10"),
+                session("Rtr-2", Some("rack"), "192.0.2.2"),
+                server,
+                session("switch", Some("lab"), "192.0.2.30"),
+            ],
+        }
+    }
+
+    /// Names, indented by their depth.
+    fn shown(tree: &Tree, open: &[&'static str], filter: &str) -> Vec<String> {
+        let open = open.iter().map(|id| SharedString::from(*id)).collect();
+        (tree.rows(&open, filter).iter())
+            .map(|row| " ".repeat(row.depth) + &row.name)
+            .collect()
+    }
+
+    #[test]
+    fn folders_come_first_and_numbers_sort_by_value() {
+        let tree = Tree::new(&example());
+        assert_eq!(shown(&tree, &[], ""), ["CORE", "LAB", "server"]);
+        assert_eq!(
+            shown(&tree, &["lab", "rack"], ""),
+            [
+                "CORE", "LAB", " RACK", "  Rtr-2", "  rtr-10", " switch", "server"
+            ]
+        );
+        // An open folder in a closed one.
+        assert_eq!(shown(&tree, &["rack"], ""), ["CORE", "LAB", "server"]);
+
+        let mut names = ["b", "a10", "A2", "a02", "a", "10", "9", "a2b"];
+        names.sort_by_cached_key(|name| sort_key(name));
+        assert_eq!(names, ["9", "10", "a", "a02", "A2", "a2b", "a10", "b"]);
+    }
+
+    #[test]
+    fn every_word_of_the_filter_has_to_match() {
+        let tree = Tree::new(&example());
+        let everything = ["LAB", " RACK", "  Rtr-2", "  rtr-10"];
+        for (filter, expected) in [
+            ("RTR", &everything[..]),
+            ("rack rtr", &everything),
+            ("rtr 2.10 lab", &["LAB", " RACK", "  rtr-10"]),
+            ("backups", &["server"]),
+            ("ops web", &["server"]),
+            // A folder without any session in it can be found too.
+            ("core", &["CORE"]),
+            ("switch rack", &[]),
+            ("  ", &["CORE", "LAB", "server"]),
+        ] {
+            assert_eq!(shown(&tree, &[], filter), expected, "{filter:?}");
+        }
+    }
+
+    /// Fast enough to do it again for each key, which leaves no gap while typing.
+    #[test]
+    #[ignore = "speed check"]
+    fn speed_of_filtering() {
+        let folders = (0..100).map(|index| folder(&format!("site {index}"), None));
+        let sessions = (0..10_000).map(|index| {
+            let site = format!("site {}", index % 100);
+            let address = format!("192.0.2.{}", index % 250);
+            session(&format!("device-{index}"), Some(&site), &address)
+        });
+        let saved = Sessions {
+            folders: folders.collect(),
+            sessions: sessions.collect(),
+        };
+        let started = Instant::now();
+        let tree = Tree::new(&saved);
+        println!("preparing 10,000 sessions: {:?}", started.elapsed());
+        let fastest = (0..20)
+            .map(|_| {
+                let started = Instant::now();
+                assert_eq!(tree.rows(&HashSet::new(), "device site 999").len(), 20);
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
+        println!("filtering 10,000 sessions: {fastest:?}");
+        assert!(fastest.as_millis() < 8, "{fastest:?}");
+    }
+}

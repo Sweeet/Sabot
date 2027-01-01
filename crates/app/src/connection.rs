@@ -2,11 +2,17 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use engine::{
-    Agent, Enter, IdleText, KnownHosts, LocalEcho, LocalShell, LoginKey, Serial, SerialSettings,
-    Session, ShellNamed, Size, Ssh, SshAddress, SshSettings, Telnet, TelnetAddress, TerminalName,
-    Transport, create_terminal,
+    Agent, DataBits, Enter, FlowControl, IdleText, KnownHosts, LocalEcho, LocalShell, LoginKey,
+    Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh, SshAddress, SshSettings,
+    StopBits, Telnet, TelnetAddress, TerminalName, Transport, create_terminal,
+};
+
+use settings::{
+    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol as SavedProtocol, SavedSession,
+    SessionSettings,
 };
 
 use crate::serial;
@@ -98,11 +104,183 @@ impl Settings {
     }
 }
 
+/// Without a time in the file.
+pub const IDLE_MINUTES: u32 = 5;
+
+/// Two ways to write the same choice: as the engine has it, and as the sessions file does.
+fn other<A: PartialEq + Copy, B: Copy>(pairs: &[(A, B)], value: A) -> Option<B> {
+    (pairs.iter())
+        .find(|(choice, _)| *choice == value)
+        .map(|(_, other)| *other)
+}
+
+fn swapped<A: Copy, B: Copy, const N: usize>(pairs: [(A, B); N]) -> [(B, A); N] {
+    pairs.map(|(a, b)| (b, a))
+}
+
+const PROTOCOLS: [(Protocol, SavedProtocol); 3] = [
+    (Protocol::Ssh, SavedProtocol::Ssh),
+    (Protocol::Telnet, SavedProtocol::Telnet),
+    (Protocol::Serial, SavedProtocol::Serial),
+];
+const ECHOES: [(LocalEcho, Echo); 3] = [
+    (LocalEcho::Auto, Echo::Auto),
+    (LocalEcho::On, Echo::On),
+    (LocalEcho::Off, Echo::Off),
+];
+const ENTERS: [(Enter, EnterKey); 2] = [
+    (Enter::CarriageReturn, EnterKey::Cr),
+    (Enter::WithLineFeed, EnterKey::Crlf),
+];
+const DATA_BITS: [(DataBits, u8); 4] = [
+    (DataBits::Five, 5),
+    (DataBits::Six, 6),
+    (DataBits::Seven, 7),
+    (DataBits::Eight, 8),
+];
+const PARITIES: [(Parity, ParityBit); 3] = [
+    (Parity::None, ParityBit::None),
+    (Parity::Even, ParityBit::Even),
+    (Parity::Odd, ParityBit::Odd),
+];
+const STOP_BITS: [(StopBits, u8); 2] = [(StopBits::One, 1), (StopBits::Two, 2)];
+const FLOWS: [(FlowControl, Flow); 3] = [
+    (FlowControl::None, Flow::None),
+    (FlowControl::Hardware, Flow::Hardware),
+    (FlowControl::Software, Flow::Software),
+];
+
+impl From<&SessionSettings> for Settings {
+    /// What the session leaves out has its default.
+    fn from(saved: &SessionSettings) -> Self {
+        let default = Self::default();
+        let key = match saved.key.unwrap_or_default() {
+            KeyFrom::Agent => LoginKey::Agent,
+            KeyFrom::None => LoginKey::None,
+            KeyFrom::File => LoginKey::File(typed_path(saved.key_file.as_deref().unwrap_or(""))),
+        };
+        let serial = default.serial;
+        let after = saved.idle_minutes.unwrap_or(IDLE_MINUTES);
+        Self {
+            protocol: (saved.protocol)
+                .and_then(|protocol| other(&swapped(PROTOCOLS), protocol))
+                .unwrap_or_default(),
+            port: saved.port,
+            user: saved.user.clone(),
+            ssh: SshSettings {
+                old_algorithms: saved.old_algorithms.unwrap_or_default(),
+                key,
+                ..default.ssh
+            },
+            local_echo: (saved.local_echo)
+                .and_then(|echo| other(&swapped(ECHOES), echo))
+                .unwrap_or_default(),
+            enter: (saved.enter)
+                .and_then(|enter| other(&swapped(ENTERS), enter))
+                .unwrap_or_default(),
+            serial: SerialSettings {
+                baud_rate: saved.baud_rate.unwrap_or(serial.baud_rate),
+                data_bits: (saved.data_bits)
+                    .and_then(|bits| other(&swapped(DATA_BITS), bits))
+                    .unwrap_or(serial.data_bits),
+                parity: (saved.parity)
+                    .and_then(|parity| other(&swapped(PARITIES), parity))
+                    .unwrap_or(serial.parity),
+                stop_bits: (saved.stop_bits)
+                    .and_then(|bits| other(&swapped(STOP_BITS), bits))
+                    .unwrap_or(serial.stop_bits),
+                flow_control: (saved.flow_control)
+                    .and_then(|flow| other(&swapped(FLOWS), flow))
+                    .unwrap_or(serial.flow_control),
+            },
+            idle_text: (saved.idle_text.as_ref())
+                .filter(|text| !text.is_empty())
+                .map(|text| IdleText {
+                    after: Duration::from_secs(u64::from(after) * 60),
+                    text: text.clone().into_bytes(),
+                }),
+        }
+    }
+}
+
+impl Settings {
+    /// For the sessions file. Only what differs from the default is there, and only what the
+    /// protocol uses.
+    pub fn to_saved(&self) -> SessionSettings {
+        fn chosen<A: PartialEq + Copy, B: Copy>(pairs: &[(A, B)], value: A, usual: A) -> Option<B> {
+            other(pairs, value).filter(|_| value != usual)
+        }
+        let default = Self::default();
+        let mut saved = SessionSettings {
+            protocol: chosen(&PROTOCOLS, self.protocol, default.protocol),
+            idle_text: (self.idle_text.as_ref())
+                .map(|idle| String::from_utf8_lossy(&idle.text).into()),
+            idle_minutes: (self.idle_text.as_ref())
+                .map(|idle| (idle.after.as_secs() / 60) as u32)
+                .filter(|minutes| *minutes != IDLE_MINUTES),
+            ..SessionSettings::default()
+        };
+        match self.protocol {
+            Protocol::Ssh => {
+                saved.port = self.port.filter(|port| *port != SshAddress::PORT);
+                saved.user = self.user.clone();
+                saved.old_algorithms = self.ssh.old_algorithms.then_some(true);
+                (saved.key, saved.key_file) = match &self.ssh.key {
+                    LoginKey::Agent => (None, None),
+                    LoginKey::None => (Some(KeyFrom::None), None),
+                    LoginKey::File(path) => (
+                        Some(KeyFrom::File),
+                        Some(path.to_string_lossy().into_owned()),
+                    ),
+                };
+            }
+            Protocol::Telnet => {
+                saved.port = self.port.filter(|port| *port != TelnetAddress::PORT);
+                saved.local_echo = chosen(&ECHOES, self.local_echo, default.local_echo);
+                saved.enter = chosen(&ENTERS, self.enter, default.enter);
+            }
+            Protocol::Serial => {
+                let (serial, usual) = (self.serial, default.serial);
+                saved.baud_rate =
+                    Some(serial.baud_rate).filter(|baud_rate| *baud_rate != usual.baud_rate);
+                saved.data_bits = chosen(&DATA_BITS, serial.data_bits, usual.data_bits);
+                saved.parity = chosen(&PARITIES, serial.parity, usual.parity);
+                saved.stop_bits = chosen(&STOP_BITS, serial.stop_bits, usual.stop_bits);
+                saved.flow_control = chosen(&FLOWS, serial.flow_control, usual.flow_control);
+            }
+        }
+        saved
+    }
+
+    /// Moves the user and port in an address such as `user@host:port` into the settings, and
+    /// returns the rest.
+    pub fn take_from_address(&mut self, address: &str) -> Result<String, String> {
+        match self.connect_to(address)? {
+            Connection::Ssh(ssh) => {
+                self.port = Some(ssh.address.port);
+                self.user = ssh.address.user;
+                Ok(ssh.address.host)
+            }
+            Connection::Telnet(telnet, _) => {
+                self.port = Some(telnet.address.port);
+                Ok(telnet.address.host)
+            }
+            _ => Ok(address.trim().into()),
+        }
+    }
+}
+
 fn wrong(address: &str) -> String {
     format!("\"{address}\" is not an address.")
 }
 
 impl Connection {
+    /// Also says what to send while nobody types.
+    pub fn from_saved(session: &SavedSession) -> Result<(Self, Option<IdleText>), String> {
+        let settings = Settings::from(&session.settings);
+        Ok((settings.connect_to(&session.address)?, settings.idle_text))
+    }
+
     /// Reads the command line, without the options.
     pub fn from_args(args: Vec<String>) -> Result<Self, String> {
         let mut args = args.into_iter();
@@ -136,14 +314,21 @@ impl Connection {
 
     pub fn open(&self, size: Size) -> io::Result<Session> {
         let session = Session::open(self.transport(), size, create_terminal)?;
-        if let Self::Telnet(_, echo) = self {
-            session.set_local_echo(*echo);
-        }
+        session.set_local_echo(self.local_echo());
         Ok(session)
+    }
+
+    fn local_echo(&self) -> LocalEcho {
+        match self {
+            Self::Telnet(_, echo) => *echo,
+            _ => LocalEcho::default(),
+        }
     }
 
     /// For a session that this opened and that has closed.
     pub fn open_again(&self, session: &Session) {
+        // A saved session may have been edited since.
+        session.set_local_echo(self.local_echo());
         session.connect_again(self.transport());
     }
 
@@ -319,6 +504,70 @@ mod tests {
         let connection = telnet.connect_to("device").unwrap();
         assert_eq!(connection.address().unwrap(), "device:3083");
         assert_eq!(connection.name(), "device");
+    }
+
+    #[test]
+    fn saved_settings_come_back_the_same() {
+        let idle_text = Some(IdleText {
+            after: Duration::from_secs(600),
+            text: b"\r".into(),
+        });
+        let ssh = Settings {
+            port: Some(2222),
+            user: Some("admin".into()),
+            ssh: SshSettings {
+                old_algorithms: true,
+                key: LoginKey::File("/keys/a.ppk".into()),
+                ..SshSettings::default()
+            },
+            idle_text,
+            ..Settings::default()
+        };
+        let telnet = Settings {
+            protocol: Protocol::Telnet,
+            port: Some(3083),
+            local_echo: LocalEcho::On,
+            enter: Enter::WithLineFeed,
+            ..Settings::default()
+        };
+        let serial = Settings {
+            protocol: Protocol::Serial,
+            serial: SerialSettings {
+                baud_rate: 115_200,
+                data_bits: DataBits::Seven,
+                parity: Parity::Even,
+                stop_bits: StopBits::Two,
+                flow_control: FlowControl::Software,
+            },
+            ..Settings::default()
+        };
+        for settings in [ssh, telnet, serial, Settings::default()] {
+            let back = Settings::from(&settings.to_saved());
+            assert_eq!(format!("{back:?}"), format!("{settings:?}"));
+        }
+        // What is usual is left out, so that a folder can decide it later.
+        assert_eq!(Settings::default().to_saved(), SessionSettings::default());
+    }
+
+    #[test]
+    fn a_pasted_address_fills_the_other_fields() {
+        let mut settings = Settings {
+            user: Some("ops".into()),
+            ..Settings::default()
+        };
+        let host = settings
+            .take_from_address(" admin@[2001:db8::1]:830 ")
+            .unwrap();
+        assert_eq!(host, "2001:db8::1");
+        assert_eq!(settings.user.as_deref(), Some("admin"));
+        assert_eq!(settings.port, Some(830));
+        // The usual port isn't written down.
+        settings.take_from_address("device").unwrap();
+        assert_eq!(settings.to_saved().port, Some(830));
+        settings.port = None;
+        settings.take_from_address("device:22").unwrap();
+        assert_eq!(settings.to_saved().port, None);
+        assert!(settings.take_from_address("a b").is_err());
     }
 
     #[test]
