@@ -71,6 +71,7 @@ pub enum AppAction {
     /// Counted from 1, in the group in use.
     Tab(usize),
     NextGroup,
+    ToggleCommandWindow,
 }
 
 /// Runs an action on the tab in use. Shortcuts send it, and so does the menu bar of macOS.
@@ -123,6 +124,7 @@ pub const FIND_SESSION_KEYS: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-e"
 };
+pub const COMMAND_WINDOW_KEYS: &str = shift_key!("j");
 const FULL_SCREEN_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-cmd-f"
 } else {
@@ -150,6 +152,7 @@ const KEYS: &[(&str, AppAction)] = &[
     ("ctrl-tab", AppAction::NextTab),
     ("ctrl-shift-tab", AppAction::PreviousTab),
     ("ctrl-f6", AppAction::NextGroup),
+    (COMMAND_WINDOW_KEYS, AppAction::ToggleCommandWindow),
 ];
 
 /// Alt and a number, because devices use Ctrl+Shift+6, and Ctrl+Alt types characters on many
@@ -258,6 +261,7 @@ impl AppAction {
             Self::PreviousTab => "Previous tab",
             Self::Tab(_) => "Go to tab",
             Self::NextGroup => "Next tab group",
+            Self::ToggleCommandWindow => "Command window",
         }
     }
 }
@@ -427,6 +431,7 @@ impl Workspace {
             AppAction::ToggleFiles => choice.checked = self.shows_files(cx),
             AppAction::OnlyTerminals => choice.checked = self.only_terminals,
             AppAction::FullScreen => choice.checked = window.is_fullscreen(),
+            AppAction::ToggleCommandWindow => choice.checked = self.shows_command_window(cx),
             _ => {}
         }
         // A second connection to a serial port is always refused.
@@ -526,6 +531,7 @@ impl Workspace {
                 }
             }
             AppAction::NextGroup => self.next_group(window, cx),
+            AppAction::ToggleCommandWindow => self.toggle_command_window(window, cx),
             _ => {}
         }
         // The others need a tab.

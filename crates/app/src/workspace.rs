@@ -2,6 +2,7 @@
 
 pub mod actions;
 mod menus;
+mod send_targets;
 mod status_bar;
 mod tab_groups;
 
@@ -29,6 +30,7 @@ use gpui_kit::component::{
 };
 use settings::Template;
 
+use crate::command_window::{self, CommandWindow};
 use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
@@ -141,6 +143,7 @@ pub struct Workspace {
     templates: Entity<TemplateList>,
     forwards: Entity<ForwardList>,
     connect_bar: Entity<ConnectBar>,
+    command_window: Entity<CommandWindow>,
     /// For a tab without files beside it.
     no_files: Entity<NoFiles>,
     saver: Entity<OutputSaver>,
@@ -199,6 +202,7 @@ impl Workspace {
         let connect_bar = cx.new(|cx| ConnectBar::new(sessions.clone(), keys, window, cx));
         cx.subscribe_in(&connect_bar, window, Self::connect_bar_event)
             .detach();
+        let command_window = Self::new_command_window(window, cx);
         let look = Rc::new(TabGroups::new(cx.weak_entity()));
         let dock = cx.new(|cx| DockArea::new("terminals", None, window, cx).with_renderer(look));
         cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
@@ -220,6 +224,7 @@ impl Workspace {
             forward_form: None,
             forwards: cx.new(|_| ForwardList::new()),
             connect_bar,
+            command_window,
             no_files: cx.new(|_| NoFiles { why: "" }),
             saver,
             question: None,
@@ -294,6 +299,9 @@ impl Workspace {
             if !self.only_terminals {
                 area.width -= STRIP_WIDTH;
                 area.height -= status_bar::HEIGHT;
+            }
+            if self.shows_command_window(cx) {
+                area.height -= command_window::HEIGHT;
             }
             area
         });
@@ -1392,7 +1400,8 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().flex_1().min_h_0().bg(background).child(content)),
+                            .child(div().flex_1().min_h_0().bg(background).child(content))
+                            .children(self.command_area(window, cx)),
                     )
                     .children(overlay),
             )
@@ -1448,7 +1457,7 @@ pub mod tests {
     }
 
     /// Opens a tab to a device that the test plays itself.
-    fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
+    pub(super) fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
         connect_to(&TcpListener::bind("127.0.0.1:0").unwrap(), workspace, cx)
     }
 
@@ -1469,7 +1478,7 @@ pub mod tests {
         listener.accept().unwrap().0
     }
 
-    fn tab(
+    pub(super) fn tab(
         workspace: &Entity<Workspace>,
         index: usize,
         cx: &VisualTestContext,
@@ -1478,7 +1487,7 @@ pub mod tests {
     }
 
     /// Runs an action on the tab in use, like a shortcut.
-    fn run(action: AppAction, cx: &mut VisualTestContext) {
+    pub(super) fn run(action: AppAction, cx: &mut VisualTestContext) {
         cx.dispatch_action(Run(action));
         cx.run_until_parked();
     }
@@ -1497,7 +1506,7 @@ pub mod tests {
         cx.run_until_parked();
     }
 
-    fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
+    pub(super) fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
         let view = tab(workspace, index, cx);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.select(&view, window, cx)
@@ -1790,7 +1799,11 @@ pub mod tests {
     }
 
     /// The sessions run on their own threads, in real time.
-    fn wait_for(workspace: &Entity<Workspace>, expected: &[TabStatus], cx: &mut VisualTestContext) {
+    pub(super) fn wait_for(
+        workspace: &Entity<Workspace>,
+        expected: &[TabStatus],
+        cx: &mut VisualTestContext,
+    ) {
         let started = Instant::now();
         loop {
             cx.run_until_parked();
@@ -3046,7 +3059,7 @@ pub mod tests {
     }
 
     #[track_caller]
-    fn expect(device: &mut TcpStream, expected: &str) {
+    pub(super) fn expect(device: &mut TcpStream, expected: &str) {
         let limit = Some(Duration::from_secs(20));
         device.set_read_timeout(limit).unwrap();
         let mut received = vec![0; expected.len()];

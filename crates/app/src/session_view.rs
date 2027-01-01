@@ -512,6 +512,39 @@ impl SessionView {
         self.session.screen().size
     }
 
+    /// Why the command window leaves this one out, if it does.
+    pub fn takes_no_commands(&self) -> Option<&'static str> {
+        if self.connection.is_files_only() {
+            return Some("shows only files");
+        }
+        // Not as it was last drawn, because a command must not wait for the next connection.
+        if *self.session.status() != Status::Open {
+            return Some("not connected");
+        }
+        // The text could end up where the steps send a password.
+        let logon = self.session.logon();
+        let logging_on = logon.is_some_and(|logon| logon.state == LogonState::Running);
+        logging_on.then_some("still logging in")
+    }
+
+    /// Types text and Enter, with this tab's delays. Returns whether it could be sent.
+    pub fn type_command(&self, text: &str, cx: &App) -> bool {
+        self.terminal.read(cx).show_newest();
+        let text = format!("{}\n", text.trim_matches(['\r', '\n']));
+        let sent = self.session.type_text(&text, self.paste_delays(cx));
+        sent.is_ok()
+    }
+
+    /// When the text that is still being sent was started.
+    pub fn sending_since(&self) -> Option<Instant> {
+        Some(self.session.paste_progress()?.started)
+    }
+
+    /// Drops what is left of it.
+    pub fn stop_sending(&self) {
+        self.session.cancel_paste();
+    }
+
     pub fn send_break(&self) {
         // This fails only when the session has closed, and then the window says so.
         let _ = self.session.send_break();
