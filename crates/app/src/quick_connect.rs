@@ -77,8 +77,9 @@ pub struct QuickConnect {
 impl EventEmitter<QuickConnectEvent> for QuickConnect {}
 
 impl QuickConnect {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(Settings::default(), "", None, window, cx)
+    /// The address can be empty.
+    pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with(Settings::default(), address, None, window, cx)
     }
 
     /// For a saved session, or one that will be.
@@ -201,6 +202,11 @@ impl QuickConnect {
         };
         form.choose_protocol(protocol, window, cx);
         form
+    }
+
+    /// Takes the keyboard back.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// It shows a saved session, instead of connecting once.
@@ -636,6 +642,19 @@ impl QuickConnect {
         ]
     }
 
+    fn reconnect_row(&self, cx: &mut Context<Self>) -> Div {
+        let check = Checkbox::new("auto-reconnect")
+            .label("Reconnect when the connection is lost")
+            .checked(self.settings.auto_reconnect)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.settings.auto_reconnect = *checked;
+                cx.notify();
+            }));
+        row("", cx).child(check)
+    }
+
     /// The name, the folder and the notes of a saved session.
     fn edited_rows(&self, edited: &Edited, cx: &mut Context<Self>) -> (Vec<Div>, Div) {
         let sessions = cx.global::<Saved>().sessions().clone();
@@ -818,6 +837,8 @@ impl Render for QuickConnect {
             }
             None => (vec![], None),
         };
+        // An unsaved connection has "Keep trying" in its tab.
+        let reconnect = self.edited.is_some().then(|| self.reconnect_row(cx));
         let shells = self.edited.is_none().then(|| {
             div()
                 .flex()
@@ -836,6 +857,7 @@ impl Render for QuickConnect {
         let rows: Vec<Div> = rows
             .into_iter()
             .chain(self.idle_rows(cx))
+            .chain(reconnect)
             .chain(notes)
             .collect();
         let theme = cx.theme();

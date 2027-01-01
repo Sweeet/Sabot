@@ -73,6 +73,10 @@ pub enum CloseReason {
     /// heading that says what went wrong, and the second says what to do. The connection log has
     /// the rest.
     Failed(String),
+    /// Like `Failed`, but the same connection may work later: the device can't be reached now, or
+    /// the connection broke. A login that was tried and refused is never one of these, because
+    /// trying it again and again can lock an account.
+    Lost(String),
     /// The device's key is not the saved one. Nothing was sent to it.
     HostKeyChanged(Box<HostKeyChange>),
     /// Our side closed it.

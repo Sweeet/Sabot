@@ -56,6 +56,7 @@ pub struct Settings {
     pub enter: Enter,
     pub serial: SerialSettings,
     pub idle_text: Option<IdleText>,
+    pub auto_reconnect: bool,
 }
 
 impl Settings {
@@ -199,6 +200,7 @@ impl From<&SessionSettings> for Settings {
                     after: Duration::from_secs(u64::from(after) * 60),
                     text: text.clone().into_bytes(),
                 }),
+            auto_reconnect: saved.auto_reconnect.unwrap_or_default(),
         }
     }
 }
@@ -218,6 +220,7 @@ impl Settings {
             idle_minutes: (self.idle_text.as_ref())
                 .map(|idle| (idle.after.as_secs() / 60) as u32)
                 .filter(|minutes| *minutes != IDLE_MINUTES),
+            auto_reconnect: self.auto_reconnect.then_some(true),
             ..SessionSettings::default()
         };
         match self.protocol {
@@ -521,6 +524,7 @@ mod tests {
                 ..SshSettings::default()
             },
             idle_text,
+            auto_reconnect: true,
             ..Settings::default()
         };
         let telnet = Settings {

@@ -122,6 +122,10 @@ impl SessionTree {
         this
     }
 
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
     fn read_sessions(&mut self, cx: &mut Context<Self>) {
         self.tree = Tree::new(cx.global::<Saved>().sessions());
         self.update_rows(cx);

@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use engine::{Answer, PendingQuestion, Question, Session};
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -78,6 +78,14 @@ impl QuestionForm {
 
     pub fn id(&self) -> u64 {
         self.asked.id
+    }
+
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let inputs = self.inputs.iter().map(|input| input.read(cx));
+        self.focus.is_focused(window)
+            || inputs
+                .into_iter()
+                .any(|input| input.focus_handle(cx).is_focused(window))
     }
 
     /// Goes to the next prompt, or sends the answers from the last one.
