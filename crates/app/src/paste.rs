@@ -229,12 +229,7 @@ impl Render for PasteForm {
                     .child("ms after each character"),
             )
             // As wide as its text, so that the focus ring is too.
-            .child(
-                div()
-                    .debug_selector(|| "wait-for-prompt".into())
-                    .flex()
-                    .child(prompt),
-            )
+            .child(div().flex().child(prompt))
             .children(error)
             .child(
                 div()
