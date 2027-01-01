@@ -118,3 +118,14 @@ pub fn colored(columns: usize, count: usize) -> String {
         write!(out, "\x1b[{bold};38;5;{color}m").expect("a string takes any text");
     })
 }
+
+/// 50 regexes for highlighting. Some match in every line of made-up output, and most never do.
+pub fn patterns() -> Vec<String> {
+    let common = WORDS.iter().map(|word| word.replace(',', ""));
+    let rare = (0..50 - WORDS.len()).map(|i| match i % 3 {
+        0 => format!(r"%[A-Z]+-{i}-[A-Z]+"),
+        1 => format!(r"\bstate{i} (?:down|failed)\b"),
+        _ => format!("keyword-{i}"),
+    });
+    common.chain(rare).collect()
+}

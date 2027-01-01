@@ -5,11 +5,11 @@ mod common;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use bench::{check, colored, fastest, limit, plain};
+use bench::{check, colored, fastest, limit, patterns, plain};
 use common::*;
 use engine::{
-    Event, Finding, HISTORY_LINES, Input, Link, LogFile, MAX_OUTPUT, Pattern, Session, Size,
-    create_terminal,
+    Event, Finding, HISTORY_LINES, Highlight, HighlightColor, Highlights, Input, Link, LogFile,
+    MAX_OUTPUT, Pattern, Session, Size, create_terminal,
 };
 
 const LARGE: Size = Size {
@@ -86,6 +86,45 @@ async fn speed_of_logged_output() {
     }
 }
 
+fn highlights() -> Highlights {
+    let highlights = patterns().into_iter().map(|text| Highlight {
+        text,
+        regex: true,
+        color: Some(HighlightColor::Named(1)),
+        ..Highlight::default()
+    });
+    Highlights::new(highlights.collect()).unwrap()
+}
+
+/// The done-when of task 3.1: the same limits as without highlights.
+#[tokio::test]
+#[ignore = "speed check"]
+async fn speed_of_highlighted_output() {
+    let (session, link) = open().await;
+    session.set_highlights(highlights());
+    show(&session, &link, &"\r\n".repeat(HISTORY_LINES + 50), "full").await;
+    for (what, text, limit) in [
+        (
+            "highlighted plain output",
+            plain(200, 80_000),
+            limit(52., 34.),
+        ),
+        (
+            "highlighted colored output",
+            colored(200, 40_000),
+            limit(78., 46.),
+        ),
+    ] {
+        let mut best = Duration::MAX;
+        for run in 0..5 {
+            let started = Instant::now();
+            show(&session, &link, &text, &format!("end {run}")).await;
+            best = best.min(started.elapsed());
+        }
+        check(what, best, limit);
+    }
+}
+
 /// The session's thread makes this copy for every frame it publishes.
 #[test]
 #[ignore = "speed check"]
@@ -98,6 +137,27 @@ fn speed_of_copying_the_screen() {
         }
     });
     check("20 screen copies", copies, limit(1.5, 0.87));
+}
+
+/// Every line is new in each of these, as it is while output floods in.
+#[test]
+#[ignore = "speed check"]
+fn speed_of_highlighting_a_screen() {
+    let mut terminal = create_terminal(LARGE);
+    terminal.set_highlights(highlights());
+    let text = plain(200, 50 * 50);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut screens = lines.chunks(50).cycle();
+    let mut best = Duration::MAX;
+    for _ in 0..50 {
+        terminal.feed(screens.next().unwrap().concat().as_bytes(), &mut Vec::new());
+        best = best.min(fastest(1, || {
+            black_box(terminal.screen());
+        }));
+        // Otherwise it ran out of time, and this would measure the limit.
+        assert!(!terminal.is_highlighting());
+    }
+    check("highlighting a screen", best, limit(0.4, 0.15));
 }
 
 fn median(mut times: Vec<Duration>) -> Duration {

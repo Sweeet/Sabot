@@ -39,6 +39,7 @@ pub enum AppAction {
     SelectAll,
     CopyAll,
     Find,
+    SearchWeb,
     Clear(Clear),
     SendTextFile,
     Reset,
@@ -216,6 +217,7 @@ impl AppAction {
             Self::SelectAll => "Select all",
             Self::CopyAll => "Select all and copy",
             Self::Find => "Find",
+            Self::SearchWeb => "Search the web",
             Self::Clear(Clear::Screen) => "Clear screen",
             Self::Clear(Clear::History) => "Clear scrollback",
             Self::Clear(Clear::Both) => "Clear both",
@@ -378,7 +380,9 @@ impl Workspace {
                     choice.hint = Some("connects again".into());
                 }
             }
-            AppAction::Copy => choice.enabled = view.is_some_and(SessionView::has_selection),
+            AppAction::Copy | AppAction::SearchWeb => {
+                choice.enabled = view.is_some_and(SessionView::has_selection);
+            }
             AppAction::Paste | AppAction::SendTextFile | AppAction::SendBreak => {
                 choice.enabled = view.is_some_and(SessionView::is_open);
             }
@@ -495,6 +499,7 @@ impl Workspace {
             AppAction::Split(axis) => self.split(&view, axis, window, cx),
             AppAction::Find => self.find(window, cx),
             AppAction::ToggleLog => cx.update_entity(&view, |view, cx| view.toggle_log(cx)),
+            AppAction::SearchWeb => view.update(cx, |view, cx| view.search_web(cx)),
             AppAction::Copy => view.read(cx).copy(cx),
             AppAction::Paste => view.update(cx, |view, cx| view.paste_clipboard(window, cx)),
             AppAction::SelectAll => view.read(cx).select_all(),

@@ -191,7 +191,18 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
 - **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
 
-**35. How splits and menus work (2027-01-01).** Choices made while building task 2.9:
+**35. How highlights and links work (2027-01-01).** Choices made while building task 3.1:
+
+- **All patterns are one automaton,** from `regex-automata`, which the `regex` crate is made of. It reads each line once, however many patterns there are. The cost is that two highlights can't both color the same text: the one that starts first wins.
+- **The session's thread does it, for the lines in view,** with at most about 2 ms for each screen. A slow regex colors some lines late instead of holding up output.
+- **The starter lists are on at first.** Most people would never find them otherwise. The settings panel turns each one off.
+- **The device's own colors are never changed,** so editors and other full-screen programs look as they should.
+- **Own lists are written in the settings file,** not in a form. A form can come with the settings for folders (task 2.3).
+- **A link opens with Ctrl+click,** because a plain click selects. This works in programs that use the mouse too.
+- **Only `http` and `https` links open.** Output from a device must not be able to start another program.
+- **"Search the web" uses Google** unless the settings file names another search engine.
+
+**36. How splits and menus work (2027-01-01).** Choices made while building task 2.9:
 
 - **Tab groups are in GPUI Kit's dock now** (decision 14), and we draw their tab bars ourselves. Our window keeps track of the tab in use, because the dock only knows which tab each group shows.
 - **Splitting moves a tab and doesn't copy it.** With one tab in the group there is nothing to move, so it connects to the same device again.

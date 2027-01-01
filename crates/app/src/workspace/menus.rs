@@ -28,7 +28,8 @@ use AppAction::{
     Clear as ClearWhat, CloneTab, Close, CloseDisconnected, CloseWindow, Copy, CopyAll, Disconnect,
     Find, FindSession, FullScreen, NewWindow, NextGroup, NextTab, OnlyTerminals, OpenLogFolder,
     OpenWebPage, Paste, PreviousTab, QuickConnect, Reconnect, RenameTab, Reset, ResetZoom,
-    SelectAll, SendBreak, SendTextFile, Settings, Split, ToggleLog, ToggleSidebar, ZoomIn, ZoomOut,
+    SearchWeb, SelectAll, SendBreak, SendTextFile, Settings, Split, ToggleLog, ToggleSidebar,
+    ZoomIn, ZoomOut,
 };
 use Entry::{Action, Separator, Submenu};
 
@@ -55,6 +56,7 @@ const EDIT: &[Entry] = &[
     Action(CopyAll),
     Separator,
     Action(Find),
+    Action(SearchWeb),
     Separator,
     Action(ClearWhat(Clear::Screen)),
     Action(ClearWhat(Clear::History)),

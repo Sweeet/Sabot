@@ -1,0 +1,41 @@
+# The starter lists of highlights. Each match is found only in text that has no color yet, and
+# where two overlap, the one that starts first wins, and then the one that comes first here.
+#
+# Colors should help to find what matters, so a word that is often harmless stays out. For example,
+# "active" is good for a service and bad for a BGP neighbor.
+
+"Interface states" = [
+  { words = ["administratively down", "admin down", "not connected", "notconnect", "shutdown", "inactive", "suspended"], color = "yellow" },
+  { words = ["down", "err-disabled", "errdisabled", "unreachable"], color = "red" },
+  { words = ["up", "connected", "established"], color = "green" },
+]
+
+"Errors" = [
+  # What a command line says about a command it doesn't accept.
+  { regex = '^\s*% ?(?:Invalid|Incomplete|Ambiguous|Unknown|Unrecognized|Error|Bad)[^\r\n]*', color = "red" },
+  # Log messages with their severity: 0 to 3 are errors, and 4 is a warning.
+  { regex = '%[A-Z][A-Z0-9_-]*-[0-3]-[A-Z][A-Z0-9_]*', match_case = true, color = "red" },
+  { regex = '%[A-Z][A-Z0-9_-]*-4-[A-Z][A-Z0-9_]*', match_case = true, color = "yellow" },
+  # Counters that aren't zero.
+  { regex = '(?-u:\b)[1-9][0-9]* (?:(?:input|output|CRC|frame|interface) errors?|CRC|runts|giants|overruns?|collisions|output drops)(?-u:\b)', color = "yellow" },
+  { words = ["error", "fail", "failed", "failure", "fatal", "critical", "emergency", "panic", "denied", "refused", "timed out"], color = "red" },
+  { words = ["warning", "warnings", "timeout"], color = "yellow" },
+]
+
+"TL1" = [
+  # A reply can also say RTRV, but so do most commands.
+  { words = ["COMPLD"], match_case = true, color = "green", bold = true },
+  { words = ["DENY"], match_case = true, color = "red", bold = true },
+  { words = ["PRTL", "DELAY"], match_case = true, color = "yellow", bold = true },
+  # The first line of an alarm: critical, major, minor.
+  { regex = '^\*C +[0-9]+ REPT ALM\S*.*', match_case = true, color = "red", reverse = true },
+  { regex = '^\*\* +[0-9]+ REPT ALM\S*.*', match_case = true, color = "red" },
+  { regex = '^\* +[0-9]+ REPT ALM\S*.*', match_case = true, color = "yellow" },
+  # Its severity, and that it has cleared.
+  { regex = ':(?:CR|MJ),', match_case = true, color = "red" },
+  { regex = ':MN,', match_case = true, color = "yellow" },
+  { regex = ':CL,', match_case = true, color = "green" },
+  # The state of a port or card.
+  { regex = '(?-u:\b)OOS(?:-[A-Z]+)*(?-u:\b)', match_case = true, color = "red" },
+  { words = ["IS-NR"], match_case = true, color = "green" },
+]

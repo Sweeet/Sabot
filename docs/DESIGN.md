@@ -110,6 +110,14 @@ A small box in the top right corner of the terminal, away from the newest lines.
 - A match under the box or near the bottom edge is scrolled to the middle. Otherwise the view stays where it is.
 - Opening it again in the same tab starts with the last text, selected, so that typing replaces it.
 
+## Highlights and links
+
+Built in task 3.1.
+
+- **Green** is for what works, **yellow** for what may need a look and **red** for what is broken. A whole line on red is only for critical alarms.
+- Only text that the device left without a color is highlighted, and words that are often harmless stay out of the starter lists.
+- **Links** look like other text until the mouse is over them, and then have an underline. With Ctrl held (Cmd on a Mac), the underline turns to the accent and a note below it says where the link goes.
+
 ## Bell
 
 - **Flash:** the text color at 20% over that terminal for 120 ms. It is the default, because a sound disturbs other people.

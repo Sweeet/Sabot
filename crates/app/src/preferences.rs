@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
+use engine::{Highlight, HighlightColor, Highlights, Rgb};
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
-use settings::{Keys, Log, Paste, Settings, SettingsFile, Terminal};
+use settings::{Color, Find, Keys, Log, Paste, Settings, SettingsFile, Terminal, Web};
 
 use crate::saved;
 
@@ -17,6 +18,8 @@ pub struct Preferences {
     /// The font to draw with instead, when the one in the settings isn't installed.
     other_font: Option<SharedString>,
     problem: Option<SharedString>,
+    /// Made from the settings in the background, so they can be a moment behind.
+    highlights: Highlights,
     /// Changes that aren't in the file yet.
     unsaved: Vec<Change>,
     saving: bool,
@@ -36,14 +39,18 @@ pub async fn load(cx: &mut AsyncApp) {
         });
     });
     let Some(file) = file else {
-        return;
+        return use_settings(Settings::default(), cx).await;
     };
     match read(file, cx).await {
         Ok(settings) => use_settings(settings, cx).await,
-        Err(mistake) => cx.update(|cx| {
-            let problem = format!("{mistake} Until this is fixed, the default settings are used.");
-            show_problem(problem, cx);
-        }),
+        Err(mistake) => {
+            use_settings(Settings::default(), cx).await;
+            cx.update(|cx| {
+                let problem =
+                    format!("{mistake} Until this is fixed, the default settings are used.");
+                show_problem(problem, cx);
+            });
+        }
     }
 }
 
@@ -95,14 +102,71 @@ async fn read(file: SettingsFile, cx: &AsyncApp) -> Result<Settings, String> {
 
 async fn use_settings(settings: Settings, cx: &mut AsyncApp) {
     let missing = missing_font(&settings.terminal.font, cx).await;
+    let highlights = prepare(settings.highlights.clone(), cx).await;
     cx.update(|cx| {
         cx.update_global(|preferences: &mut Preferences, _| {
             preferences.settings = settings;
+            preferences.other_font = (missing.is_some()).then(|| Terminal::DEFAULT_FONT.into());
             preferences.problem = missing;
-            preferences.other_font =
-                (preferences.problem.is_some()).then(|| Terminal::DEFAULT_FONT.into());
+            match highlights {
+                Ok(highlights) => preferences.highlights = highlights,
+                Err(problem) => preferences.problem = Some(problem.into()),
+            }
         });
     });
+}
+
+/// Gets the highlights ready for the terminals. The settings have checked each one, so only all of
+/// them together can be too much.
+async fn prepare(highlights: settings::Highlights, cx: &AsyncApp) -> Result<Highlights, String> {
+    let preparing = async move { Highlights::new(highlights.active().flat_map(each).collect()) };
+    let prepared = cx.background_executor().spawn(preparing).await;
+    prepared.map_err(|invalid| format!("The highlights can't be used: {}.", invalid.reason))
+}
+
+/// One for each word.
+fn each(highlight: &settings::Highlight) -> Vec<Highlight> {
+    let (texts, regex) = match &highlight.find {
+        Find::Words(words) => (words.as_slice(), false),
+        Find::Regex(text) => (std::slice::from_ref(text), true),
+    };
+    let color = highlight.color.map(|color| match color {
+        settings::HighlightColor::Named(index) => HighlightColor::Named(index),
+        settings::HighlightColor::Exact(Color { r, g, b }) => {
+            HighlightColor::Exact(Rgb { r, g, b })
+        }
+    });
+    let each = texts.iter().map(|text| Highlight {
+        text: text.clone(),
+        regex,
+        match_case: highlight.match_case,
+        color,
+        bold: highlight.bold,
+        reverse: highlight.reverse,
+    });
+    each.collect()
+}
+
+/// Turns a list of highlights on or off in all terminals.
+pub fn toggle_highlights(list: String, cx: &mut App) {
+    change(move |settings| settings.highlights.toggle(&list), cx);
+    let chosen = cx.global::<Preferences>().settings.highlights.clone();
+    cx.spawn(async move |cx| {
+        let prepared = prepare(chosen.clone(), cx).await;
+        cx.update(|cx| {
+            // Another click may have been faster.
+            if cx.global::<Preferences>().settings.highlights != chosen {
+                return;
+            }
+            match prepared {
+                Ok(highlights) => cx.update_global(|preferences: &mut Preferences, _| {
+                    preferences.highlights = highlights;
+                }),
+                Err(problem) => show_problem(problem, cx),
+            }
+        });
+    })
+    .detach();
 }
 
 /// What to tell the user if a font isn't installed.
@@ -238,6 +302,20 @@ impl Preferences {
 
     pub fn log(&self) -> &Log {
         &self.settings.log
+    }
+
+    pub fn web(&self) -> &Web {
+        &self.settings.web
+    }
+
+    /// The lists that the user can turn on and off.
+    pub fn highlight_lists(&self) -> &settings::Highlights {
+        &self.settings.highlights
+    }
+
+    /// What the terminals make stand out.
+    pub fn highlights(&self) -> &Highlights {
+        &self.highlights
     }
 
     /// The font to draw the terminal with.

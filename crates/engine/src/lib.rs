@@ -31,9 +31,10 @@ pub use transport::{
     installed_shells, serial_ports,
 };
 pub use vt::{
-    Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES,
-    InvalidPattern, Modes, MouseEncoding, MouseEvents, Palette, Pattern, Place, PlainText, Rgb,
-    Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline, create_terminal,
+    Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HISTORY_LINES, Highlight,
+    HighlightColor, Highlights, InvalidHighlight, InvalidPattern, Modes, MouseEncoding,
+    MouseEvents, Palette, Pattern, Place, PlainText, Rgb, Run, Screen, Scroll, SelectionKind, Size,
+    Style, Terminal, Underline, WebLink, create_terminal,
 };
 
 use paste::{PIECE, Paste};
@@ -406,6 +407,12 @@ impl Session {
     /// Changes the colors and the cursor, also of what is already on the screen.
     pub fn set_appearance(&self, appearance: Appearance) {
         self.command(Command::SetAppearance(appearance));
+    }
+
+    /// What to make stand out, also in what is already on the screen. Nothing at first. Only the
+    /// screen changes, and not logs, copies or output that is read elsewhere.
+    pub fn set_highlights(&self, highlights: Highlights) {
+        self.command(Command::SetHighlights(highlights));
     }
 
     pub fn resize(&self, size: Size) {

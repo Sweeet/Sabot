@@ -683,4 +683,14 @@ mod tests {
             assert!(parse(line).is_err(), "{line}");
         }
     }
+
+    #[test]
+    fn the_web_page_has_only_the_host() {
+        for (line, page) in [
+            ("telnet 192.0.2.1:2301", "https://192.0.2.1"),
+            ("telnet [2001:db8::1]:23", "https://[2001:db8::1]"),
+        ] {
+            assert_eq!(parse(line).unwrap().web_page().unwrap(), page, "{line}");
+        }
+    }
 }
