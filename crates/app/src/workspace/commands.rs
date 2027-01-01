@@ -423,7 +423,7 @@ mod tests {
         });
         // The app's own and one that types are refused.
         for (keys, expected) in [
-            ("ctrl-shift-f", "The app uses"),
+            (super::super::actions::FIND_KEYS, "The app uses"),
             ("x", "needed for typing"),
             ("escape", ""),
         ] {
