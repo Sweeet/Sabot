@@ -28,6 +28,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 /// The app's side: a settings folder of its own, so the real one is never touched.
+/// It has to outlive its sessions: Windows refuses to read from a folder that is being removed.
 struct Computer {
     folder: TempDir,
     hosts: KnownHosts,
@@ -876,7 +877,8 @@ async fn every_old_algorithm_works_when_it_is_allowed() {
     ] {
         let device = old_device(key_exchange, key.clone(), signature, cipher, mac);
         let device = device.start().await;
-        let session = Computer::allowing_old_algorithms().connect(&device);
+        let computer = Computer::allowing_old_algorithms();
+        let session = computer.connect(&device);
         use_new_device(&session).await;
         let log = session.connection_log().join("\n");
         let used = format!("Using {}", key_exchange.as_ref());
@@ -961,7 +963,8 @@ async fn a_group_that_is_too_small_is_avoided() {
 
     // It has another way.
     let running = device(&[kex::DH_G14_SHA256]).start().await;
-    let session = Computer::new().connect(&running);
+    let computer = Computer::new();
+    let session = computer.connect(&running);
     use_new_device(&session).await;
     let log = session.connection_log().join("\n");
     assert!(log.contains("1024 bits"), "{log}");
@@ -969,7 +972,8 @@ async fn a_group_that_is_too_small_is_avoided() {
 
     // Its other way is an old one, so it is asked about.
     let running = device(&[kex::DH_G14_SHA1]).start().await;
-    let session = Computer::new().connect(&running);
+    let computer = Computer::new();
+    let session = computer.connect(&running);
     let asked = next_question(&session).await;
     assert!(matches!(
         asked.question,
@@ -1053,7 +1057,8 @@ async fn a_device_that_needs_what_we_lack_is_not_asked_about() {
         "blowfish-cbc,3des-cbc",
         "hmac-md5,hmac-sha1-96",
     );
-    let session = Computer::new().connect_to(recording(bytes).await);
+    let computer = Computer::new();
+    let session = computer.connect_to(recording(bytes).await);
     let why = failure(&session).await;
     assert_eq!(
         why,
@@ -1099,7 +1104,8 @@ async fn something_other_than_ssh_2_is_explained() {
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let session = Computer::new().connect_to(address.parse().unwrap());
+        let computer = Computer::new();
+        let session = computer.connect_to(address.parse().unwrap());
         let (mut stream, _) = within_limit("a connection", listener.accept())
             .await
             .unwrap();
@@ -1255,7 +1261,8 @@ async fn a_refused_connection_says_which_address() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let session = Computer::new().connect_to(address.to_string().parse().unwrap());
+    let computer = Computer::new();
+    let session = computer.connect_to(address.to_string().parse().unwrap());
     let why = failure(&session).await;
     assert!(matches!(close_reason(&session).await, CloseReason::Lost(_)));
     assert_eq!(
