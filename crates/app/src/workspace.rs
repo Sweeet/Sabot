@@ -1607,10 +1607,13 @@ mod tests {
         cx.simulate_input("typed");
         expect(&mut device, "typed");
 
-        // The check box for prompts is above the buttons.
+        // Now with the check box for prompts.
         cx.simulate_keystrokes(keys);
-        let height = cx.update(|window, _| window.viewport_size().height);
-        cx.simulate_click(point(px(20.), height - px(45.)), Modifiers::none());
+        let check_box = cx.debug_bounds("wait-for-prompt").unwrap();
+        cx.simulate_click(
+            check_box.origin + point(px(5.), check_box.size.height / 2.),
+            Modifiers::none(),
+        );
         let paste = match cfg!(target_os = "macos") {
             true => "cmd-enter",
             false => "ctrl-enter",
@@ -1620,7 +1623,11 @@ mod tests {
         device
             .set_read_timeout(Some(Duration::from_millis(300)))
             .unwrap();
-        assert!(device.read(&mut [0]).is_err(), "sent too early");
+        let mut early = [0];
+        assert!(
+            device.read(&mut early).is_err(),
+            "sent early: {early:?}, {check_box:?}"
+        );
         device.write_all(b"\r\nr1# ").unwrap();
         expect(&mut device, "second\r");
     }

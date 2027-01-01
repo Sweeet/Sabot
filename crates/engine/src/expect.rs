@@ -666,8 +666,8 @@ mod tests {
     #[test]
     fn a_regex_gives_what_its_groups_matched() {
         let output = "Version 12.4(3), up 3 days\r\nVersion 15";
-        let pattern = regex(r"Version (\d+)(\.\d+)?");
-        let found = matches_however_cut("", output, &[&[pattern.clone()], &[pattern]]);
+        let pattern = [regex(r"Version (\d+)(\.\d+)?")];
+        let found = matches_however_cut("", output, &[&pattern, &pattern]);
         assert_eq!(found[0].captures, [Some("12".into()), Some(".4".into())]);
         assert_eq!(found[0].text, "Version 12.4");
         assert_eq!(found[1].before, "(3), up 3 days\n");
