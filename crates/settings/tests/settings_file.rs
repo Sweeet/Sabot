@@ -1,6 +1,8 @@
 use std::fs;
 
-use settings::{Color, CursorStyle, Settings, SettingsFile, TEMPLATE};
+use settings::{
+    Color, CursorStyle, Find, HighlightColor, STARTER_LISTS, Settings, SettingsFile, TEMPLATE,
+};
 
 fn file() -> (tempfile::TempDir, SettingsFile) {
     let folder = tempfile::tempdir().unwrap();
@@ -83,6 +85,35 @@ fn a_mistake_is_named_and_never_overwritten() {
         ("[paste]\nline_delay_ms = 90000\n", 2, "from 0 to 60000"),
         ("[paste]\nline_delay_ms = -1\n", 2, "from 0 to 60000"),
         ("[terminl]\n", 1, "terminl"),
+        ("[highlights]\non = [\"TL2\"]\n", 1, "named \"TL2\""),
+        ("[web]\nsearch = \"calc:\"\n", 2, "web address"),
+        (
+            "[highlights.lists]\na = [\n  { words = [\"b\"], bold = true },\n  \
+             { regex = \"(b\", bold = true },\n]\n",
+            // Where the list starts.
+            2,
+            "\"(b\" can't be used: unclosed group",
+        ),
+        (
+            "[highlights.lists]\na = [{ regex = \"b*\", bold = true }]\n",
+            2,
+            "nothing at all",
+        ),
+        (
+            "[highlights.lists]\na = [{ words = [\"b\"], regex = \"b\", bold = true }]\n",
+            2,
+            "either words or a regex",
+        ),
+        (
+            "[highlights.lists]\na = [{ words = [\"b\"] }]\n",
+            2,
+            "for \"b\" needs a color",
+        ),
+        (
+            "[highlights.lists]\na = [{ words = [\"b\"], color = \"rd\" }]\n",
+            2,
+            "\"rd\" is not a color",
+        ),
     ] {
         let (_folder, file) = with(text);
         let error = file.read().unwrap_err();
@@ -107,7 +138,10 @@ fn a_new_file_lists_every_setting_with_its_default() {
     let on: String = TEMPLATE
         .lines()
         .map(|line| match line.strip_prefix("# ") {
-            Some(setting) if setting.contains(" = ") => format!("{setting}\n"),
+            // An example is indented.
+            Some(setting) if setting.contains(" = ") && !setting.starts_with(' ') => {
+                format!("{setting}\n")
+            }
             _ => format!("{line}\n"),
         })
         .collect();
@@ -134,4 +168,30 @@ fn a_linked_file_stays_a_link() {
         .unwrap();
     assert!(link.path().is_symlink());
     assert_eq!(real.read().unwrap().terminal.font_size, 15.);
+}
+
+#[test]
+fn own_highlights_stay_as_they_were_written() {
+    let text = "[highlights]\non = [\"Mine\", \"TL1\"]\n\n[highlights.lists]\n# Ours\n\"Mine\" = [\n  \
+        { words = [\"core\"], color = \"cyan\" }, # names\n  \
+        { regex = 'VLAN ?\\d+', color = \"#ff8800\", reverse = true },\n]\n\
+        \"TL1\" = [{ words = [\"COMPLD\"], bold = true }]\n";
+    let (_folder, file) = with(text);
+    let highlights = file.read().unwrap().highlights;
+    let starter: Vec<_> = STARTER_LISTS.iter().chain(&["Mine"]).collect();
+    assert_eq!(highlights.names(), starter);
+    // In the order of "on", and with the user's own list instead of ours.
+    let active: Vec<_> = highlights.active().collect();
+    assert_eq!(active.len(), 3);
+    assert_eq!(active[0].color, Some(HighlightColor::Named(6)));
+    assert_eq!(active[1].find, Find::Regex(r"VLAN ?\d+".into()));
+    assert!(active[2].bold && active[2].color.is_none());
+
+    let changed = file.change(|settings| {
+        settings.highlights.toggle("Mine");
+        settings.highlights.toggle("Errors");
+    });
+    assert_eq!(file.read(), changed);
+    let expected = text.replace("[\"Mine\", \"TL1\"]", "[\"TL1\", \"Errors\"]");
+    assert_eq!(fs::read_to_string(file.path()).unwrap(), expected);
 }

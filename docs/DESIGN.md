@@ -71,7 +71,7 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - The current tab always shows its close button. Others show it while the mouse is over them. Middle click closes too.
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
 - **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
-- **The "..." menu** at the right end has Find, the three ways to clear and "Send text file…", for the terminal in use.
+- **The "..." menu** at the right end has Find, the three ways to clear, "Send text file…" and "Search the web" for the selected text, for the terminal in use.
 
 ## Connection messages
 
@@ -95,6 +95,14 @@ A small box in the top right corner of the terminal, away from the newest lines.
 - A line below says when there is no match, when the regex is wrong, or when the search continued from the other end. Otherwise the box is one row.
 - A match under the box or near the bottom edge is scrolled to the middle. Otherwise the view stays where it is.
 - Opening it again in the same tab starts with the last text, selected, so that typing replaces it.
+
+## Highlights and links
+
+Built in task 3.1.
+
+- **Green** is for what works, **yellow** for what may need a look and **red** for what is broken. A whole line on red is only for critical alarms.
+- Only text that the device left without a color is highlighted, and words that are often harmless stay out of the starter lists.
+- **Links** look like other text until the mouse is over them, and then have an underline. With Ctrl held (Cmd on a Mac), the underline turns to the accent and a note below it says where the link goes.
 
 ## Bell
 

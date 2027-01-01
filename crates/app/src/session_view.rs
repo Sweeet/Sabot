@@ -372,6 +372,22 @@ impl SessionView {
         cx.notify();
     }
 
+    pub fn has_selection(&self) -> bool {
+        !self.session.screen().selection.is_empty()
+    }
+
+    /// Looks up the selected text in the browser.
+    pub fn search_web(&self, cx: &mut Context<Self>) {
+        let selected = self.session.copy();
+        let search = cx.global::<Preferences>().web().search.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(text) = selected.await.as_deref().and_then(search_text) {
+                cx.update(|cx| cx.open_url(&format!("{search}{text}")));
+            }
+        })
+        .detach();
+    }
+
     pub fn clear(&self, what: Clear) {
         self.session.clear(what);
     }
@@ -818,6 +834,25 @@ fn problem_box(text: String, dismiss: Button, cx: &App) -> impl IntoElement + us
         .text_color(theme.foreground)
         .child(div().min_w_0().child(text))
         .child(dismiss.tab_stop(false))
+}
+
+/// Text as it goes at the end of a web address, on one line. `None` if there is nothing to look
+/// for.
+fn search_text(text: &str) -> Option<String> {
+    // Search engines ignore what comes after this, and so much was hardly selected on purpose.
+    const LONGEST: usize = 300;
+    let words: Vec<_> = text.split_whitespace().collect();
+    let text: String = words.join(" ").chars().take(LONGEST).collect();
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte.into());
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    (!encoded.is_empty()).then_some(encoded)
 }
 
 fn start_log(session: &Session, name: &str, cx: &App) {

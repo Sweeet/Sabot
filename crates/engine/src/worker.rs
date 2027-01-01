@@ -14,8 +14,8 @@ use crate::forwards::Forwards;
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
-    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Forward, Found, IdleText,
-    Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll,
+    Answer, Appearance, Clear, CloseReason, Direction, Event, Finding, Forward, Found, Highlights,
+    IdleText, Input, Link, OUTPUT_QUEUE, Pattern, PendingQuestion, Place, Question, Screen, Scroll,
     SelectionKind, Sent, Size, Status, Terminal, Transport, View, WindowSize,
 };
 
@@ -39,6 +39,7 @@ pub(crate) enum Command {
     Resize(Size),
     Scroll(Scroll),
     SetAppearance(Appearance),
+    SetHighlights(Highlights),
     SetAnswerback(Vec<u8>),
     SetScrollOnOutput(bool),
     Subscribe(Subscriber),
@@ -376,6 +377,10 @@ impl Worker {
             }
             Command::SetAppearance(appearance) => {
                 self.terminal.set_appearance(appearance);
+                self.mark_changed();
+            }
+            Command::SetHighlights(highlights) => {
+                self.terminal.set_highlights(highlights);
                 self.mark_changed();
             }
             Command::SetAnswerback(answer) => self.terminal.set_answerback(answer),
@@ -751,6 +756,10 @@ impl Worker {
         self.publisher.screen(self.terminal.screen());
         self.changed_at = None;
         self.published_at = Instant::now();
+        // The highlights that are missing come with the next screen.
+        if self.terminal.is_highlighting() {
+            self.mark_changed();
+        }
     }
 }
 
