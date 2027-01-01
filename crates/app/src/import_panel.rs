@@ -376,6 +376,7 @@ impl ImportPanel {
                 names.join(", ")
             );
             Checkbox::new("use-credentials")
+                .xsmall()
                 .label(label)
                 .checked(self.use_credentials)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
