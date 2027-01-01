@@ -41,6 +41,6 @@ pub fn key_line(label: &'static str, key: &KeyInfo, cx: &App) -> impl IntoElemen
         .child(div().text_color(quiet).child(key.kind.clone()))
 }
 
-pub fn small_button(id: &'static str, label: &'static str) -> Button {
+pub fn small_button(id: &'static str, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label).xsmall().h(px(22.)).px_2()
 }

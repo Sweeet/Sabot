@@ -328,6 +328,7 @@ mod tests {
                 id: "lab".into(),
                 name: "Lab".into(),
                 parent: None,
+                ..Default::default()
             }],
             sessions,
         });

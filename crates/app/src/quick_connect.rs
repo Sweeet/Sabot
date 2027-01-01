@@ -1,12 +1,11 @@
 //! Quick Connect: opens a device by its address, or a shell on this computer, without saving it.
-//! The same form edits saved sessions.
+//! The same form edits saved sessions, one or several, and the folders they get settings from.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-use engine::{
-    DataBits, Enter, FlowControl, IdleText, InstalledShell, LocalEcho, LoginKey, Parity,
-    SerialPort, ShellNamed, StopBits, installed_shells, serial_ports,
-};
+use engine::{IdleText, InstalledShell, SerialPort, ShellNamed, installed_shells, serial_ports};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent,
@@ -14,165 +13,220 @@ use gpui::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use settings::{Credential, SavedSession, new_id};
+use settings::{
+    Backspace, Color, Credential, Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Paste,
+    Protocol, SavedSession, SessionSettings, Sessions, Setting, Terminal, new_id,
+};
 
-use crate::connection::{Connection, IDLE_MINUTES, Protocol, Settings, typed_path};
+use crate::connection::{AddressParts, Connection, Settings};
+use crate::form_values::{Edit, Editing, Source, Values};
 use crate::logins::Logins;
 use crate::panel::small_button;
+use crate::preferences::{self, Preferences};
 use crate::saved::Saved;
-use crate::theme::TEXT_SIZE;
+use crate::theme::{self, TEXT_SIZE};
 use crate::tree::folder_paths;
 use crate::tree::sort_key;
 
 pub enum QuickConnectEvent {
     Connect(Box<Connection>, Option<IdleText>),
     /// Edit what was typed as a new saved session.
-    SaveAs(SavedSession),
-    /// Keep the session that was edited.
-    Save(SavedSession),
+    SaveAs(Box<SavedSession>),
+    /// Keep what was edited.
+    Save(Box<Edit>),
     Dismiss,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeyChoice {
-    Agent,
-    File,
-    None,
-}
-
-/// What only saved sessions have.
+/// What only the editor has.
 struct Edited {
-    session: SavedSession,
-    is_new: bool,
+    what: Editing,
     name: Entity<InputState>,
     notes: Entity<TextareaState>,
+    /// What is chosen now, and `None` while several sessions are in different ones.
+    folder: Option<Option<String>>,
+    moved: bool,
+    page: Page,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Connection,
+    Terminal,
 }
 
 pub struct QuickConnect {
     /// `None` for Quick Connect itself.
     edited: Option<Edited>,
     focus: FocusHandle,
-    /// What the buttons and boxes choose. The text fields are read when connecting.
-    settings: Settings,
-    key: KeyChoice,
-    send_idle_text: bool,
+    values: Values,
     address: Entity<InputState>,
-    port: Entity<InputState>,
-    user: Entity<InputState>,
-    key_file: Entity<InputState>,
-    baud_rate: Entity<InputState>,
-    idle_text: Entity<InputState>,
-    idle_minutes: Entity<InputState>,
+    /// The settings that are typed. Each is empty unless it is set here.
+    fields: HashMap<Setting, Entity<InputState>>,
     /// `None` until they are found.
     shells: Option<Vec<InstalledShell>>,
     ports: Option<Result<Vec<SerialPort>, String>>,
+    fonts: Option<Vec<String>>,
     error: Option<SharedString>,
-    _enter: Vec<Subscription>,
+    _typed: Vec<Subscription>,
 }
+
+/// The settings that are typed, in the order of the form.
+const TYPED: [Setting; 14] = [
+    Setting::Port,
+    Setting::User,
+    Setting::KeyFile,
+    Setting::BaudRate,
+    Setting::IdleText,
+    Setting::IdleMinutes,
+    Setting::TerminalName,
+    Setting::PasteCharacterDelay,
+    Setting::PasteLineDelay,
+    Setting::Font,
+    Setting::FontSize,
+    Setting::Background,
+    Setting::Text,
+    Setting::Cursor,
+];
 
 impl EventEmitter<QuickConnectEvent> for QuickConnect {}
 
 impl QuickConnect {
     /// The address can be empty.
     pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(Settings::default(), address, None, window, cx)
+        let entry = (SessionSettings::default(), None);
+        Self::with([entry], address, None, window, cx)
     }
 
-    /// For a saved session, or one that will be.
-    pub fn edit(
-        session: SavedSession,
-        is_new: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(session.name.clone()));
-        let notes =
-            cx.new(|cx| TextareaState::new(window, cx).default_value(session.notes.clone()));
-        let (settings, address) = (Settings::from(&session.settings), session.address.clone());
+    pub fn edit(what: Editing, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let all = cx.global::<Saved>().sessions().clone();
+        let (name, notes, address) = match &what {
+            Editing::Session { session, .. } => {
+                (&*session.name, &*session.notes, &*session.address)
+            }
+            Editing::Folder(folder) => (&*folder.name, "", ""),
+            Editing::Sessions(_) => ("", "", ""),
+        };
+        let (name, notes) = (name.to_owned(), notes.to_owned());
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let notes = cx.new(|cx| TextareaState::new(window, cx).default_value(notes));
+        let entries: Vec<_> = match &what {
+            Editing::Session { session, .. } => {
+                vec![(session.settings.clone(), session.folder.clone())]
+            }
+            Editing::Folder(folder) => vec![(folder.settings.clone(), folder.parent.clone())],
+            Editing::Sessions(ids) => (all.sessions.iter())
+                .filter(|session| ids.contains(&session.id))
+                .map(|session| (session.settings.clone(), session.folder.clone()))
+                .collect(),
+        };
+        let first = entries.first().map(|(_, folder)| folder.clone());
+        let folder = first.filter(|first| entries.iter().all(|(_, folder)| folder == first));
         let edited = Edited {
-            session,
-            is_new,
+            what: what.clone(),
             name: name.clone(),
             notes,
+            folder,
+            moved: false,
+            page: Page::Connection,
         };
-        let form = Self::with(settings, &address, Some(edited), window, cx);
-        name.update(cx, |name, cx| {
-            name.focus(window, cx);
-            name.select_all(window, cx);
-        });
+        let form = Self::with(entries, address, Some(edited), window, cx);
+        if matches!(what, Editing::Sessions(_)) {
+            form.focus.focus(window, cx);
+        } else {
+            name.update(cx, |name, cx| {
+                name.focus(window, cx);
+                name.select_all(window, cx);
+            });
+        }
         form
     }
 
     fn with(
-        settings: Settings,
+        entries: impl IntoIterator<Item = (SessionSettings, Option<String>)>,
         address: &str,
         edited: Option<Edited>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (key, key_file) = match &settings.ssh.key {
-            LoginKey::Agent => (KeyChoice::Agent, String::new()),
-            LoginKey::None => (KeyChoice::None, String::new()),
-            LoginKey::File(path) => (KeyChoice::File, path.to_string_lossy().into_owned()),
-        };
-        let port = settings.port.map(|port| port.to_string());
-        let user = settings.user.clone().unwrap_or_default();
-        let idle = settings.idle_text.as_ref();
-        let (idle_text, idle_minutes) = match idle {
-            Some(idle) => (
-                escape(&String::from_utf8_lossy(&idle.text)),
-                (idle.after.as_secs() / 60).to_string(),
-            ),
-            None => ("\\r".into(), IDLE_MINUTES.to_string()),
-        };
-        let baud_rate = settings.serial.baud_rate.to_string();
-        let mut field = |placeholder: &'static str, value: &str| {
-            let value = value.to_owned();
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(value)
-            })
-        };
-        let address = field("", address);
-        let port = field("", &port.unwrap_or_default());
-        let user = field("Optional", &user);
-        let key_file = field("OpenSSH or PPK file", &key_file);
-        let baud_rate = field("", &baud_rate);
-        let idle_text = field("", &idle_text);
-        let idle_minutes = field("", &idle_minutes);
-        let name = edited.as_ref().map(|edited| edited.name.clone());
-        let enter = name
-            .iter()
-            .chain([
-                &address,
-                &port,
-                &user,
-                &key_file,
-                &baud_rate,
-                &idle_text,
-                &idle_minutes,
-            ])
-            .map(|input| {
-                cx.subscribe(input, |this, _, event, cx| match event {
-                    InputEvent::PressEnter { .. } => this.accept(cx),
-                    InputEvent::Change => {
-                        this.error = None;
-                        cx.notify();
-                    }
-                    _ => {}
-                })
+        let all = cx.global::<Saved>().sessions().clone();
+        let usual = [true, false].map(|serial| usual(serial, cx));
+        let values = Values::new(entries, usual, &all);
+        let address = address.to_owned();
+        let address = cx.new(|cx| InputState::new(window, cx).default_value(address));
+        let fields: HashMap<_, _> = TYPED
+            .into_iter()
+            .map(|setting| {
+                let own = values.is_own(setting) && !values.is_several(setting);
+                let text = own.then(|| written(setting, values.shown())).flatten();
+                let text = text.unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                (setting, input)
             })
             .collect();
+        let mut typed: Vec<_> = (fields.iter())
+            .map(|(setting, input)| {
+                let setting = *setting;
+                cx.subscribe_in(
+                    input,
+                    window,
+                    move |this, _, event, window, cx| match event {
+                        InputEvent::PressEnter { .. } => this.accept(cx),
+                        InputEvent::Change => this.typed(setting, window, cx),
+                        _ => {}
+                    },
+                )
+            })
+            .collect();
+        let name = edited.as_ref().map(|edited| &edited.name);
+        typed.extend(name.into_iter().chain([&address]).map(|input| {
+            cx.subscribe(input, |this, _, event, cx| match event {
+                InputEvent::PressEnter { .. } => this.accept(cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            })
+        }));
         address.update(cx, |input, cx| input.focus(window, cx));
 
-        // Both read files or ask the system, which can take a moment.
+        let mut form = Self {
+            edited,
+            focus: cx.focus_handle(),
+            values,
+            address,
+            fields,
+            shells: None,
+            ports: None,
+            fonts: None,
+            error: None,
+            _typed: typed,
+        };
+        form.look_around(cx);
+        form.update_fields(window, cx);
+        if form.values.protocols() == [Protocol::Serial] {
+            form.find_ports(cx);
+        }
+        form
+    }
+
+    /// Finds the shells, or the fonts that a session can have. Both read files or ask the system,
+    /// which can take a moment.
+    fn look_around(&self, cx: &mut Context<Self>) {
+        if self.is_editing() {
+            cx.spawn(async move |this, cx| {
+                let fonts = preferences::installed_fonts(cx).await;
+                // This fails when the form has closed.
+                let _ = this.update(cx, |this, _| this.fonts = Some(fonts));
+            })
+            .detach();
+            return;
+        }
         let shells = cx.background_spawn(async { installed_shells() });
         cx.spawn(async move |this, cx| {
             let shells = shells.await;
@@ -183,27 +237,6 @@ impl QuickConnect {
             });
         })
         .detach();
-        let protocol = settings.protocol;
-        let mut form = Self {
-            edited,
-            focus: cx.focus_handle(),
-            send_idle_text: settings.idle_text.is_some(),
-            settings,
-            key,
-            address,
-            port,
-            user,
-            key_file,
-            baud_rate,
-            idle_text,
-            idle_minutes,
-            shells: None,
-            ports: None,
-            error: None,
-            _enter: enter,
-        };
-        form.choose_protocol(protocol, window, cx);
-        form
     }
 
     /// Takes the keyboard back.
@@ -211,9 +244,20 @@ impl QuickConnect {
         self.address.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// It shows a saved session, instead of connecting once.
+    /// It shows something that is saved, instead of connecting once.
     pub fn is_editing(&self) -> bool {
         self.edited.is_some()
+    }
+
+    fn edits_folder(&self) -> bool {
+        let edited = self.edited.as_ref();
+        edited.is_some_and(|edited| matches!(edited.what, Editing::Folder(_)))
+    }
+
+    /// Whether there is one address to type.
+    fn has_address(&self) -> bool {
+        let edited = self.edited.as_ref();
+        edited.is_none_or(|edited| matches!(edited.what, Editing::Session { .. }))
     }
 
     pub fn fail(&mut self, error: String, cx: &mut Context<Self>) {
@@ -221,25 +265,126 @@ impl QuickConnect {
         cx.notify();
     }
 
-    fn choose_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.protocol = protocol;
-        self.error = None;
-        let (address, port) = match protocol {
-            Protocol::Ssh => ("192.0.2.1 or user@host:port", "22"),
-            Protocol::Telnet => ("192.0.2.1 or host:port", "23"),
-            Protocol::Serial if cfg!(windows) => ("COM3", ""),
-            Protocol::Serial => ("/dev/ttyUSB0", ""),
-        };
-        self.address.update(cx, |input, cx| {
-            input.set_placeholder(address, window, cx);
-            input.focus(window, cx);
-        });
-        self.port
-            .update(cx, |input, cx| input.set_placeholder(port, window, cx));
-        if protocol == Protocol::Serial {
-            self.find_ports(cx);
+    /// The protocols that there are rows for. Sessions in a folder can use any.
+    fn protocols(&self) -> &[Protocol] {
+        match self.edits_folder() {
+            true => &[Protocol::Ssh, Protocol::Telnet, Protocol::Serial],
+            false => self.values.protocols(),
         }
+    }
+
+    fn protocol(&self) -> Protocol {
+        self.values.shown().protocol.unwrap_or_default()
+    }
+
+    /// Chooses a value, or goes back to the folder's with one that isn't set.
+    fn set(
+        &mut self,
+        setting: Setting,
+        value: &SessionSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all = cx.global::<Saved>().sessions().clone();
+        self.values.set(setting, value, &all);
+        self.error = None;
+        self.update_fields(window, cx);
+    }
+
+    fn reset(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.fields.get(&setting) {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let all = cx.global::<Saved>().sessions().clone();
+        self.values.reset(setting, &all);
+        self.error = None;
+        self.update_fields(window, cx);
+    }
+
+    /// The text of a field has changed.
+    fn typed(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.fields[&setting].read(cx).value();
+        // Otherwise deleting the text would also turn off sending it.
+        if setting == Setting::IdleText && text.is_empty() {
+            return;
+        }
+        // A mistake is reported when the form is accepted.
+        let value = read(setting, &text).unwrap_or_default();
+        self.set(setting, &value, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn type_into(
+        &mut self,
+        setting: Setting,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (input, text) = (self.fields[&setting].clone(), text.to_owned());
+        input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.typed(setting, window, cx);
+    }
+
+    /// Shows in the empty fields what counts instead.
+    fn update_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (setting, input) in &self.fields {
+            let shown = match self.values.is_several(*setting) {
+                true => "Several values".into(),
+                false => match (
+                    written(*setting, self.values.shown()),
+                    self.source(*setting),
+                ) {
+                    (Some(value), Some(source)) => format!("{value}, {source}"),
+                    (Some(value), None) => value,
+                    (None, _) => self.usual_text(*setting).into(),
+                },
+            };
+            input.update(cx, |input, cx| input.set_placeholder(shown, window, cx));
+        }
+        let address = match self.protocol() {
+            Protocol::Ssh => "192.0.2.1 or user@host:port",
+            Protocol::Telnet => "192.0.2.1 or host:port",
+            Protocol::Serial if cfg!(windows) => "COM3",
+            Protocol::Serial => "/dev/ttyUSB0",
+        };
+        (self.address).update(cx, |input, cx| input.set_placeholder(address, window, cx));
         cx.notify();
+    }
+
+    /// For a field that nothing has a value for.
+    fn usual_text(&self, setting: Setting) -> &'static str {
+        match setting {
+            Setting::Port if self.values.is_several(Setting::Protocol) => "The usual one",
+            Setting::Port if self.protocol() == Protocol::Telnet => "23",
+            Setting::Port => "22",
+            Setting::User => "Optional",
+            Setting::KeyFile => "OpenSSH or PPK file",
+            Setting::BaudRate => "9600",
+            Setting::IdleText => "\\r",
+            Setting::IdleMinutes => "5",
+            _ => "",
+        }
+    }
+
+    /// Where a value comes from that isn't set here.
+    fn source(&self, setting: Setting) -> Option<String> {
+        if !self.is_editing() {
+            return None;
+        }
+        Some(match self.values.source(setting)? {
+            Source::Folder(name) => format!("from {name}"),
+            Source::Settings => "from Settings".into(),
+        })
+    }
+
+    fn choose_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_address() {
+            self.address.update(cx, |input, cx| input.focus(window, cx));
+            if protocol == Protocol::Serial {
+                self.find_ports(cx);
+            }
+        }
     }
 
     fn find_ports(&mut self, cx: &mut Context<Self>) {
@@ -255,10 +400,12 @@ impl QuickConnect {
         .detach();
     }
 
-    /// Connects, or keeps the session that is edited.
-    fn accept(&mut self, cx: &mut Context<Self>) {
-        let event = match self.edited {
-            Some(_) => self.session(cx).map(QuickConnectEvent::Save),
+    /// Connects, or keeps what was edited.
+    pub fn accept(&mut self, cx: &mut Context<Self>) {
+        let event = match &self.edited {
+            Some(edited) => {
+                (self.edit_made(edited, cx)).map(|edit| QuickConnectEvent::Save(Box::new(edit)))
+            }
             None => self
                 .connection(cx)
                 .map(|(connection, idle)| QuickConnectEvent::Connect(Box::new(connection), idle)),
@@ -270,81 +417,141 @@ impl QuickConnect {
     }
 
     fn save_as(&mut self, cx: &mut Context<Self>) {
-        match self.session(cx) {
-            Ok(session) => cx.emit(QuickConnectEvent::SaveAs(session)),
+        match self.new_session(cx) {
+            Ok(session) => cx.emit(QuickConnectEvent::SaveAs(Box::new(session))),
             Err(error) => self.fail(error, cx),
         }
     }
 
     fn connection(&self, cx: &App) -> Result<(Connection, Option<IdleText>), String> {
-        let settings = self.typed_settings(cx)?;
+        self.check(cx)?;
+        let settings = Settings::from(self.values.shown());
         let connection = settings.connect_to(&self.address.read(cx).value())?;
         Ok((connection, settings.idle_text))
     }
 
-    /// What was typed, for the sessions file.
-    fn session(&self, cx: &App) -> Result<SavedSession, String> {
-        let mut settings = self.typed_settings(cx)?;
-        let address = settings.take_from_address(&self.address.read(cx).value())?;
-        let mut session = match &self.edited {
-            Some(edited) => SavedSession {
-                name: edited.name.read(cx).value().trim().into(),
-                notes: edited.notes.read(cx).value().trim().into(),
-                ..edited.session.clone()
-            },
-            None => SavedSession {
-                id: new_id(),
-                ..SavedSession::default()
-            },
+    /// What was typed into Quick Connect, for the editor.
+    fn new_session(&self, cx: &App) -> Result<SavedSession, String> {
+        self.check(cx)?;
+        let (parts, protocol) = self.typed_address(cx)?;
+        let mut session = SavedSession {
+            id: new_id(),
+            name: parts.host.clone(),
+            address: parts.host.clone(),
+            ..SavedSession::default()
         };
-        if session.name.is_empty() {
-            session.name = address.clone();
+        let mut changes = self.values.changes(|setting| self.has_row(setting));
+        // It was used like this, so a folder must not change it.
+        let chosen = SessionSettings {
+            protocol: Some(protocol),
+            ..SessionSettings::default()
+        };
+        changes.set(Setting::Protocol, &chosen);
+        for (setting, value) in from_address(parts) {
+            changes.set(setting, &value);
         }
-        session.address = address;
-        session.settings = settings.to_saved();
+        changes.apply(&mut session.settings);
         Ok(session)
     }
 
-    fn typed_settings(&self, cx: &App) -> Result<Settings, String> {
-        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let filled = |input| Some(text(input)).filter(|text| !text.is_empty());
-        let mut settings = self.settings.clone();
-        if settings.protocol == Protocol::Serial {
-            settings.serial.baud_rate = (text(&self.baud_rate).parse().ok())
-                .filter(|baud| *baud >= 50)
-                .ok_or("The speed is a number, such as 9600.")?;
-        } else if let Some(port) = filled(&self.port) {
-            let port = port.parse().ok().filter(|port| *port != 0);
-            settings.port = Some(port.ok_or("The port is a number from 1 to 65535.")?);
-        } else {
-            settings.port = None;
-        }
-        settings.user = filled(&self.user);
-        settings.ssh.key = match self.key {
-            KeyChoice::Agent => LoginKey::Agent,
-            KeyChoice::None => LoginKey::None,
-            // The field is hidden for other protocols.
-            KeyChoice::File if settings.protocol != Protocol::Ssh => LoginKey::default(),
-            KeyChoice::File => {
-                let file = filled(&self.key_file).ok_or("Choose the key file.")?;
-                LoginKey::File(typed_path(&file))
+    fn edit_made(&self, edited: &Edited, cx: &App) -> Result<Edit, String> {
+        self.check(cx)?;
+        let mut changes = self.values.changes(|setting| self.has_row(setting));
+        let name = edited.name.read(cx).value().trim().to_owned();
+        let what = match &edited.what {
+            Editing::Session { session, is_new } => {
+                let (parts, _) = self.typed_address(cx)?;
+                let session = SavedSession {
+                    name: match name.is_empty() {
+                        true => parts.host.clone(),
+                        false => name,
+                    },
+                    address: parts.host.clone(),
+                    notes: edited.notes.read(cx).value().trim().into(),
+                    ..(**session).clone()
+                };
+                for (setting, value) in from_address(parts) {
+                    changes.set(setting, &value);
+                }
+                Editing::Session {
+                    session: Box::new(session),
+                    is_new: *is_new,
+                }
             }
+            Editing::Folder(_) if name.is_empty() => return Err("Type a name.".into()),
+            Editing::Folder(folder) => Editing::Folder(Box::new(Folder {
+                name,
+                ..(**folder).clone()
+            })),
+            Editing::Sessions(ids) => Editing::Sessions(ids.clone()),
         };
-        if self.send_idle_text {
-            let minutes = text(&self.idle_minutes).parse().ok();
-            let minutes: u64 = minutes
-                .filter(|minutes| (1..=1440).contains(minutes))
-                .ok_or("The idle time is a number of minutes from 1 to 1440.")?;
-            // Spaces count here.
-            let text = self.idle_text.read(cx).value();
-            settings.idle_text = Some(IdleText {
-                after: Duration::from_secs(minutes * 60),
-                text: unescape(&text)?.into_bytes(),
-            });
-        } else {
-            settings.idle_text = None;
+        Ok(Edit {
+            what,
+            changes,
+            folder: edited.folder.clone().filter(|_| edited.moved),
+        })
+    }
+
+    fn typed_address(&self, cx: &App) -> Result<(AddressParts, Protocol), String> {
+        let protocol = Settings::from(self.values.shown()).protocol;
+        let parts = AddressParts::new(protocol, &self.address.read(cx).value())?;
+        Ok((parts, self.protocol()))
+    }
+
+    /// Whether the form has a row for it now. What isn't used stays as it was.
+    fn has_row(&self, setting: Setting) -> bool {
+        let uses = |protocol| self.protocols().contains(&protocol);
+        match setting {
+            Setting::Port => uses(Protocol::Ssh) || uses(Protocol::Telnet),
+            Setting::User
+            | Setting::Key
+            | Setting::KeyFile
+            | Setting::FilesOnly
+            | Setting::Forwards
+            | Setting::OldAlgorithms
+            | Setting::Credential => uses(Protocol::Ssh),
+            Setting::LocalEcho | Setting::Enter => uses(Protocol::Telnet),
+            Setting::BaudRate
+            | Setting::DataBits
+            | Setting::Parity
+            | Setting::StopBits
+            | Setting::FlowControl => uses(Protocol::Serial),
+            _ => true,
         }
-        Ok(settings)
+    }
+
+    /// Looks for mistakes in what was typed.
+    fn check(&self, cx: &App) -> Result<(), String> {
+        for setting in TYPED.into_iter().filter(|setting| self.has_row(*setting)) {
+            let text = self.fields[&setting].read(cx).value();
+            if self.values.is_touched(setting) && !text.trim().is_empty() {
+                read(setting, &text)?;
+            }
+        }
+        let shown = self.values.shown();
+        let own = |setting| self.values.is_own(setting) && self.has_row(setting);
+        let no_text = self.fields[&Setting::IdleText].read(cx).value().is_empty();
+        if no_text
+            && own(Setting::IdleText)
+            && shown.idle_text.as_ref().is_some_and(|t| !t.is_empty())
+        {
+            return Err("Type the text to send when idle.".into());
+        }
+        if own(Setting::Key)
+            && shown.key == Some(KeyFrom::File)
+            && shown.key_file.is_none()
+            && !self.values.is_several(Setting::KeyFile)
+        {
+            return Err("Choose the key file.".into());
+        }
+        if let (Some(font), Some(fonts)) = (&shown.font, &self.fonts)
+            && self.values.is_touched(Setting::Font)
+            && font != Terminal::DEFAULT_FONT
+            && !fonts.contains(font)
+        {
+            return Err(format!("The font \"{font}\" is not installed."));
+        }
+        Ok(())
     }
 
     fn browse_for_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -364,9 +571,9 @@ impl QuickConnect {
                 Ok(Some(paths)) => {
                     if let Some(path) = paths.first() {
                         let path = path.to_string_lossy().into_owned();
-                        (this.key_file).update(cx, |input, cx| input.set_value(path, window, cx));
-                        this.error = None;
-                        cx.notify();
+                        let input = this.fields[&Setting::KeyFile].clone();
+                        input.update(cx, |input, cx| input.set_value(path, window, cx));
+                        this.typed(Setting::KeyFile, window, cx);
                     }
                 }
                 Ok(None) => {}
@@ -382,13 +589,16 @@ impl QuickConnect {
         cx.emit(QuickConnectEvent::Connect(Box::new(shell), None));
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
             cx.emit(QuickConnectEvent::Dismiss);
             cx.stop_propagation();
         }
-        // It was handled, and would now replace selected text.
+        // A field has handled it, and it would now replace selected text.
         if event.keystroke.key == "enter" {
+            if self.focus.is_focused(window) && self.is_editing() {
+                self.accept(cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -400,7 +610,7 @@ impl QuickConnect {
         cx: &mut Context<Self>,
     ) {
         // A click beside the form must not throw away what was edited.
-        if self.edited.is_some() {
+        if self.is_editing() {
             return;
         }
         // The title bar moves the window, and its box closes this by itself.
@@ -409,65 +619,175 @@ impl QuickConnect {
         }
     }
 
-    /// A row of buttons of which one is chosen.
-    fn choice<T: Copy + PartialEq + 'static>(
+    /// A row with its name, and for what is set here a mark and a way back.
+    fn setting_row(
         &self,
-        id: &'static str,
-        options: &[(&'static str, T)],
-        chosen: T,
-        choose: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Copy + 'static,
+        label: &'static str,
+        setting: Setting,
+        content: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> Div {
+        let row = row(label, cx).child(content);
+        if !self.is_editing() {
+            return row;
+        }
+        let is_typed = self.fields.get(&setting);
+        let text = is_typed.map(|input| input.read(cx).value());
+        let is_own = self.values.is_own(setting) || text.is_some_and(|text| !text.is_empty());
+        if !is_own {
+            // The fields say it themselves.
+            let source = match is_typed {
+                Some(_) => None,
+                None if self.values.is_several(setting) => Some("Several values".into()),
+                None => self.source(setting),
+            };
+            return row.children(source.map(|source| hint(source, cx).flex_none()));
+        }
+        let several = (is_typed.is_none() && self.values.is_several(setting))
+            .then(|| hint("Several values", cx).flex_none());
+        let accent = cx.theme().ring;
+        let mark = div()
+            .absolute()
+            .left(px(-8.))
+            .top(px(9.))
+            .size(px(5.))
+            .rounded_full()
+            .bg(accent);
+        let id = SharedString::from(format!("reset-{setting:?}"));
+        let what = match self.values.is_below(setting) {
+            true => "Use the folder's",
+            false => "Use the default",
+        };
+        let reset = Button::new(id)
+            .icon(Icon::new(IconName::Undo2).size(px(12.)))
+            .ghost()
+            .size(px(20.))
+            .tab_stop(false)
+            .tooltip(what)
+            .accessibility_label(format!("{what}: {label}"))
+            .on_click(cx.listener(move |this, _, window, cx| this.reset(setting, window, cx)));
+        row.relative()
+            .child(mark)
+            .children(several)
+            .child(div().flex_1())
+            .child(reset)
+    }
+
+    /// Buttons of which one is chosen. It stands out less when it isn't set here.
+    fn choice<T: Copy + PartialEq + 'static>(
+        &self,
+        setting: Setting,
+        options: &[(&'static str, T)],
+        chosen: T,
+        put: fn(&mut SessionSettings, T),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.choice_then(setting, options, chosen, put, |_, _, _, _| {}, cx)
+    }
+
+    fn choice_then<T: Copy + PartialEq + 'static>(
+        &self,
+        setting: Setting,
+        options: &[(&'static str, T)],
+        chosen: T,
+        put: fn(&mut SessionSettings, T),
+        then: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let several = self.values.is_several(setting);
+        let quiet = self.is_editing() && !self.values.is_own(setting);
         let buttons = options.iter().enumerate().map(|(index, &(label, value))| {
-            choice_button((id, index), label, value == chosen, cx).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    choose(this, value, window, cx);
-                    cx.notify();
-                },
-            ))
+            let id = SharedString::from(format!("{setting:?}-{index}"));
+            let chosen = !several && value == chosen;
+            choice_button(id, label, chosen, cx)
+                .when(chosen && quiet, |button| {
+                    let theme = cx.theme();
+                    button
+                        .bg(theme.button)
+                        .border_color(theme.muted_foreground.opacity(0.6))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut settings = SessionSettings::default();
+                    put(&mut settings, value);
+                    this.set(setting, &settings, window, cx);
+                    then(this, value, window, cx);
+                }))
         });
         div().flex().flex_wrap().gap_1().children(buttons)
     }
 
-    fn ssh_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let opens = self.choice(
-            "opens",
-            &[("Terminal", false), ("Files only", true)],
-            self.settings.files_only,
-            |this, files_only, _, _| this.settings.files_only = files_only,
+    fn field(&self, setting: Setting, label: &'static str) -> Input {
+        small_input(&self.fields[&setting], label)
+    }
+
+    /// A row with one typed value.
+    fn typed_row(
+        &self,
+        label: &'static str,
+        setting: Setting,
+        width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let field = self.field(setting, label);
+        // With room for where the value comes from.
+        let extra = if self.is_editing() { 110. } else { 0. };
+        let field = field.when_some(width, |field, width| field.w(px(width + extra)));
+        self.setting_row(label, setting, field, cx)
+    }
+
+    fn protocol_row(&self, cx: &mut Context<Self>) -> Div {
+        let options = [
+            ("SSH", Protocol::Ssh),
+            ("Telnet", Protocol::Telnet),
+            ("Serial", Protocol::Serial),
+        ];
+        let choice = self.choice_then(
+            Setting::Protocol,
+            &options,
+            self.protocol(),
+            |settings, protocol| settings.protocol = Some(protocol),
+            Self::choose_protocol,
             cx,
         );
-        let old_algorithms = Checkbox::new("old-algorithms")
-            .label("Allow old algorithms")
-            .checked(self.settings.ssh.old_algorithms)
-            .xsmall()
-            .text_size(TEXT_SIZE)
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.settings.ssh.old_algorithms = *checked;
-                cx.notify();
-            }));
+        self.setting_row("Protocol", Setting::Protocol, choice, cx)
+    }
+
+    fn ssh_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let shown = self.values.shown();
         let keys = [
-            ("From agent", KeyChoice::Agent),
-            ("File", KeyChoice::File),
-            ("None", KeyChoice::None),
+            ("From agent", KeyFrom::Agent),
+            ("File", KeyFrom::File),
+            ("None", KeyFrom::None),
         ];
-        let choose = |this: &mut Self, key, window: &mut Window, cx: &mut Context<Self>| {
-            this.key = key;
-            this.error = None;
-            if key == KeyChoice::File {
-                (this.key_file).update(cx, |input, cx| input.focus(window, cx));
+        let key = shown.key.unwrap_or_default();
+        let keys = self.choice_then(
+            Setting::Key,
+            &keys,
+            key,
+            |settings, key| settings.key = Some(key),
+            |this, key, window, cx| {
+                if key == KeyFrom::File {
+                    let input = this.fields[&Setting::KeyFile].clone();
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }
+            },
+            cx,
+        );
+        let key_detail = match key {
+            _ if self.values.is_several(Setting::Key) => None,
+            KeyFrom::File => {
+                let browse = small_button("browse", "Browse")
+                    .on_click(cx.listener(|this, _, window, cx| this.browse_for_key(window, cx)));
+                let field = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap_2()
+                    .child(self.field(Setting::KeyFile, "Key file"))
+                    .child(browse);
+                Some(self.setting_row("", Setting::KeyFile, field, cx))
             }
-        };
-        let keys = self.choice("key", &keys, self.key, choose, cx);
-        let key_detail = match self.key {
-            KeyChoice::File => {
-                row("", cx)
-                    .child(small_input(&self.key_file, "Key file"))
-                    .child(small_button("browse", "Browse").on_click(
-                        cx.listener(|this, _, window, cx| this.browse_for_key(window, cx)),
-                    ))
-            }
-            KeyChoice::Agent => row("", cx).child(hint(
+            KeyFrom::Agent => Some(row("", cx).child(hint(
                 if cfg!(windows) {
                     "Tries the keys in Pageant and the Windows OpenSSH agent, then asks for a \
                      password."
@@ -475,42 +795,66 @@ impl QuickConnect {
                     "Tries the keys in your SSH agent, then asks for a password."
                 },
                 cx,
-            )),
-            KeyChoice::None => row("", cx).child(hint(
+            ))),
+            KeyFrom::None => Some(row("", cx).child(hint(
                 "For devices that only take a password, or that hang up after a few wrong keys.",
                 cx,
-            )),
+            ))),
         };
+        let opens = self.choice(
+            Setting::FilesOnly,
+            &[("Terminal", false), ("Files only", true)],
+            shown.files_only.unwrap_or_default(),
+            |settings, files_only| settings.files_only = Some(files_only),
+            cx,
+        );
+        let old = self.choice(
+            Setting::OldAlgorithms,
+            &[("Off", false), ("Allow", true)],
+            shown.old_algorithms.unwrap_or_default(),
+            |settings, old| settings.old_algorithms = Some(old),
+            cx,
+        );
         let about_user = match self.credential(cx).and_then(|credential| credential.user) {
-            Some(user) => format!("The credential logs in as \"{user}\" instead."),
-            None => "If empty, you are asked. Some devices accept any name.".into(),
+            Some(user) => Some(format!("The credential logs in as \"{user}\" instead.")),
+            // Otherwise the folder's is used.
+            None if self.values.is_below(Setting::User) => None,
+            None => Some("If empty, you are asked. Some devices accept any name.".into()),
         };
-        vec![
-            row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
-            row("User name", cx).child(small_input(&self.user, "User name")),
-            row("", cx).child(hint(about_user, cx)),
-            row("Credential", cx).child(self.credentials(cx)),
-            row("Key", cx).child(keys),
-            key_detail,
-            row("Opens", cx).child(opens),
-            row("", cx).child(old_algorithms),
-        ]
+        let credentials = self.credentials(cx).into_any_element();
+        let mut rows = vec![self.typed_row("User name", Setting::User, None, cx)];
+        rows.extend(about_user.map(|about| row("", cx).child(hint(about, cx))));
+        rows.extend([
+            self.setting_row("Credential", Setting::Credential, credentials, cx),
+            self.setting_row("Key", Setting::Key, keys, cx),
+        ]);
+        rows.extend(key_detail);
+        rows.push(self.setting_row("Opens", Setting::FilesOnly, opens, cx));
+        rows.push(self.setting_row("Old algorithms", Setting::OldAlgorithms, old, cx));
+        rows
     }
 
     fn credential(&self, cx: &App) -> Option<Credential> {
-        let credentials = cx.global::<Logins>().credentials();
-        credentials
-            .get(self.settings.credential.as_deref()?)
-            .cloned()
+        let id = self.values.shown().credential.as_deref()?;
+        cx.global::<Logins>().credentials().get(id).cloned()
     }
 
     /// A menu with the saved credentials.
     fn credentials(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let label = match (&self.settings.credential, self.credential(cx)) {
-            (None, _) => "None".into(),
+        let chosen = self.values.shown().credential.as_deref();
+        let label = match (chosen, self.credential(cx)) {
+            _ if self.values.is_several(Setting::Credential) => "Several values".into(),
+            (None | Some(""), _) => "None".into(),
             (Some(_), Some(credential)) => credential.name,
             (Some(_), None) => "Deleted".into(),
         };
+        // Where a folder has one, having none is a choice too.
+        let none = (self.values.is_below(Setting::Credential)
+            || self
+                .edited
+                .as_ref()
+                .is_some_and(|e| matches!(e.what, Editing::Sessions(_))))
+        .then(String::new);
         let this = cx.weak_entity();
         Button::new("credential")
             .label(label)
@@ -524,16 +868,19 @@ impl QuickConnect {
                 all.sort_by_cached_key(|credential| sort_key(&credential.name));
                 let item = |label: String, credential: Option<String>| {
                     let this = this.clone();
-                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let chosen = SessionSettings {
+                            credential: credential.clone(),
+                            ..SessionSettings::default()
+                        };
                         // This fails when the form has closed.
                         let _ = this.update(cx, |this, cx| {
-                            this.settings.credential = credential.clone();
-                            cx.notify();
+                            this.set(Setting::Credential, &chosen, window, cx);
                         });
                     })
                 };
                 let menu = menu.scrollable(true).max_h(px(320.));
-                let menu = menu.item(item("None".into(), None));
+                let menu = menu.item(item("None".into(), none.clone()));
                 if all.is_empty() {
                     let add = PopupMenuItem::new("Add one with the key button on the left");
                     return menu.item(add.disabled(true));
@@ -545,92 +892,80 @@ impl QuickConnect {
     }
 
     fn telnet_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let echo = [
-            ("Automatic", LocalEcho::Auto),
-            ("On", LocalEcho::On),
-            ("Off", LocalEcho::Off),
-        ];
+        let shown = self.values.shown();
         let echo = self.choice(
-            "echo",
-            &echo,
-            self.settings.local_echo,
-            |this, echo, _, _| this.settings.local_echo = echo,
+            Setting::LocalEcho,
+            &[
+                ("Automatic", Echo::Auto),
+                ("On", Echo::On),
+                ("Off", Echo::Off),
+            ],
+            shown.local_echo.unwrap_or_default(),
+            |settings, echo| settings.local_echo = Some(echo),
             cx,
         );
-        let enter = [
-            ("CR", Enter::CarriageReturn),
-            ("CR LF", Enter::WithLineFeed),
-        ];
         let enter = self.choice(
-            "enter",
-            &enter,
-            self.settings.enter,
-            |this, enter, _, _| this.settings.enter = enter,
+            Setting::Enter,
+            &[("CR", EnterKey::Cr), ("CR LF", EnterKey::Crlf)],
+            shown.enter.unwrap_or_default(),
+            |settings, enter| settings.enter = Some(enter),
             cx,
         );
         vec![
-            row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
-            row("Local echo", cx).child(echo),
+            self.setting_row("Local echo", Setting::LocalEcho, echo, cx),
             row("", cx).child(hint("Turn it on if you can't see what you type.", cx)),
-            row("Enter sends", cx).child(enter),
+            self.setting_row("Enter sends", Setting::Enter, enter, cx),
         ]
     }
 
     fn serial_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let serial = self.settings.serial;
-        let data_bits = [
-            ("5", DataBits::Five),
-            ("6", DataBits::Six),
-            ("7", DataBits::Seven),
-            ("8", DataBits::Eight),
-        ];
+        let shown = self.values.shown();
         let data_bits = self.choice(
-            "data-bits",
-            &data_bits,
-            serial.data_bits,
-            |this, bits, _, _| this.settings.serial.data_bits = bits,
+            Setting::DataBits,
+            &[("5", 5), ("6", 6), ("7", 7), ("8", 8)],
+            shown.data_bits.unwrap_or(8),
+            |settings, bits| settings.data_bits = Some(bits),
             cx,
         );
-        let parity = [
-            ("None", Parity::None),
-            ("Even", Parity::Even),
-            ("Odd", Parity::Odd),
-        ];
         let parity = self.choice(
-            "parity",
-            &parity,
-            serial.parity,
-            |this, parity, _, _| this.settings.serial.parity = parity,
+            Setting::Parity,
+            &[
+                ("None", ParityBit::None),
+                ("Even", ParityBit::Even),
+                ("Odd", ParityBit::Odd),
+            ],
+            shown.parity.unwrap_or_default(),
+            |settings, parity| settings.parity = Some(parity),
             cx,
         );
-        let stop_bits = [("1", StopBits::One), ("2", StopBits::Two)];
         let stop_bits = self.choice(
-            "stop-bits",
-            &stop_bits,
-            serial.stop_bits,
-            |this, bits, _, _| this.settings.serial.stop_bits = bits,
+            Setting::StopBits,
+            &[("1", 1), ("2", 2)],
+            shown.stop_bits.unwrap_or(1),
+            |settings, bits| settings.stop_bits = Some(bits),
             cx,
         );
-        let flow_control = [
-            ("None", FlowControl::None),
-            ("Hardware", FlowControl::Hardware),
-            ("Software", FlowControl::Software),
-        ];
         let flow_control = self.choice(
-            "flow-control",
-            &flow_control,
-            serial.flow_control,
-            |this, flow, _, _| this.settings.serial.flow_control = flow,
+            Setting::FlowControl,
+            &[
+                ("None", Flow::None),
+                ("Hardware", Flow::Hardware),
+                ("Software", Flow::Software),
+            ],
+            shown.flow_control.unwrap_or_default(),
+            |settings, flow| settings.flow_control = Some(flow),
             cx,
         );
-        vec![
-            row("", cx).child(self.found_ports(cx)),
-            row("Speed", cx).child(small_input(&self.baud_rate, "Speed").w(px(80.))),
-            row("Data bits", cx).child(data_bits),
-            row("Parity", cx).child(parity),
-            row("Stop bits", cx).child(stop_bits),
-            row("Flow control", cx).child(flow_control),
-        ]
+        let found = (self.has_address()).then(|| row("", cx).child(self.found_ports(cx)));
+        let mut rows = Vec::from_iter(found);
+        rows.extend([
+            self.typed_row("Speed", Setting::BaudRate, Some(80.), cx),
+            self.setting_row("Data bits", Setting::DataBits, data_bits, cx),
+            self.setting_row("Parity", Setting::Parity, parity, cx),
+            self.setting_row("Stop bits", Setting::StopBits, stop_bits, cx),
+            self.setting_row("Flow control", Setting::FlowControl, flow_control, cx),
+        ]);
+        rows
     }
 
     fn found_ports(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -669,30 +1004,34 @@ impl QuickConnect {
     }
 
     fn idle_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let check = Checkbox::new("send-idle-text")
-            .label("Send text when idle")
-            .checked(self.send_idle_text)
-            .xsmall()
-            .text_size(TEXT_SIZE)
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.send_idle_text = *checked;
-                cx.notify();
-            }));
-        let check = row("", cx).child(check);
-        if !self.send_idle_text {
-            return vec![check];
+        let text = self.values.shown().idle_text.as_deref();
+        let sends = text.is_some_and(|text| !text.is_empty());
+        let choice = self.choice_then(
+            Setting::IdleText,
+            &[("Do nothing", false), ("Send text", true)],
+            sends,
+            |settings, send| {
+                let text = if send { "\r" } else { "" };
+                settings.idle_text = Some(text.into());
+            },
+            |this, send, window, cx| {
+                let text = if send { "\\r" } else { "" };
+                let input = this.fields[&Setting::IdleText].clone();
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            },
+            cx,
+        );
+        let mut choice = self.setting_row("When idle", Setting::IdleText, choice, cx);
+        if self.values.is_several(Setting::IdleText) {
+            choice = choice.child(hint("Several values", cx));
         }
-        let minutes = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(small_input(&self.idle_text, "Text to send").w(px(90.)))
-            .child("after")
-            .child(small_input(&self.idle_minutes, "Minutes").w(px(50.)))
-            .child("minutes without typing");
+        if !sends {
+            return vec![choice];
+        }
         vec![
-            check,
-            row("Send", cx).child(minutes),
+            choice,
+            self.typed_row("Text to send", Setting::IdleText, Some(90.), cx),
+            self.typed_row("After minutes", Setting::IdleMinutes, Some(50.), cx),
             row("", cx).child(hint(
                 "For devices that log out idle users. \\r is Enter. It can land in a command \
                  you have half typed.",
@@ -702,43 +1041,188 @@ impl QuickConnect {
     }
 
     fn reconnect_row(&self, cx: &mut Context<Self>) -> Div {
-        let check = Checkbox::new("auto-reconnect")
-            .label("Reconnect when the connection is lost")
-            .checked(self.settings.auto_reconnect)
-            .xsmall()
-            .text_size(TEXT_SIZE)
-            .on_change(cx.listener(|this, checked, _, cx| {
-                this.settings.auto_reconnect = *checked;
-                cx.notify();
-            }));
-        row("", cx).child(check)
+        let choice = self.choice(
+            Setting::AutoReconnect,
+            &[("Wait for me", false), ("Connect again", true)],
+            self.values.shown().auto_reconnect.unwrap_or_default(),
+            |settings, again| settings.auto_reconnect = Some(again),
+            cx,
+        );
+        self.setting_row("If lost", Setting::AutoReconnect, choice, cx)
     }
 
-    /// The name, the folder and the notes of a saved session.
-    fn edited_rows(&self, edited: &Edited, cx: &mut Context<Self>) -> (Vec<Div>, Div) {
+    /// How the terminal looks and works.
+    fn terminal_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let shown = self.values.shown();
+        let backspace = self.choice(
+            Setting::Backspace,
+            &[("Delete", Backspace::Delete), ("Ctrl+H", Backspace::CtrlH)],
+            shown.backspace.unwrap_or_default(),
+            |settings, backspace| settings.backspace = Some(backspace),
+            cx,
+        );
+        let log = self.choice(
+            Setting::LogEveryConnection,
+            &[("When I start one", false), ("Every connection", true)],
+            shown.log_every_connection.unwrap_or_default(),
+            |settings, every| settings.log_every_connection = Some(every),
+            cx,
+        );
+        let color = |label, setting, cx: &mut Context<Self>| {
+            let color = color_of(setting, shown).filter(|_| !self.values.is_several(setting));
+            let swatch = div()
+                .flex_none()
+                .size(px(16.))
+                .rounded(px(2.))
+                .border_1()
+                .border_color(cx.theme().window_border)
+                .when_some(color, |swatch, color| {
+                    swatch.bg(gpui::rgb(u32::from_be_bytes([
+                        0, color.r, color.g, color.b,
+                    ])))
+                });
+            let field = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(swatch)
+                .child(self.field(setting, label).w(px(190.)));
+            self.setting_row(label, setting, field, cx)
+        };
+        vec![
+            self.typed_row("Font", Setting::Font, None, cx),
+            self.typed_row("Text size", Setting::FontSize, Some(80.), cx),
+            color("Background", Setting::Background, cx),
+            color("Text color", Setting::Text, cx),
+            color("Cursor", Setting::Cursor, cx),
+            self.setting_row("Backspace", Setting::Backspace, backspace, cx),
+            self.typed_row("Paste delay", Setting::PasteCharacterDelay, Some(80.), cx),
+            row("", cx).child(hint("Milliseconds after each character.", cx)),
+            self.typed_row("", Setting::PasteLineDelay, Some(80.), cx),
+            row("", cx).child(hint("Milliseconds after each line.", cx)),
+            self.setting_row("Session log", Setting::LogEveryConnection, log, cx),
+            self.typed_row("Terminal name", Setting::TerminalName, None, cx),
+            row("", cx).child(hint(
+                "What SSH and Telnet devices are told, from the next connection on.",
+                cx,
+            )),
+        ]
+    }
+
+    /// Everything about the connection, for each protocol that is in use.
+    fn connection_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let protocols = self.protocols().to_vec();
+        let mut rows = vec![];
+        if self.has_row(Setting::Port) {
+            rows.push(self.typed_row("Port", Setting::Port, Some(80.), cx));
+        }
+        if self.edits_folder() && self.has_row(Setting::Port) {
+            let name = match self.protocol() {
+                Protocol::Ssh => "SSH",
+                Protocol::Telnet => "Telnet",
+                Protocol::Serial => "serial",
+            };
+            let about = format!("Only for sessions in it that use {name} too.");
+            rows.push(row("", cx).child(hint(about, cx)));
+        }
+        for protocol in &protocols {
+            if protocols.len() > 1 {
+                let name = match protocol {
+                    Protocol::Ssh => "SSH",
+                    Protocol::Telnet => "Telnet",
+                    Protocol::Serial => "Serial",
+                };
+                rows.push(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(cx.theme().window_border)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                );
+            }
+            rows.extend(match protocol {
+                Protocol::Ssh => self.ssh_rows(cx),
+                Protocol::Telnet => self.telnet_rows(cx),
+                Protocol::Serial => self.serial_rows(cx),
+            });
+        }
+        if protocols.len() > 1 {
+            let line = cx.theme().window_border;
+            rows.push(div().border_t_1().border_color(line));
+        }
+        rows.extend(self.idle_rows(cx));
+        rows
+    }
+
+    /// The title, and the two pages of settings.
+    fn heading(&self, edited: &Edited, cx: &mut Context<Self>) -> Div {
+        let all = cx.global::<Saved>().sessions();
+        let title = match &edited.what {
+            Editing::Session { is_new: true, .. } => "New session".into(),
+            Editing::Session { .. } => "Edit session".into(),
+            Editing::Folder(folder) => match all.count_in(&folder.id) {
+                0 => "Edit folder".into(),
+                1 => "Edit folder with 1 session".into(),
+                count => format!("Edit folder with {count} sessions"),
+            },
+            Editing::Sessions(ids) => format!("Edit {} sessions", ids.len()),
+        };
+        let pages = [
+            ("Connection", Page::Connection),
+            ("Terminal", Page::Terminal),
+        ];
+        let pages = pages.map(|(label, page)| {
+            choice_button(label, label, page == edited.page, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    if let Some(edited) = &mut this.edited {
+                        edited.page = page;
+                        // The field with the keyboard may be gone.
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }
+                },
+            ))
+        });
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().flex().gap_1().children(pages))
+    }
+
+    fn folder_menu(&self, edited: &Edited, cx: &mut Context<Self>) -> Div {
         let sessions = cx.global::<Saved>().sessions().clone();
-        let path = |id: &str| sessions.path(id).join(" / ");
-        let chosen = (edited.session.folder.as_deref())
-            .map(path)
-            .filter(|path| !path.is_empty());
+        let chosen = match &edited.folder {
+            None => "Several values".into(),
+            Some(None) => "None".into(),
+            Some(Some(folder)) => sessions.path(folder).join(" / "),
+        };
+        let itself = match &edited.what {
+            Editing::Folder(folder) => Some(folder.id.clone()),
+            _ => None,
+        };
         let this = cx.weak_entity();
         let folder = Button::new("folder")
-            .label(chosen.unwrap_or_else(|| "None".into()))
+            .label(chosen)
             .dropdown_caret(true)
             .xsmall()
             .h(px(22.))
             .px_2()
             .dropdown_menu(move |menu, _, cx| {
-                let folders = folder_paths(cx.global::<Saved>().sessions());
+                let sessions = cx.global::<Saved>().sessions().clone();
+                let mut folders = folder_paths(&sessions);
+                // A folder can't go into itself.
+                if let Some(itself) = &itself {
+                    folders.retain(|(_, id)| !sessions.is_inside(id, itself));
+                }
                 let item = |label: String, folder: Option<String>| {
                     let this = this.clone();
-                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         // This fails when the form has closed.
                         let _ = this.update(cx, |this, cx| {
-                            if let Some(edited) = &mut this.edited {
-                                edited.session.folder = folder.clone();
-                                cx.notify();
-                            }
+                            this.move_to(folder.clone(), window, cx);
                         });
                     })
                 };
@@ -747,16 +1231,17 @@ impl QuickConnect {
                     menu.item(item(folder.0, Some(folder.1)))
                 })
             });
-        let top = vec![
-            row("Name", cx).child(small_input(&edited.name, "Name")),
-            row("Folder", cx).child(folder),
-        ];
-        let notes = Textarea::new(&edited.notes)
-            .h(px(64.))
-            .text_size(TEXT_SIZE)
-            .aria_label("Notes");
-        let notes = row("Notes", cx).items_start().child(notes);
-        (top, notes)
+        row("Folder", cx).child(folder)
+    }
+
+    fn move_to(&mut self, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let all: Arc<Sessions> = cx.global::<Saved>().sessions().clone();
+        self.values.move_to(folder.as_deref(), &all);
+        if let Some(edited) = &mut self.edited {
+            edited.folder = Some(folder);
+            edited.moved = true;
+        }
+        self.update_fields(window, cx);
     }
 
     fn shells(&self, cx: &mut Context<Self>) -> Div {
@@ -775,6 +1260,134 @@ impl QuickConnect {
         });
         div().flex().flex_wrap().gap_1().children(buttons)
     }
+}
+
+/// What `settings.toml` and the theme say, for what has no value anywhere else.
+fn usual(serial: bool, cx: &App) -> SessionSettings {
+    let settings = cx
+        .global::<Preferences>()
+        .for_session(&SessionSettings::default());
+    let mut usual = settings.for_sessions(serial);
+    let palette = theme::appearance(&settings.terminal).palette;
+    let color = |engine::Rgb { r, g, b }| Some(Color { r, g, b });
+    usual.colors.background = color(palette.background);
+    usual.colors.text = color(palette.foreground);
+    usual.colors.cursor = color(palette.cursor);
+    usual
+}
+
+/// What an address such as `user@host:port` sets.
+fn from_address(parts: AddressParts) -> Vec<(Setting, SessionSettings)> {
+    let user = parts.user.map(|user| SessionSettings {
+        user: Some(user),
+        ..SessionSettings::default()
+    });
+    let port = parts.port.map(|port| SessionSettings {
+        port: Some(port),
+        ..SessionSettings::default()
+    });
+    let (user, port) = (
+        user.map(|user| (Setting::User, user)),
+        port.map(|port| (Setting::Port, port)),
+    );
+    user.into_iter().chain(port).collect()
+}
+
+fn color_of(setting: Setting, settings: &SessionSettings) -> Option<Color> {
+    match setting {
+        Setting::Background => settings.colors.background,
+        Setting::Text => settings.colors.text,
+        Setting::Cursor => settings.colors.cursor,
+        _ => None,
+    }
+}
+
+/// How a setting looks in its field. `None` if it isn't set.
+fn written(setting: Setting, settings: &SessionSettings) -> Option<String> {
+    let number = |number: Option<u64>| number.map(|number| number.to_string());
+    match setting {
+        Setting::Port => number(settings.port.map(Into::into)),
+        Setting::User => settings.user.clone(),
+        Setting::KeyFile => settings.key_file.clone(),
+        Setting::BaudRate => number(settings.baud_rate.map(Into::into)),
+        Setting::IdleText => settings.idle_text.as_deref().map(escape),
+        Setting::IdleMinutes => number(settings.idle_minutes.map(Into::into)),
+        Setting::TerminalName => settings.terminal_name.clone(),
+        Setting::PasteCharacterDelay => number(settings.paste_character_delay_ms),
+        Setting::PasteLineDelay => number(settings.paste_line_delay_ms),
+        Setting::Font => settings.font.clone(),
+        Setting::FontSize => settings.font_size.map(|size| size.to_string()),
+        setting => color_of(setting, settings).map(|color| color.to_string()),
+    }
+    .filter(|text| !text.is_empty())
+}
+
+/// The opposite of [`written`]. Nothing is set by an empty text.
+fn read(setting: Setting, text: &str) -> Result<SessionSettings, String> {
+    let mut settings = SessionSettings::default();
+    // Spaces count in the text that is sent.
+    let text = match setting {
+        Setting::IdleText => text,
+        _ => text.trim(),
+    };
+    if text.is_empty() {
+        return Ok(settings);
+    }
+    fn number<T: std::str::FromStr + PartialOrd>(
+        text: &str,
+        range: RangeInclusive<T>,
+        mistake: impl Into<String>,
+    ) -> Result<Option<T>, String> {
+        let number = text.parse().ok().filter(|number| range.contains(number));
+        number.map(Some).ok_or_else(|| mistake.into())
+    }
+    let delay = || {
+        let longest = Paste::LONGEST_DELAY_MS;
+        let mistake = format!("A paste delay is a number of milliseconds from 0 to {longest}.");
+        number(text, 0..=longest, mistake)
+    };
+    let color = || {
+        Color::try_from(text.to_owned())
+            .map(Some)
+            .map_err(|error| error + ".")
+    };
+    match setting {
+        Setting::Port => {
+            let mistake = "The port is a number from 1 to 65535.";
+            settings.port = number(text, 1..=u16::MAX, mistake)?;
+        }
+        Setting::User => settings.user = Some(text.into()),
+        Setting::KeyFile => settings.key_file = Some(text.into()),
+        Setting::BaudRate => {
+            let mistake = "The speed is a number, such as 9600.";
+            settings.baud_rate = number(text, 50..=u32::MAX, mistake)?;
+        }
+        Setting::IdleText => settings.idle_text = Some(unescape(text)?),
+        Setting::IdleMinutes => {
+            let mistake = "The idle time is a number of minutes from 1 to 1440.";
+            settings.idle_minutes = number(text, 1..=1440, mistake)?;
+        }
+        Setting::TerminalName => {
+            // Telnet names have at most 40 characters.
+            if text.len() > 40 || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err("The terminal name is one such as xterm-256color or vt220.".into());
+            }
+            settings.terminal_name = Some(text.into());
+        }
+        Setting::PasteCharacterDelay => settings.paste_character_delay_ms = delay()?,
+        Setting::PasteLineDelay => settings.paste_line_delay_ms = delay()?,
+        Setting::Font => settings.font = Some(text.into()),
+        Setting::FontSize => {
+            let (smallest, largest) = (Terminal::SMALLEST_FONT, Terminal::LARGEST_FONT);
+            let mistake = format!("The text size is a number from {smallest} to {largest}.");
+            settings.font_size = number(text, smallest..=largest, mistake)?;
+        }
+        Setting::Background => settings.colors.background = color()?,
+        Setting::Text => settings.colors.text = color()?,
+        Setting::Cursor => settings.colors.cursor = color()?,
+        _ => {}
+    }
+    Ok(settings)
 }
 
 /// The opposite of [`unescape`].
@@ -851,25 +1464,21 @@ pub fn small_input(input: &Entity<InputState>, label: &'static str) -> Input {
 }
 
 impl Render for QuickConnect {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let protocol = self.settings.protocol;
-        let protocols = [
-            ("SSH", Protocol::Ssh),
-            ("Telnet", Protocol::Telnet),
-            ("Serial", Protocol::Serial),
-        ];
-        let protocols = self.choice("protocol", &protocols, protocol, Self::choose_protocol, cx);
-        let (address, rows) = match protocol {
-            Protocol::Ssh => ("Address", self.ssh_rows(cx)),
-            Protocol::Telnet => ("Address", self.telnet_rows(cx)),
-            Protocol::Serial => ("Port", self.serial_rows(cx)),
-        };
-        // The only one until task 2.11.
-        let template = (self.edited.is_none())
-            .then(|| row("Template", cx).child(choice_button("template", "Default", true, cx)));
-        let accept = match self.edited {
-            Some(_) => small_button("save", "Save"),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.edited.as_ref().map(|edited| edited.page);
+        let address = (self.has_address() && page != Some(Page::Terminal)).then(|| {
+            let label = match self.protocol() {
+                Protocol::Serial => "Port",
+                _ => "Address",
+            };
+            row(label, cx).child(small_input(&self.address, label))
+        });
+        let accept = match self.edited.as_ref().map(|edited| &edited.what) {
             None => small_button("connect", "Connect"),
+            Some(Editing::Sessions(ids)) => {
+                small_button("save", format!("Change {} sessions", ids.len()))
+            }
+            Some(_) => small_button("save", "Save"),
         };
         let accept = accept
             .primary()
@@ -880,20 +1489,36 @@ impl Render for QuickConnect {
             None => small_button("save-as", "Save")
                 .on_click(cx.listener(|this, _, _, cx| this.save_as(cx))),
         };
-        let (top, notes) = match &self.edited {
-            Some(edited) => {
-                let heading = match edited.is_new {
-                    true => "New session",
-                    false => "Edit session",
-                };
-                let heading = div().font_weight(FontWeight::SEMIBOLD).child(heading);
-                let (rows, notes) = self.edited_rows(edited, cx);
-                (std::iter::once(heading).chain(rows).collect(), Some(notes))
+        let heading = (self.edited.as_ref()).map(|edited| self.heading(edited, cx));
+        let mut rows: Vec<Div> = vec![];
+        if let Some(edited) = self.edited.as_ref().filter(|e| e.page == Page::Connection) {
+            if !matches!(edited.what, Editing::Sessions(_)) {
+                rows.push(row("Name", cx).child(small_input(&edited.name, "Name")));
             }
-            None => (vec![], None),
-        };
-        // An unsaved connection has "Keep trying" in its tab.
-        let reconnect = self.edited.is_some().then(|| self.reconnect_row(cx));
+            rows.push(self.folder_menu(edited, cx));
+        }
+        rows.extend(address);
+        if self.edited.is_none() {
+            // The only one until task 2.11.
+            let template = choice_button("template", "Default", true, cx);
+            rows.push(row("Template", cx).child(template));
+        }
+        if page == Some(Page::Terminal) {
+            rows.extend(self.terminal_rows(cx));
+        } else {
+            rows.push(self.protocol_row(cx));
+            rows.extend(self.connection_rows(cx));
+            // An unsaved connection has "Keep trying" in its tab.
+            rows.extend(self.is_editing().then(|| self.reconnect_row(cx)));
+            let edited = self.edited.as_ref().filter(|_| self.has_address());
+            rows.extend(edited.map(|edited| {
+                let notes = Textarea::new(&edited.notes)
+                    .h(px(64.))
+                    .text_size(TEXT_SIZE)
+                    .aria_label("Notes");
+                row("Notes", cx).items_start().child(notes)
+            }));
+        }
         let shells = self.edited.is_none().then(|| {
             div()
                 .flex()
@@ -909,12 +1534,6 @@ impl Render for QuickConnect {
                 )
                 .child(self.shells(cx))
         });
-        let rows: Vec<Div> = rows
-            .into_iter()
-            .chain(self.idle_rows(cx))
-            .chain(reconnect)
-            .chain(notes)
-            .collect();
         let theme = cx.theme();
         let error = (self.error.clone())
             .map(|error| {
@@ -925,6 +1544,19 @@ impl Render for QuickConnect {
                     .child(error)
             })
             .unwrap_or_else(|| div().flex_1());
+        // The title and the buttons stay in view.
+        let room = window.viewport_size().height - crate::workspace::TITLE_BAR_HEIGHT - px(90.);
+        let rows = div()
+            .id(("rows", page.map_or(0, |page| page as usize)))
+            // Room for the marks.
+            .ml(px(-12.))
+            .pl(px(12.))
+            .max_h(room.max(px(80.)))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(rows.into_iter().map(|row| row.flex_none()));
         div()
             .id("quick-connect")
             .track_focus(&self.focus)
@@ -945,11 +1577,8 @@ impl Render for QuickConnect {
             .border_t_0()
             .border_color(theme.window_border)
             .rounded_b(px(4.))
-            .children(top)
-            .child(row(address, cx).child(small_input(&self.address, address)))
-            .children(template)
-            .child(row("Protocol", cx).child(protocols))
-            .children(rows)
+            .children(heading)
+            .child(rows)
             .child(
                 div()
                     .flex()

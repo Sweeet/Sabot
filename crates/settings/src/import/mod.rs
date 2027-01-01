@@ -14,7 +14,8 @@ use std::path::Path;
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 
-use crate::sessions::{Folder, KeyFrom, Protocol, SavedSession, SessionSettings, Sessions, new_id};
+use crate::session_settings::{KeyFrom, Protocol, SessionSettings};
+use crate::sessions::{Folder, SavedSession, Sessions, new_id};
 use crate::text_file::parse;
 
 pub use table::{Column, Columns, Table};
@@ -112,10 +113,18 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
 fn own(text: &str) -> Result<Found, String> {
     let mut sessions: Sessions = parse("This file", text)?;
     let mut found = Found::default();
-    for session in &mut sessions.sessions {
-        found
-            .left_out
-            .extend(std::mem::take(&mut session.unknown).into_keys());
+    let unknown = (sessions
+        .folders
+        .iter_mut()
+        .map(|folder| &mut folder.unknown))
+    .chain(
+        sessions
+            .sessions
+            .iter_mut()
+            .map(|session| &mut session.unknown),
+    );
+    for unknown in unknown {
+        found.left_out.extend(std::mem::take(unknown).into_keys());
     }
     (sessions.check()).map_err(|error| format!("This file has a mistake: {error}."))?;
     // The same IDs may be in use here.
@@ -165,6 +174,7 @@ impl Builder {
                         id: id.clone(),
                         name: name.into(),
                         parent,
+                        ..Folder::default()
                     });
                     self.folders.insert(at.clone(), id.clone());
                     id
@@ -308,6 +318,7 @@ impl Sessions {
                     id: id.clone(),
                     name: name.clone(),
                     parent: None,
+                    ..Folder::default()
                 };
                 Some(put(&mut self.folders, folder))
             }

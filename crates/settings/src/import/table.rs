@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use super::{Builder, Found, port, split};
-use crate::sessions::{Protocol, SessionSettings};
+use crate::session_settings::{Protocol, SessionSettings};
 
 /// What a column can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

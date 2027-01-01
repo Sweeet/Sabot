@@ -36,10 +36,10 @@ fn speed_of_drawing() {
         cx.spawn(async move |cx| {
             let (device, link) = mpsc::channel();
             let opening = cx.open_window(options, move |window, cx| {
-                let grid = grid_size(window.viewport_size(), window, cx);
+                let grid = grid_size(window.viewport_size(), &Default::default(), window, cx);
                 let session =
                     Session::open(FakeDevice(device), grid, create_terminal).expect("a session");
-                cx.new(|cx| TerminalView::new(session, grid, window, cx))
+                cx.new(|cx| TerminalView::new(session, Default::default(), grid, window, cx))
             });
             let window = opening.await.expect("a window");
             let link = link.recv().expect("the session's link");

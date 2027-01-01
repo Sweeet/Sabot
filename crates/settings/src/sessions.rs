@@ -5,11 +5,11 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
 use crate::folder;
-use crate::forward::SavedForward;
+use crate::session_settings::{Protocol, SessionSettings, Setting};
 use crate::text_file::{Entry, TextFile, mistake, parse, write_entries};
 
 const NAME: &str = "sessions.toml";
@@ -36,14 +36,19 @@ pub struct Sessions {
     pub sessions: Vec<SavedSession>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub id: String,
     pub name: String,
     /// The folder that this one is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// For the sessions in it, unless they have their own.
+    #[serde(flatten)]
+    pub settings: SessionSettings,
+    /// Misspelled settings end up here, and count as mistakes.
+    #[serde(flatten, skip_serializing)]
+    pub unknown: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,123 +66,6 @@ pub struct SavedSession {
     /// Misspelled settings end up here, and count as mistakes.
     #[serde(flatten, skip_serializing)]
     pub unknown: BTreeMap<String, toml::Value>,
-}
-
-/// How to connect. What is `None` has its default.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SessionSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<Protocol>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "port_number"
-    )]
-    pub port: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<KeyFrom>,
-    /// For [`KeyFrom::File`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key_file: Option<String>,
-    /// Open the device's files over SSH instead of a terminal.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_only: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub old_algorithms: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub local_echo: Option<Echo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enter: Option<EnterKey>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "speed")]
-    pub baud_rate: Option<u32>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "data_bits"
-    )]
-    pub data_bits: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parity: Option<ParityBit>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "stop_bits"
-    )]
-    pub stop_bits: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flow_control: Option<Flow>,
-    /// Sent when nothing was typed for a while. Without it, nothing is sent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub idle_text: Option<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "idle_minutes"
-    )]
-    pub idle_minutes: Option<u32>,
-    /// The ID of a saved credential.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential: Option<String>,
-    /// Ports that are forwarded whenever the session connects over SSH.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub forwards: Option<Vec<SavedForward>>,
-    /// Connect again after the connection is lost.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_reconnect: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Protocol {
-    #[default]
-    Ssh,
-    Telnet,
-    Serial,
-}
-
-/// Where the key for an SSH login comes from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyFrom {
-    #[default]
-    Agent,
-    File,
-    None,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Echo {
-    #[default]
-    Auto,
-    On,
-    Off,
-}
-
-/// What the Enter key sends.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EnterKey {
-    #[default]
-    Cr,
-    Crlf,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ParityBit {
-    #[default]
-    None,
-    Even,
-    Odd,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Flow {
-    #[default]
-    None,
-    Hardware,
-    Software,
 }
 
 /// A new ID for a folder or session. It only has to differ from the others in one file.
@@ -264,10 +152,15 @@ impl Sessions {
         self.sessions.iter().filter(inside).count()
     }
 
-    /// How many sessions log in with a credential.
+    /// How many sessions log in with a credential, their own or a folder's.
     pub fn count_using(&self, credential: &str) -> usize {
-        let uses =
-            |session: &&SavedSession| session.settings.credential.as_deref() == Some(credential);
+        let uses = |session: &&SavedSession| {
+            let folder = session.folder.as_deref();
+            let mut folders = folder.into_iter().flat_map(|folder| self.way_up(folder));
+            let own = session.settings.credential.as_ref();
+            let used = own.or_else(|| folders.find_map(|f| f.settings.credential.as_ref()));
+            used.is_some_and(|used| used == credential)
+        };
         self.sessions.iter().filter(uses).count()
     }
 
@@ -300,9 +193,14 @@ impl Sessions {
         };
         Self {
             folders: folders
-                .map(|folder| Folder {
-                    parent: folder.parent.clone().filter(|_| folder.id != top),
-                    ..folder.clone()
+                .map(|folder| match folder.id == top {
+                    // It keeps what it gets from the folders above it, which stay behind.
+                    true => Folder {
+                        parent: None,
+                        settings: self.settings_in(folder),
+                        ..folder.clone()
+                    },
+                    false => folder.clone(),
                 })
                 .collect(),
             sessions: self.sessions.iter().filter(in_folder).cloned().collect(),
@@ -316,7 +214,43 @@ impl Sessions {
         TextFile::at(path.into()).write(&format!("{EXPORT_HEADING}{text}"))
     }
 
-    fn is_inside(&self, folder: &str, outer: &str) -> bool {
+    /// What a session gets from the folders around it. Its own protocol is needed because a port
+    /// only makes sense for one protocol.
+    pub fn inherited(&self, folder: Option<&str>, protocol: Option<Protocol>) -> Inherited {
+        let levels: Vec<&Folder> = folder.map_or(vec![], |folder| self.way_up(folder).collect());
+        let protocol_from = |level: usize| {
+            let levels = &levels[level..];
+            (levels.iter().find_map(|folder| folder.settings.protocol)).unwrap_or_default()
+        };
+        let protocol = protocol.unwrap_or_else(|| protocol_from(0));
+        let mut inherited = Inherited::default();
+        for (level, folder) in levels.iter().enumerate() {
+            for setting in folder.settings.chosen() {
+                let counts = setting != Setting::Port || protocol_from(level) == protocol;
+                if counts && !inherited.from.contains_key(&setting) {
+                    inherited.settings.take(setting, &folder.settings);
+                    inherited.from.insert(setting, folder.id.clone());
+                }
+            }
+        }
+        inherited
+    }
+
+    /// Everything that is set for a session, by itself or by the folders around it.
+    pub fn settings_of(&self, session: &SavedSession) -> SessionSettings {
+        let own = &session.settings;
+        let inherited = self.inherited(session.folder.as_deref(), own.protocol);
+        inherited.settings.with(own)
+    }
+
+    /// Everything that is set for a folder, by itself or by the folders around it.
+    fn settings_in(&self, folder: &Folder) -> SessionSettings {
+        let own = &folder.settings;
+        let around = self.inherited(folder.parent.as_deref(), own.protocol);
+        around.settings.with(own)
+    }
+
+    pub fn is_inside(&self, folder: &str, outer: &str) -> bool {
         self.way_up(folder).any(|folder| folder.id == outer)
     }
 
@@ -346,11 +280,14 @@ impl Sessions {
         let parents: HashMap<&str, Option<&str>> = (self.folders.iter())
             .map(|folder| (folder.id.as_str(), folder.parent.as_deref()))
             .collect();
-        for session in &self.sessions {
-            if let Some(setting) = session.unknown.keys().next() {
-                let name = &session.name;
+        let folders = (self.folders.iter()).map(|folder| (&folder.name, &folder.unknown));
+        let sessions = (self.sessions.iter()).map(|session| (&session.name, &session.unknown));
+        for (name, unknown) in folders.chain(sessions) {
+            if let Some(setting) = unknown.keys().next() {
                 return Err(format!("\"{name}\" has an unknown setting, \"{setting}\""));
             }
+        }
+        for session in &self.sessions {
             if let Some(folder) = &session.folder
                 && !parents.contains_key(folder.as_str())
             {
@@ -378,6 +315,14 @@ impl Sessions {
         }
         Ok(())
     }
+}
+
+/// What the folders around a session set for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inherited {
+    pub settings: SessionSettings,
+    /// The ID of the folder that each setting comes from.
+    pub from: HashMap<Setting, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -451,55 +396,4 @@ impl Entry for SavedSession {
     fn id(&self) -> &str {
         &self.id
     }
-}
-
-fn limited<'de, D, T>(
-    value: D,
-    fits: impl Fn(&T) -> bool,
-    what: &str,
-) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    (T::deserialize(value).ok().filter(fits))
-        .map(Some)
-        .ok_or_else(|| de::Error::custom(what))
-}
-
-fn port_number<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u16>, D::Error> {
-    limited(
-        value,
-        |port| *port != 0,
-        "port must be a number from 1 to 65535",
-    )
-}
-
-fn speed<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
-    limited(
-        value,
-        |baud| *baud >= 50,
-        "baud_rate must be a number, such as 9600",
-    )
-}
-
-fn data_bits<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u8>, D::Error> {
-    limited(
-        value,
-        |bits| (5..=8).contains(bits),
-        "data_bits must be 5, 6, 7 or 8",
-    )
-}
-
-fn stop_bits<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u8>, D::Error> {
-    limited(
-        value,
-        |bits| (1..=2).contains(bits),
-        "stop_bits must be 1 or 2",
-    )
-}
-
-fn idle_minutes<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
-    let what = "idle_minutes must be a number from 1 to 1440";
-    limited(value, |minutes| (1..=1440).contains(minutes), what)
 }

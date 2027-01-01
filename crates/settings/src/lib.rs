@@ -8,6 +8,7 @@ mod file;
 mod forward;
 mod highlights;
 mod import;
+mod session_settings;
 mod sessions;
 mod state;
 mod text_file;
@@ -23,10 +24,10 @@ pub use file::{SettingsFile, TEMPLATE};
 pub use forward::SavedForward;
 pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
 pub use import::{Added, Column, Columns, Destination, Found, Import, Table};
-pub use sessions::{
-    Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
-    Sessions, SessionsFile, new_id,
+pub use session_settings::{
+    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol, SessionSettings, Setting,
 };
+pub use sessions::{Folder, Inherited, SavedSession, Sessions, SessionsFile, new_id};
 pub use state::{State, StateFile};
 
 const FOLDER: &str = "sabot";
