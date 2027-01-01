@@ -16,7 +16,7 @@ use settings::{Credential, SecretKind, new_id};
 use crate::logins::{self, Logins};
 use crate::panel::small_button;
 use crate::quick_connect::{choice_button, hint, row, small_input};
-use crate::saved::Saved;
+use crate::saved::{self, Saved};
 use crate::settings_panel::Dismiss;
 use crate::theme::TEXT_SIZE;
 use crate::tree::sort_key;
@@ -155,6 +155,7 @@ impl CredentialsPanel {
             // A key file has no user.
             user: Some(user).filter(|user| !user.is_empty() && form.kind == SecretKind::Password),
             kind: form.kind,
+            ..Credential::default()
         };
         let saving = logins::save(credential, secret, cx);
         self.wait_for(saving, window, cx);
@@ -292,10 +293,13 @@ impl CredentialsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let name = &credential.name;
-        let what = match cx.global::<Saved>().sessions().count_using(&credential.id) {
-            0 => format!("Delete \"{name}\"? No saved session uses it."),
-            1 => format!("Delete \"{name}\"? One session uses it, and will ask instead."),
-            count => format!("Delete \"{name}\"? {count} sessions use it, and will ask instead."),
+        let (sessions, templates) = (cx.global::<Saved>().sessions()).count_using(&credential.id);
+        let what = match saved::users(sessions, templates) {
+            None => format!("Delete \"{name}\"? No saved session uses it."),
+            Some(users) => match sessions + templates {
+                1 => format!("Delete \"{name}\"? {users} uses it, and will ask instead."),
+                _ => format!("Delete \"{name}\"? {users} use it, and will ask instead."),
+            },
         };
         let id = credential.id.clone();
         let delete = small_button("really-delete", "Delete")

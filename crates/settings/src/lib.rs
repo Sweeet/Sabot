@@ -29,7 +29,7 @@ pub use logon::SavedStep;
 pub use session_settings::{
     Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol, SessionSettings, Setting,
 };
-pub use sessions::{Folder, Inherited, SavedSession, Sessions, SessionsFile, new_id};
+pub use sessions::{Folder, Inherited, SavedSession, Sessions, SessionsFile, Template, new_id};
 pub use state::{State, StateFile};
 
 const FOLDER: &str = "sabot";

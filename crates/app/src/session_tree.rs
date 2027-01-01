@@ -20,7 +20,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     tooltip::Tooltip,
 };
-use settings::{Folder, SavedSession, Sessions, new_id};
+use settings::{Folder, SavedSession, Sessions, Template, new_id};
 
 use crate::form_values::Editing;
 use crate::logins::Logins;
@@ -44,6 +44,8 @@ pub enum TreeEvent {
         file: PathBuf,
         folder: Option<SharedString>,
     },
+    /// Show Quick Connect with these settings, which aren't saved as a template.
+    ConnectLike(Box<Template>),
     /// Give the keyboard back to the terminal.
     Leave,
 }
@@ -72,6 +74,8 @@ pub struct SessionTree {
     menu_row: Option<SharedString>,
     /// Waits for the user to confirm. Empty while nothing is deleted.
     deleting: Vec<Row>,
+    /// A session's copy, while the user is asked whether it keeps the saved login.
+    copied: Option<Template>,
     scroll: UniformListScrollHandle,
     _changes: [Subscription; 2],
 }
@@ -131,6 +135,7 @@ impl SessionTree {
             renaming: None,
             menu_row: None,
             deleting: vec![],
+            copied: None,
             scroll: UniformListScrollHandle::new(),
             _changes: [typed, changed],
         };
@@ -341,6 +346,43 @@ impl SessionTree {
         cx.emit(TreeEvent::Edit(Editing::Session { session, is_new }));
     }
 
+    fn template_from(&self, row: &Row, cx: &Context<Self>) -> Option<Template> {
+        let all = cx.global::<Saved>().sessions();
+        Some(all.template_from(all.session(&row.id)?))
+    }
+
+    fn connect_like(&mut self, row: &Row, cx: &mut Context<Self>) {
+        if let Some(mut template) = self.template_from(row, cx) {
+            template.name = format!("Like {}", template.name);
+            cx.emit(TreeEvent::ConnectLike(Box::new(template)));
+        }
+    }
+
+    /// Opens the editor with a copy of a session without its address. A saved login is only copied
+    /// if the user wants it.
+    fn save_as_template(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        match self.template_from(row, cx) {
+            Some(template) if template.has_login() => {
+                self.deleting.clear();
+                self.copied = Some(template);
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
+            Some(template) => edit_copy(template, cx),
+            None => {}
+        }
+    }
+
+    fn finish_copy(&mut self, keep_login: bool, cx: &mut Context<Self>) {
+        if let Some(template) = self.copied.take() {
+            cx.notify();
+            match keep_login {
+                true => edit_copy(template, cx),
+                false => edit_copy(template.without_logins(), cx),
+            }
+        }
+    }
+
     /// In the selected folder, or beside the selected session.
     fn add_session(&mut self, cx: &mut Context<Self>) {
         let session = SavedSession {
@@ -434,6 +476,7 @@ impl SessionTree {
 
     /// Everything that is selected.
     fn ask_to_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copied = None;
         self.deleting = self.selected_rows();
         self.focus.focus(window, cx);
         cx.notify();
@@ -499,6 +542,12 @@ impl SessionTree {
                 "enter" => self.delete(cx),
                 _ => return,
             }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.copied.is_some() && key == "escape" {
+            self.copied = None;
             cx.notify();
             cx.stop_propagation();
             return;
@@ -852,7 +901,7 @@ impl SessionTree {
     fn empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let text = match self.filtered.trim().is_empty() {
             true => {
-                "No saved sessions yet. Use + to add one, Save in Quick Connect, or … to import a file."
+                "No saved sessions yet. Use + to add one, \"Save session\" in Quick Connect, or … to import a file."
             }
             false => "Nothing matches.",
         };
@@ -889,13 +938,12 @@ impl SessionTree {
                 }
             }
         };
-        let cut_off: Option<String> = match left.count_cut_off(sessions) {
-            0 => None,
-            1 => Some("One session goes through it, and can't connect then.".into()),
-            count => Some(format!(
-                "{count} sessions go through it, and can't connect then."
-            )),
-        };
+        let (cut_off, templates) = left.count_cut_off(sessions);
+        let users = saved::users(cut_off, templates);
+        let cut_off = users.map(|users| match cut_off + templates {
+            1 => format!("{users} goes through it, and can't connect then."),
+            _ => format!("{users} go through it, and can't connect then."),
+        });
         let delete = small_button("delete", "Delete")
             .danger()
             .on_click(cx.listener(|this, _, _, cx| this.delete(cx)));
@@ -917,6 +965,47 @@ impl SessionTree {
                 .child(div().flex().gap_2().child(delete).child(cancel)),
         )
     }
+
+    fn login_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let name = &self.copied.as_ref()?.name;
+        let answer = |id, label, keep| {
+            small_button(id, label)
+                .on_click(cx.listener(move |this, _, _, cx| this.finish_copy(keep, cx)))
+        };
+        let cancel = small_button("no-copy", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+            this.copied = None;
+            cx.notify();
+        }));
+        let question = format!(
+            "\"{name}\" has a saved login. Should the template use it too? Otherwise you are asked \
+             when you connect."
+        );
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(question)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(answer("keep-login", "Use it", true))
+                        .child(answer("leave-login", "Leave it out", false))
+                        .child(cancel),
+                ),
+        )
+    }
+}
+
+fn edit_copy(template: Template, cx: &mut Context<SessionTree>) {
+    let (template, is_new) = (Box::new(template), true);
+    cx.emit(TreeEvent::Edit(Editing::Template { template, is_new }));
 }
 
 fn count(number: usize, what: &str) -> String {
@@ -980,6 +1069,14 @@ fn row_menu(menu: PopupMenu, row: &Row, tree: &WeakEntity<SessionTree>) -> Popup
             .item(edit)
             .item(item("Clone", |tree, row, _, cx| {
                 tree.clone_session(&row, cx)
+            }))
+            .separator()
+            .item(item(
+                "Connect to another address like this…",
+                |tree, row, _, cx| tree.connect_like(&row, cx),
+            ))
+            .item(item("Save as template…", |tree, row, window, cx| {
+                tree.save_as_template(&row, window, cx);
             })),
     };
     menu.separator()
@@ -1060,5 +1157,6 @@ impl Render for SessionTree {
                     .vertical_scrollbar(&self.scroll),
             )
             .children(self.confirmation(cx))
+            .children(self.login_question(cx))
     }
 }

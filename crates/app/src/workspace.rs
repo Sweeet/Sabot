@@ -27,7 +27,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
 };
-use settings::SavedSession;
+use settings::Template;
 
 use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
@@ -37,6 +37,7 @@ use crate::form_values::Editing;
 use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
 use crate::import_panel::{ImportEvent, ImportPanel};
 use crate::logins::{self, Logins};
+use crate::opening::Opening;
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
@@ -46,6 +47,7 @@ use crate::session_tree::{SessionTree, TreeEvent};
 use crate::session_view::{SessionView, Used};
 use crate::settings_panel::{Dismiss, SettingsPanel};
 use crate::sidebar::{self, Section, header_button, sidebar};
+use crate::template_list::{TemplateList, TemplateListEvent};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 use crate::window_state::{self, WindowState};
@@ -136,6 +138,7 @@ pub struct Workspace {
     question: Option<Question>,
     renaming: Option<Renaming>,
     sessions: Entity<SessionTree>,
+    templates: Entity<TemplateList>,
     forwards: Entity<ForwardList>,
     connect_bar: Entity<ConnectBar>,
     /// For a tab without files beside it.
@@ -186,6 +189,9 @@ impl Workspace {
         let sessions = cx.new(|cx| SessionTree::new(window, cx));
         cx.subscribe_in(&sessions, window, Self::tree_event)
             .detach();
+        let templates = cx.new(TemplateList::new);
+        cx.subscribe_in(&templates, window, Self::template_event)
+            .detach();
         let saver = cx.new(|_| OutputSaver::default());
         // The status bar makes room for it.
         cx.observe(&saver, |_, _, cx| cx.notify()).detach();
@@ -206,6 +212,7 @@ impl Workspace {
         Self {
             dock,
             sessions,
+            templates,
             tabs: vec![],
             current: None,
             quick_connect: None,
@@ -267,20 +274,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        self.open_tab(connection, idle_text, None, Place::End, window, cx)
+        let opening = Opening::plain(connection, idle_text);
+        self.open_tab(opening, Place::End, window, cx)
     }
 
     fn open_tab(
         &mut self,
-        connection: Connection,
-        idle_text: Option<IdleText>,
-        saved: Option<&SavedSession>,
+        opening: Opening,
         place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let own = saved.map(|saved| cx.global::<Saved>().sessions().settings_of(saved));
-        let settings = (cx.global::<Preferences>()).for_session(&own.unwrap_or_default());
+        let settings = (cx.global::<Preferences>()).for_session(&opening.settings);
         let area = self.active_view().and_then(|view| view.read(cx).area(cx));
         let area = area.unwrap_or_else(|| {
             let mut area = window.viewport_size();
@@ -300,7 +305,7 @@ impl Workspace {
         }
         // The new one takes the keyboard as soon as it is made.
         self.leave_current(window, cx);
-        let opened = SessionView::open(connection, idle_text, saved, grid, window, cx);
+        let opened = SessionView::open(opening, grid, window, cx);
         let view = match opened {
             Ok(view) => view,
             Err(error) => {
@@ -377,9 +382,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let parts = view.read(cx).parts(cx);
-        let opened = parts.and_then(|(connection, idle_text, saved)| {
-            self.open_tab(connection, idle_text, saved.as_ref(), place, window, cx)
+        let opened = view.read(cx).opening(cx).and_then(|opening| {
+            self.open_tab(opening, place, window, cx)
                 .map_err(|error| error.to_string())
         });
         if let Err(error) = opened {
@@ -428,11 +432,10 @@ impl Workspace {
         let Some(session) = sessions.session(id) else {
             return;
         };
-        let opened =
-            Connection::from_saved(session, &sessions).and_then(|(connection, idle_text)| {
-                self.open_tab(connection, idle_text, Some(session), Place::End, window, cx)
-                    .map_err(|error| error.to_string())
-            });
+        let opened = Opening::saved(session, &sessions).and_then(|opening| {
+            self.open_tab(opening, Place::End, window, cx)
+                .map_err(|error| error.to_string())
+        });
         match opened {
             Ok(()) => {
                 self.uncover();
@@ -458,7 +461,26 @@ impl Workspace {
                 let folder = folder.as_ref().map(ToString::to_string);
                 self.import(file.clone(), folder, window, cx);
             }
+            TreeEvent::ConnectLike(template) => {
+                self.open_quick_connect(Some((**template).clone()), "", window, cx);
+            }
             TreeEvent::Leave => self.enter_current(window, cx),
+        }
+    }
+
+    fn template_event(
+        &mut self,
+        _: &Entity<TemplateList>,
+        event: &TemplateListEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TemplateListEvent::Use(template) => {
+                self.open_quick_connect(Some((**template).clone()), "", window, cx);
+            }
+            TemplateListEvent::Edit(what) => self.edit(what.clone(), window, cx),
+            TemplateListEvent::Leave => self.enter_current(window, cx),
         }
     }
 
@@ -471,14 +493,14 @@ impl Workspace {
     ) {
         match event {
             ConnectBarEvent::Open(id) => self.open_saved(id, window, cx),
-            ConnectBarEvent::Connect(connection) => {
-                match self.open((**connection).clone(), None, window, cx) {
+            ConnectBarEvent::Connect(opening) => {
+                match self.open_tab((**opening).clone(), Place::End, window, cx) {
                     Ok(()) => self.uncover(),
                     Err(error) => saved::show_problem(format!("Could not connect. {error}"), cx),
                 }
             }
             ConnectBarEvent::QuickConnect(address) => {
-                self.open_quick_connect(address, window, cx);
+                self.open_quick_connect(None, address, window, cx);
             }
             // By mouse. The shortcut has done this before.
             ConnectBarEvent::Entered => {
@@ -819,13 +841,22 @@ impl Workspace {
         if self.quick_connect.is_some() {
             self.close_quick_connect(window, cx);
         } else {
-            self.open_quick_connect("", window, cx);
+            self.open_quick_connect(None, "", window, cx);
         }
     }
 
-    fn open_quick_connect(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Without a template, it starts with the default one.
+    fn open_quick_connect(
+        &mut self,
+        template: Option<Template>,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.make_room(window, cx);
-        let form = cx.new(|cx| QuickConnect::new(address, window, cx));
+        let template =
+            template.unwrap_or_else(|| cx.global::<Saved>().sessions().default_template());
+        let form = cx.new(|cx| QuickConnect::new(template, address, window, cx));
         self.show_form(form, window, cx);
     }
 
@@ -849,22 +880,26 @@ impl Workspace {
     ) {
         let events = cx.subscribe_in(&form, window, |this, form, event, window, cx| match event {
             QuickConnectEvent::Dismiss => this.close_quick_connect(window, cx),
-            QuickConnectEvent::Connect(connection, idle_text) => {
-                match this.open((**connection).clone(), idle_text.clone(), window, cx) {
+            QuickConnectEvent::Connect(opening) => {
+                if let Some(session) = opening.saved.clone() {
+                    let id = session.id.clone();
+                    saved::change(move |all| all.put_session(session.clone()), cx);
+                    (this.sessions).update(cx, |sessions, cx| sessions.reveal(&id, cx));
+                }
+                match this.open_tab((**opening).clone(), Place::End, window, cx) {
                     Ok(()) => this.quick_connect = None,
                     Err(error) => form.update(cx, |form, cx| form.fail(error.to_string(), cx)),
                 }
-            }
-            QuickConnectEvent::SaveAs(session) => {
-                let (session, is_new) = (session.clone(), true);
-                this.edit(Editing::Session { session, is_new }, window, cx);
             }
             QuickConnectEvent::Save(edit) => {
                 let change = edit.clone();
                 saved::change(move |all| change.apply(all), cx);
                 this.close_quick_connect(window, cx);
                 window_state::change(|state| state.sidebar = true, cx);
-                if let Some(id) = edit.id() {
+                if let Editing::Template { template, .. } = &edit.what {
+                    sidebar::set_open(TemplateList::NAME, true, cx);
+                    (this.templates).update(cx, |list, cx| list.select(&template.id, cx));
+                } else if let Some(id) = edit.id() {
                     (this.sessions).update(cx, |sessions, cx| sessions.reveal(id, cx));
                 }
             }
@@ -1119,6 +1154,17 @@ impl Workspace {
             body: self.sessions.clone().into(),
             tall: true,
         };
+        let add = header_button("new-template", IconName::Plus, "New template").on_click(
+            cx.listener(|this, _, _, cx| {
+                (this.templates).update(cx, |templates, cx| templates.add(cx));
+            }),
+        );
+        let templates = Section {
+            name: TemplateList::NAME,
+            buttons: vec![add.into_any_element()],
+            body: self.templates.clone().into(),
+            tall: false,
+        };
         let active = self.active_view().cloned();
         self.forwards
             .update(cx, |list, cx| list.show(active.as_ref(), cx));
@@ -1132,7 +1178,10 @@ impl Workspace {
             body: self.forwards.clone().into(),
             tall: false,
         };
-        let sections = sidebar(vec![sessions, self.files_section(cx), forwards], cx);
+        let sections = sidebar(
+            vec![sessions, templates, self.files_section(cx), forwards],
+            cx,
+        );
         let (border, accent) = (cx.theme().border, cx.theme().ring);
         // Wider than the line that it is over, so that it can be grabbed.
         let edge = div()
@@ -1367,6 +1416,8 @@ pub mod tests {
         ClipboardItem, Modifiers, MouseDownEvent, MouseUpEvent, Point, TestAppContext,
         VisualTestContext, point,
     };
+
+    use settings::SavedSession;
 
     use super::actions::{
         CLEAR_SCREEN_KEYS, CONNECT_KEYS, FIND_KEYS, FIND_SESSION_KEYS, QUICK_CONNECT_KEYS, Tabs,

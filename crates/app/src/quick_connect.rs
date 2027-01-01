@@ -1,12 +1,13 @@
-//! Quick Connect: opens a device by its address, or a shell on this computer, without saving it.
-//! The same form edits saved sessions, one or several, and the folders they get settings from.
+//! Quick Connect: opens a device by its address with the settings of a template, or a shell on this
+//! computer. The same form edits saved sessions, one or several, the folders they get settings from,
+//! and templates.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use engine::{IdleText, InstalledShell, SerialPort, ShellNamed, installed_shells, serial_ports};
+use engine::{InstalledShell, SerialPort, ShellNamed, installed_shells, serial_ports};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent,
@@ -16,30 +17,33 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use settings::{
     Backspace, Color, Credential, Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Paste,
-    Protocol, SavedSession, SavedStep, SessionSettings, Sessions, Setting, Terminal, new_id,
+    Protocol, SavedSession, SavedStep, SessionSettings, Sessions, Setting, Template, Terminal,
+    new_id,
 };
 
 use crate::connection::{AddressParts, Connection, Settings};
 use crate::form_values::{Edit, Editing, Source, Values};
 use crate::jump_picker::{JumpPicker, JumpPickerEvent};
 use crate::logins::Logins;
+use crate::opening::{Opening, log_in_as};
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::saved::Saved;
 use crate::step_rows::{StepRows, StepRowsEvent};
+use crate::template_picker::{TemplatePicker, TemplatePickerEvent};
 use crate::theme::{self, TEXT_SIZE};
 use crate::tree::folder_paths;
 use crate::tree::sort_key;
 
 pub enum QuickConnectEvent {
-    Connect(Box<Connection>, Option<IdleText>),
-    /// Edit what was typed as a new saved session.
-    SaveAs(Box<SavedSession>),
+    /// A saved session in it is new, and has to be kept.
+    Connect(Box<Opening>),
     /// Keep what was edited.
     Save(Box<Edit>),
     Dismiss,
@@ -56,6 +60,18 @@ struct Edited {
     page: Page,
 }
 
+/// What only Quick Connect has.
+struct Quick {
+    template: Template,
+    picker: Entity<TemplatePicker>,
+    /// Keep it as a session too, with this ID, name and folder.
+    save: bool,
+    id: String,
+    name: Entity<InputState>,
+    folder: Option<String>,
+    _picked: Subscription,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Connection,
@@ -64,8 +80,9 @@ enum Page {
 }
 
 pub struct QuickConnect {
-    /// `None` for Quick Connect itself.
+    /// There is either this or the next one.
     edited: Option<Edited>,
+    quick: Option<Quick>,
     focus: FocusHandle,
     values: Values,
     address: Entity<InputState>,
@@ -105,9 +122,76 @@ impl EventEmitter<QuickConnectEvent> for QuickConnect {}
 
 impl QuickConnect {
     /// The address can be empty.
-    pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        template: Template,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let picker = cx.new(|cx| TemplatePicker::new(template.clone(), window, cx));
+        let picked = cx.subscribe_in(&picker, window, |this, _, event, window, cx| match event {
+            TemplatePickerEvent::Chosen(template) => this.use_template(template, window, cx),
+            TemplatePickerEvent::Leave => this.focus(window, cx),
+        });
+        let quick = Quick {
+            template,
+            picker,
+            save: false,
+            id: new_id(),
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("The address")),
+            folder: None,
+            _picked: picked,
+        };
         let entry = (SessionSettings::default(), None);
-        Self::with([entry], address, None, window, cx)
+        let mut form = Self::with([entry], address, None, Some(quick), window, cx);
+        form.start_from_template(window, cx);
+        form
+    }
+
+    /// Takes another template. What was typed stays.
+    fn use_template(&mut self, template: &Template, window: &mut Window, cx: &mut Context<Self>) {
+        let all = cx.global::<Saved>().sessions().clone();
+        // It says how to connect, so the one that was chosen before is for something else.
+        self.values.forget(Setting::Protocol, &all);
+        if let Some(quick) = &mut self.quick {
+            quick.template = template.clone();
+        }
+        self.start_from_template(window, cx);
+    }
+
+    /// Fills in what the template has, except where something was typed.
+    fn start_from_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(quick) = &self.quick else {
+            return;
+        };
+        let all = cx.global::<Saved>().sessions().clone();
+        let mut own = quick.template.settings.clone();
+        let usual = own.protocol.unwrap_or_default();
+        own.protocol = Some(usual);
+        let touched = self.values.is_touched_and_set(Setting::Protocol);
+        if touched && self.protocol() != usual {
+            // A port only makes sense for one protocol.
+            own.port = None;
+        }
+        self.values.start_from(own, &all);
+        for (setting, input) in &self.fields {
+            if self.values.is_touched(*setting) {
+                continue;
+            }
+            let text = match (setting, self.credential(cx)) {
+                // This is who logs in.
+                (Setting::User, Some(Credential { user, .. })) if user.is_some() => user,
+                _ if self.values.is_own(*setting) => written(*setting, self.values.shown()),
+                _ => None,
+            };
+            let text = text.unwrap_or_default();
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.error = None;
+        if self.protocol() == Protocol::Serial && self.ports.is_none() {
+            self.find_ports(cx);
+        }
+        self.update_fields(window, cx);
     }
 
     pub fn edit(what: Editing, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -117,6 +201,7 @@ impl QuickConnect {
                 (&*session.name, &*session.notes, &*session.address)
             }
             Editing::Folder(folder) => (&*folder.name, "", ""),
+            Editing::Template { template, .. } => (&*template.name, "", ""),
             Editing::Sessions(_) => ("", "", ""),
         };
         let (name, notes) = (name.to_owned(), notes.to_owned());
@@ -127,6 +212,7 @@ impl QuickConnect {
                 vec![(session.settings.clone(), session.folder.clone())]
             }
             Editing::Folder(folder) => vec![(folder.settings.clone(), folder.parent.clone())],
+            Editing::Template { template, .. } => vec![(template.settings.clone(), None)],
             Editing::Sessions(ids) => (all.sessions.iter())
                 .filter(|session| ids.contains(&session.id))
                 .map(|session| (session.settings.clone(), session.folder.clone()))
@@ -142,7 +228,7 @@ impl QuickConnect {
             moved: false,
             page: Page::Connection,
         };
-        let form = Self::with(entries, address, Some(edited), window, cx);
+        let form = Self::with(entries, address, Some(edited), None, window, cx);
         if matches!(what, Editing::Sessions(_)) {
             form.focus.focus(window, cx);
         } else {
@@ -158,6 +244,7 @@ impl QuickConnect {
         entries: impl IntoIterator<Item = (SessionSettings, Option<String>)>,
         address: &str,
         edited: Option<Edited>,
+        quick: Option<Quick>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -190,7 +277,8 @@ impl QuickConnect {
                 )
             })
             .collect();
-        let name = edited.as_ref().map(|edited| &edited.name);
+        let name = (edited.as_ref().map(|edited| &edited.name))
+            .or_else(|| quick.as_ref().map(|quick| &quick.name));
         typed.extend(name.into_iter().chain([&address]).map(|input| {
             cx.subscribe(input, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.accept(cx),
@@ -205,6 +293,7 @@ impl QuickConnect {
 
         let mut form = Self {
             edited,
+            quick,
             focus: cx.focus_handle(),
             values,
             address,
@@ -439,6 +528,7 @@ impl QuickConnect {
                 self.find_ports(cx);
             }
         }
+        self.start_from_template(window, cx);
     }
 
     fn find_ports(&mut self, cx: &mut Context<Self>) {
@@ -460,9 +550,7 @@ impl QuickConnect {
             Some(edited) => {
                 (self.edit_made(edited, cx)).map(|edit| QuickConnectEvent::Save(Box::new(edit)))
             }
-            None => self
-                .connection(cx)
-                .map(|(connection, idle)| QuickConnectEvent::Connect(Box::new(connection), idle)),
+            None => (self.opening(cx)).map(|opening| QuickConnectEvent::Connect(Box::new(opening))),
         };
         match event {
             Ok(event) => cx.emit(event),
@@ -470,46 +558,54 @@ impl QuickConnect {
         }
     }
 
-    fn save_as(&mut self, cx: &mut Context<Self>) {
-        match self.new_session(cx) {
-            Ok(session) => cx.emit(QuickConnectEvent::SaveAs(Box::new(session))),
-            Err(error) => self.fail(error, cx),
+    /// What the template and the form say together.
+    fn chosen(&self, cx: &App) -> SessionSettings {
+        let mut settings = match &self.quick {
+            Some(quick) => quick.template.settings.clone(),
+            None => SessionSettings::default(),
+        };
+        if self.protocol() != settings.protocol.unwrap_or_default() {
+            settings.port = None;
         }
+        settings.protocol = Some(self.protocol());
+        let changes = self.values.changes(|setting| self.has_row(setting));
+        changes.apply(&mut settings);
+        if self.values.is_touched(Setting::User) && self.has_row(Setting::User) {
+            let typed = settings.user.take();
+            let credentials = cx.global::<Logins>().credentials();
+            log_in_as(&mut settings, typed, credentials);
+        }
+        settings
     }
 
-    fn connection(&self, cx: &App) -> Result<(Connection, Option<IdleText>), String> {
+    fn opening(&self, cx: &App) -> Result<Opening, String> {
         self.check(cx)?;
-        let settings = Settings::from(self.values.shown());
-        let mut connection = settings.connect_to(&self.address.read(cx).value())?;
-        let jump_host = self.values.shown().jump_host.as_deref();
-        if let Some(jump_host) = jump_host.filter(|id| !id.is_empty()) {
-            connection.go_through(jump_host, cx.global::<Saved>().sessions())?;
-        }
-        Ok((connection, settings.idle_text))
-    }
-
-    /// What was typed into Quick Connect, for the editor.
-    fn new_session(&self, cx: &App) -> Result<SavedSession, String> {
-        self.check(cx)?;
-        let (parts, protocol) = self.typed_address(cx)?;
+        let all = cx.global::<Saved>().sessions();
+        let credentials = cx.global::<Logins>().credentials();
+        let address = self.address.read(cx).value();
+        let opening = Opening::unsaved(self.chosen(cx), &address, all, credentials)?;
+        let Some(quick) = self.quick.as_ref().filter(|quick| quick.save) else {
+            return Ok(opening);
+        };
+        let (parts, _) = self.typed_address(cx)?;
+        let name = quick.name.read(cx).value().trim().to_owned();
         let mut session = SavedSession {
-            id: new_id(),
-            name: parts.host.clone(),
-            address: parts.host.clone(),
+            id: quick.id.clone(),
+            name: match name.is_empty() {
+                true => parts.host.clone(),
+                false => name,
+            },
+            folder: quick.folder.clone(),
+            address: parts.host,
+            settings: opening.settings,
             ..SavedSession::default()
         };
-        let mut changes = self.values.changes(|setting| self.has_row(setting));
-        // It was used like this, so a folder must not change it.
-        let chosen = SessionSettings {
-            protocol: Some(protocol),
-            ..SessionSettings::default()
-        };
-        changes.set(Setting::Protocol, &chosen);
-        for (setting, value) in from_address(parts) {
-            changes.set(setting, &value);
-        }
-        changes.apply(&mut session.settings);
-        Ok(session)
+        // The folder gives it the rest, now and later.
+        all.leave_to_folder(&mut session);
+        Ok(Opening {
+            asks_first: true,
+            ..Opening::saved(&session, all)?
+        })
     }
 
     fn edit_made(&self, edited: &Edited, cx: &App) -> Result<Edit, String> {
@@ -541,6 +637,14 @@ impl QuickConnect {
                 name,
                 ..(**folder).clone()
             })),
+            Editing::Template { .. } if name.is_empty() => return Err("Type a name.".into()),
+            Editing::Template { template, is_new } => Editing::Template {
+                template: Box::new(Template {
+                    name,
+                    ..(**template).clone()
+                }),
+                is_new: *is_new,
+            },
             Editing::Sessions(ids) => Editing::Sessions(ids.clone()),
         };
         let edit = Edit {
@@ -571,7 +675,14 @@ impl QuickConnect {
         match setting {
             Setting::Port | Setting::JumpHost => uses(Protocol::Ssh) || uses(Protocol::Telnet),
             // The logon steps need them too.
-            Setting::User | Setting::Credential => uses(Protocol::Ssh) || self.is_editing(),
+            Setting::User | Setting::Credential => {
+                let steps = self.values.shown().logon_steps.iter().flatten();
+                uses(Protocol::Ssh)
+                    || self.is_editing()
+                    || steps
+                        .into_iter()
+                        .any(|step| step.send.contains(SavedStep::USER))
+            }
             Setting::Key
             | Setting::KeyFile
             | Setting::FilesOnly
@@ -658,7 +769,9 @@ impl QuickConnect {
 
     fn open_shell(&mut self, name: &str, cx: &mut Context<Self>) {
         let shell = Connection::ShellNamed(ShellNamed(name.into()));
-        cx.emit(QuickConnectEvent::Connect(Box::new(shell), None));
+        cx.emit(QuickConnectEvent::Connect(Box::new(Opening::plain(
+            shell, None,
+        ))));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1293,6 +1406,8 @@ impl QuickConnect {
                 1 => "Edit folder with 1 session".into(),
                 count => format!("Edit folder with {count} sessions"),
             },
+            Editing::Template { is_new: true, .. } => "New template".into(),
+            Editing::Template { .. } => "Edit template".into(),
             Editing::Sessions(ids) => format!("Edit {} sessions", ids.len()),
         };
         let pages = [
@@ -1320,15 +1435,16 @@ impl QuickConnect {
             .child(div().flex().gap_1().children(pages))
     }
 
-    fn folder_menu(&self, edited: &Edited, cx: &mut Context<Self>) -> Div {
+    /// `chosen` is `None` while several sessions are in different ones.
+    fn folder_menu(&self, chosen: Option<&Option<String>>, cx: &mut Context<Self>) -> Div {
         let sessions = cx.global::<Saved>().sessions().clone();
-        let chosen = match &edited.folder {
+        let chosen = match chosen {
             None => "Several values".into(),
             Some(None) => "None".into(),
             Some(Some(folder)) => sessions.path(folder).join(" / "),
         };
-        let itself = match &edited.what {
-            Editing::Folder(folder) => Some(folder.id.clone()),
+        let itself = match self.edited.as_ref().map(|edited| &edited.what) {
+            Some(Editing::Folder(folder)) => Some(folder.id.clone()),
             _ => None,
         };
         let this = cx.weak_entity();
@@ -1368,9 +1484,113 @@ impl QuickConnect {
         if let Some(edited) = &mut self.edited {
             edited.folder = Some(folder);
             edited.moved = true;
+        } else if let Some(quick) = &mut self.quick {
+            quick.folder = folder;
         }
         self.update_fields(window, cx);
         self.update_steps(window, cx);
+    }
+
+    fn saves(&self) -> bool {
+        self.quick.as_ref().is_some_and(|quick| quick.save)
+    }
+
+    /// The saved logins and the other steps that the template brings along.
+    fn about_template(&self, cx: &App) -> Option<String> {
+        let all = cx.global::<Saved>().sessions();
+        let credentials = cx.global::<Logins>().credentials();
+        let quick = self.quick.as_ref()?;
+        let mut settings = self.chosen(cx);
+        if quick.save {
+            let around = all.inherited(quick.folder.as_deref(), settings.protocol);
+            settings = around.settings.with(&settings);
+        }
+        let filled = |id: &Option<String>| id.clone().filter(|id| !id.is_empty());
+        let steps = settings.logon_steps.as_deref().unwrap_or_default();
+        let needs_login = |step: &&SavedStep| {
+            step.credential.is_none()
+                && (step.send.contains(SavedStep::USER) || step.send.contains(SavedStep::PASSWORD))
+        };
+        let uses = self.protocol() == Protocol::Ssh || steps.iter().any(|step| needs_login(&step));
+        let mut logins: Vec<String> = vec![];
+        let of_steps = steps.iter().map(|step| filled(&step.credential));
+        for id in [filled(&settings.credential).filter(|_| uses)]
+            .into_iter()
+            .chain(of_steps)
+            .flatten()
+        {
+            let name = match credentials.get(&id) {
+                Some(credential) => format!("\"{}\"", credential.name),
+                None => "one that was deleted".into(),
+            };
+            if !logins.contains(&name) {
+                logins.push(name);
+            }
+        }
+        let mut about = vec![];
+        if !logins.is_empty() {
+            let what = if logins.len() == 1 { "login" } else { "logins" };
+            about.push(format!("Uses the saved {what} {}.", logins.join(" and ")));
+        } else if let Some(Credential { name, .. }) =
+            (quick.template.settings.credential.as_deref()).and_then(|id| credentials.get(id))
+            && uses
+        {
+            about.push(format!("The saved login \"{name}\" is for another user."));
+        }
+        if let Some(id) = filled(&settings.jump_host)
+            && self.protocol() != Protocol::Serial
+        {
+            let jump_host = all.session(&id);
+            let name = jump_host.map_or("a deleted session", |session| &session.name);
+            about.push(format!("Connects through {name}."));
+        }
+        match steps.len() {
+            0 => {}
+            1 => about.push("Then runs 1 logon step.".into()),
+            count => about.push(format!("Then runs {count} logon steps.")),
+        }
+        (!about.is_empty()).then(|| about.join(" "))
+    }
+
+    /// What differs between devices that use the same template.
+    fn basic_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut rows = vec![self.protocol_row(cx)];
+        if self.has_row(Setting::Port) {
+            rows.push(self.typed_row("Port", Setting::Port, Some(80.), cx));
+        }
+        if self.has_row(Setting::User) {
+            rows.push(self.typed_row("User name", Setting::User, None, cx));
+        }
+        if self.protocol() == Protocol::Serial {
+            rows.extend(self.serial_rows(cx));
+        }
+        rows
+    }
+
+    fn save_rows(&self, quick: &Quick, cx: &mut Context<Self>) -> Vec<Div> {
+        let save = Checkbox::new("save-session")
+            .label("Save session")
+            .checked(quick.save)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, save, window, cx| this.set_save(*save, window, cx)));
+        let mut rows = vec![row("", cx).child(save)];
+        if quick.save {
+            rows.push(row("Name", cx).child(small_input(&quick.name, "Name")));
+            rows.push(self.folder_menu(Some(&quick.folder), cx));
+        }
+        rows
+    }
+
+    pub fn set_save(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(quick) = &mut self.quick {
+            quick.save = save;
+        }
+        if !save {
+            // Otherwise its settings would still show.
+            self.move_to(None, window, cx);
+        }
+        cx.notify();
     }
 
     fn shells(&self, cx: &mut Context<Self>) -> Div {
@@ -1641,6 +1861,7 @@ impl Render for QuickConnect {
                 row(label, cx).child(small_input(&self.address, label))
             });
         let accept = match self.edited.as_ref().map(|edited| &edited.what) {
+            None if self.saves() => small_button("connect", "Save and connect"),
             None => small_button("connect", "Connect"),
             Some(Editing::Sessions(ids)) => {
                 small_button("save", format!("Change {} sessions", ids.len()))
@@ -1650,35 +1871,36 @@ impl Render for QuickConnect {
         let accept = accept
             .primary()
             .on_click(cx.listener(|this, _, _, cx| this.accept(cx)));
-        let other = match self.edited {
-            Some(_) => small_button("cancel", "Cancel")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(QuickConnectEvent::Dismiss))),
-            None => small_button("save-as", "Save")
-                .on_click(cx.listener(|this, _, _, cx| this.save_as(cx))),
-        };
+        let other = self.is_editing().then(|| {
+            small_button("cancel", "Cancel")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(QuickConnectEvent::Dismiss)))
+        });
         let heading = (self.edited.as_ref()).map(|edited| self.heading(edited, cx));
         let mut rows: Vec<Div> = vec![];
         if let Some(edited) = self.edited.as_ref().filter(|e| e.page == Page::Connection) {
             if !matches!(edited.what, Editing::Sessions(_)) {
                 rows.push(row("Name", cx).child(small_input(&edited.name, "Name")));
             }
-            rows.push(self.folder_menu(edited, cx));
+            if !matches!(edited.what, Editing::Template { .. }) {
+                rows.push(self.folder_menu(edited.folder.as_ref(), cx));
+            }
+        }
+        if let Some(quick) = &self.quick {
+            rows.push((row("Template", cx).items_start()).child(quick.picker.clone()));
+            rows.extend((self.about_template(cx)).map(|about| row("", cx).child(hint(about, cx))));
         }
         rows.extend(address);
-        if self.edited.is_none() {
-            // The only one until task 2.11.
-            let template = choice_button("template", "Default", true, cx);
-            rows.push(row("Template", cx).child(template));
-        }
-        if page == Some(Page::Terminal) {
+        if let Some(quick) = &self.quick {
+            rows.extend(self.basic_rows(cx));
+            rows.extend(self.save_rows(quick, cx));
+        } else if page == Some(Page::Terminal) {
             rows.extend(self.terminal_rows(cx));
         } else if page == Some(Page::Logon) {
             rows.extend(self.logon_rows(cx));
         } else {
             rows.push(self.protocol_row(cx));
             rows.extend(self.connection_rows(cx));
-            // An unsaved connection has "Keep trying" in its tab.
-            rows.extend(self.is_editing().then(|| self.reconnect_row(cx)));
+            rows.push(self.reconnect_row(cx));
             let edited = self.edited.as_ref().filter(|_| self.has_address());
             rows.extend(edited.map(|edited| {
                 let notes = Textarea::new(&edited.notes)
@@ -1754,7 +1976,7 @@ impl Render for QuickConnect {
                     .items_center()
                     .gap_2()
                     .child(error)
-                    .child(other)
+                    .children(other)
                     .child(accept),
             )
             .children(shells)

@@ -152,6 +152,7 @@ mod tests {
             name: id.into(),
             user: user.map(Into::into),
             kind,
+            ..Credential::default()
         }
     }
 

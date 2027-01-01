@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use settings::{Folder, Inherited, Protocol, SavedSession, SessionSettings, Sessions, Setting};
+use settings::{
+    Folder, Inherited, Protocol, SavedSession, SessionSettings, Sessions, Setting, Template,
+};
 
 /// A session or folder that is being edited, as it was when the editor opened.
 #[derive(Clone, Default)]
@@ -78,6 +80,20 @@ impl Values {
         for entry in &mut self.entries {
             entry.folder = folder.map(Into::into);
         }
+        self.update(all);
+    }
+
+    /// Starts from other settings, and keeps what the user chose here.
+    pub fn start_from(&mut self, own: SessionSettings, all: &Sessions) {
+        for entry in &mut self.entries {
+            entry.own = own.clone();
+        }
+        self.update(all);
+    }
+
+    /// As if the user hadn't chosen anything for it.
+    pub fn forget(&mut self, setting: Setting, all: &Sessions) {
+        self.touched.remove(&setting);
         self.update(all);
     }
 
@@ -221,6 +237,10 @@ pub enum Editing {
         is_new: bool,
     },
     Folder(Box<Folder>),
+    Template {
+        template: Box<Template>,
+        is_new: bool,
+    },
     /// Several sessions, by their IDs.
     Sessions(Vec<String>),
 }
@@ -264,6 +284,13 @@ impl Edit {
                 self.changes.apply(&mut new.settings);
                 all.put_folder(new);
             }
+            Editing::Template { template, .. } => {
+                let old = all.template(&template.id).cloned();
+                let mut new = old.unwrap_or_else(|| (**template).clone());
+                new.name.clone_from(&template.name);
+                self.changes.apply(&mut new.settings);
+                all.put_template(new);
+            }
             Editing::Sessions(ids) => {
                 let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
                 let edited = all.sessions.iter_mut().filter(|s| ids.contains(&*s.id));
@@ -280,6 +307,7 @@ impl Edit {
         match &self.what {
             Editing::Session { session, .. } => Some(&session.id),
             Editing::Folder(folder) => Some(&folder.id),
+            Editing::Template { template, .. } => Some(&template.id),
             Editing::Sessions(_) => None,
         }
     }
@@ -330,6 +358,7 @@ mod tests {
                 session("c", Some("core"), SessionSettings::default()),
                 session("d", None, with(|all| all.protocol = Some(Protocol::Telnet))),
             ],
+            ..Sessions::default()
         }
     }
 

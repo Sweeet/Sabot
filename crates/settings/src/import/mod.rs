@@ -135,6 +135,9 @@ fn own(text: &str) -> Result<Found, String> {
     for unknown in unknown {
         found.left_out.extend(std::mem::take(unknown).into_keys());
     }
+    if !std::mem::take(&mut sessions.templates).is_empty() {
+        found.left_out.insert("template".into());
+    }
     (sessions.check()).map_err(|error| format!("This file has a mistake: {error}."))?;
     // The same IDs may be in use here.
     let ids: HashMap<String, String> = (sessions.folders.iter().map(|folder| &folder.id))

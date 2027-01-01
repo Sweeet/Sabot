@@ -120,6 +120,7 @@ fn the_nearest_one_wins_for_every_setting() {
                     folder("other", None, everything(9)),
                 ],
                 sessions: vec![session("bottom", own)],
+                ..Sessions::default()
             };
             let found = all.settings_of(&all.sessions[0]);
             assert_eq!(found, expected, "{setting:?}");
@@ -148,6 +149,7 @@ fn a_port_is_only_for_the_folders_protocol() {
             folder("inner", Some("telnet"), SessionSettings::default()),
         ],
         sessions: vec![],
+        ..Sessions::default()
     };
     for (place, settings, expected) in [
         ("ssh", SessionSettings::default(), Some(2222)),
@@ -196,6 +198,7 @@ fn everything_comes_back_from_the_file() {
     let all = Sessions {
         folders: vec![folder("lab", None, settings.clone())],
         sessions: vec![session("lab", settings.clone())],
+        ..Sessions::default()
     };
     let added = all.clone();
     file.change(move |sessions| *sessions = added).unwrap();

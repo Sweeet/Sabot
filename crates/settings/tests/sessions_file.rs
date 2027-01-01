@@ -1,7 +1,8 @@
 use std::fs;
 
 use settings::{
-    Folder, Protocol, SavedSession, SavedStep, SessionSettings, Sessions, SessionsFile, new_id,
+    Folder, Protocol, SavedSession, SavedStep, SessionSettings, Sessions, SessionsFile, Template,
+    new_id,
 };
 
 const WRITTEN: &str = r#"# Mine.
@@ -228,7 +229,10 @@ fn logon_steps_stay_on_their_line() {
         let all = file.read().unwrap();
         let read = &all.session(id).unwrap().settings.logon_steps;
         assert_eq!(read.as_ref(), Some(&steps));
-        assert_eq!((all.count_using("c"), all.count_using("d")), (1, 0));
+        assert_eq!(
+            (all.count_using("c"), all.count_using("d")),
+            ((1, 0), (0, 0))
+        );
         file.change(|sessions| {
             let mut session = sessions.session(id).unwrap().clone();
             session.settings.logon_steps.as_mut().unwrap().truncate(1);
@@ -284,7 +288,106 @@ fn jump_hosts_never_lead_back() {
     let mut left = all.clone();
     left.remove("c");
     // "a" too: it was on the way to "c", and now the folder's jump host counts for it.
-    assert_eq!(left.count_cut_off(&all), 2);
+    assert_eq!(left.count_cut_off(&all), (2, 0));
+    left.put_template(all.template_from(all.session("e").unwrap()));
+    assert_eq!(left.count_cut_off(&all), (2, 1));
     left.remove("a");
-    assert_eq!(left.count_cut_off(&all), 2);
+    assert_eq!(left.count_cut_off(&all), (2, 1));
+}
+
+#[test]
+fn templates_are_kept_apart_from_sessions() {
+    let (_folder, file) = file(Some(WRITTEN));
+    let template = |id: &str| Template {
+        id: id.into(),
+        name: format!("template {id}"),
+        settings: SessionSettings {
+            protocol: Some(Protocol::Telnet),
+            ..SessionSettings::default()
+        },
+        ..Template::default()
+    };
+    assert_eq!(file.read().unwrap().default_template().name, "Default");
+    let all = file
+        .change(|all| {
+            all.put_template(template("x"));
+            all.put_template(template("y"));
+            all.use_by_default(Some("x"));
+            all.use_by_default(Some("y"));
+        })
+        .unwrap();
+    assert_eq!(file.read().unwrap(), all);
+    assert_eq!(all.default_template().id, "y");
+    assert_eq!(all.built_in_template().name, "Built-in");
+    let text = fs::read_to_string(file.path()).unwrap();
+    assert!(text.starts_with(WRITTEN), "{text}");
+    let written = "[[template]]\nid = \"y\"\nname = \"template y\"\ndefault = true\n\
+                   protocol = \"telnet\"\n";
+    assert!(text.ends_with(written), "{text}");
+    // An export is only about sessions.
+    assert!(all.part(None).templates.is_empty());
+
+    let both = text.replace("name = \"template x\"\n", "name = \"x\"\ndefault = true\n");
+    fs::write(file.path(), both).unwrap();
+    assert!(file.read().unwrap_err().contains("more than one template"));
+    fs::write(
+        file.path(),
+        text.replace("name = \"template x\"", "folder = \"lab\""),
+    )
+    .unwrap();
+    assert!(file.read().is_err());
+}
+
+#[test]
+fn a_template_is_a_session_without_its_folder() {
+    let mut all = Sessions::default();
+    let step = |credential: Option<&str>| SavedStep {
+        send: "{password}\r".into(),
+        credential: credential.map(Into::into),
+        ..SavedStep::default()
+    };
+    all.put_folder(Folder {
+        id: "lab".into(),
+        name: "Lab".into(),
+        settings: SessionSettings {
+            protocol: Some(Protocol::Telnet),
+            port: Some(3083),
+            credential: Some("login".into()),
+            logon_steps: Some(vec![step(None), step(Some("other"))]),
+            ..SessionSettings::default()
+        },
+        ..Folder::default()
+    });
+    let mut original = session("a", Some("lab"));
+    original.settings.user = Some("noc".into());
+    all.put_session(original);
+
+    let template = all.template_from(all.session("a").unwrap());
+    assert_eq!(template.settings.port, Some(3083));
+    assert_eq!(template.settings.user.as_deref(), Some("noc"));
+    assert!(template.has_login());
+    let without = template.clone().without_logins();
+    assert!(!without.has_login());
+    let steps = without.settings.logon_steps.unwrap();
+    assert_eq!(steps, [step(None), step(Some(""))]);
+
+    // In the same folder, only what differs is left. In another place, all of it is.
+    let mut saved = SavedSession {
+        settings: template.settings.clone(),
+        ..session("b", Some("lab"))
+    };
+    saved.settings.port = Some(3084);
+    all.leave_to_folder(&mut saved);
+    let expected = SessionSettings {
+        port: Some(3084),
+        user: Some("noc".into()),
+        ..SessionSettings::default()
+    };
+    assert_eq!(saved.settings, expected);
+    let mut elsewhere = SavedSession {
+        settings: template.settings.clone(),
+        ..session("c", None)
+    };
+    all.leave_to_folder(&mut elsewhere);
+    assert_eq!(elsewhere.settings, template.settings);
 }

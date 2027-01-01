@@ -74,6 +74,8 @@ pub struct Logins {
     /// Credentials by their ID, and what they didn't work for. They aren't sent there again by
     /// themselves, because that can lock an account.
     refused: HashSet<(String, Asked)>,
+    /// Like [`Credential::allowed`], from before it is in the file.
+    allowed: HashSet<(String, String)>,
     /// How many changes there have been, to notice one that came while the file was read.
     changes: u64,
 }
@@ -89,6 +91,7 @@ impl Logins {
             problem: None,
             kept: HashMap::new(),
             refused: HashSet::new(),
+            allowed: HashSet::new(),
             changes: 0,
         }
     }
@@ -111,6 +114,13 @@ impl Logins {
 
     pub fn was_refused(&self, credential: &str, asked: &Asked) -> bool {
         self.refused.contains(&(credential.into(), asked.clone()))
+    }
+
+    /// Whether a saved password may go to an address that isn't a saved session.
+    pub fn is_allowed(&self, credential: &str, address: &str) -> bool {
+        let saved = self.credentials.get(credential);
+        saved.is_some_and(|saved| saved.allowed.iter().any(|allowed| allowed == address))
+            || (self.allowed).contains(&(credential.into(), address.into()))
     }
 }
 
@@ -179,7 +189,15 @@ pub fn save(
             let written = keychain.write(&id, secret).await;
             written.map_err(|problem| problem.to_string())?;
         }
-        let changed = change(move |all| all.put(credential.clone()), cx).await;
+        let put = move |all: &mut Credentials| {
+            let old = all.get(&credential.id);
+            let allowed = old.map_or(vec![], |old| old.allowed.clone());
+            all.put(Credential {
+                allowed,
+                ..credential
+            });
+        };
+        let changed = change(put, cx).await;
         if changed.is_err() && is_new {
             // Nobody would find it there. If this fails too, the first error says more.
             let _ = keychain.delete(&id).await;
@@ -245,6 +263,26 @@ pub fn keep(typed: impl IntoIterator<Item = (Asked, Secret)>, cx: &mut App) {
 
 pub fn forget(asked: &Asked, cx: &mut App) {
     cx.update_global(|logins: &mut Logins, _| logins.kept.remove(asked));
+}
+
+/// Remembers that a saved password may go to an address, also for the next start.
+pub fn allow(credential: String, address: String, cx: &mut App) {
+    cx.update_global(|logins: &mut Logins, _| {
+        (logins.allowed).insert((credential.clone(), address.clone()));
+    });
+    let add = move |all: &mut Credentials| {
+        if let Some(mut saved) = all.get(&credential).cloned()
+            && !saved.allowed.contains(&address)
+        {
+            saved.allowed.push(address);
+            all.put(saved);
+        }
+    };
+    cx.spawn(async move |cx| {
+        // If it can't be written, the user is only asked again after the next start.
+        let _ = change(add, cx).await;
+    })
+    .detach();
 }
 
 /// Remembers that a credential didn't work.
@@ -343,7 +381,7 @@ mod tests {
             id: "a".into(),
             name: "Lab".into(),
             user: Some("admin".into()),
-            kind: SecretKind::Password,
+            ..Credential::default()
         };
         let secret = |text: &str| Some(keychain::Secret::new(text.into()));
         let saving = cx.update(|cx| save(lab.clone(), secret("s3cret"), cx));

@@ -235,7 +235,7 @@ impl Tree {
     }
 }
 
-fn label(protocol: Protocol) -> &'static str {
+pub fn label(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::Ssh => "SSH",
         Protocol::Telnet => "Telnet",
@@ -334,6 +334,7 @@ mod tests {
                 server,
                 session("switch", Some("lab"), "192.0.2.30"),
             ],
+            ..Sessions::default()
         }
     }
 
@@ -411,6 +412,7 @@ mod tests {
         let saved = Sessions {
             folders: folders.collect(),
             sessions: sessions.collect(),
+            ..Sessions::default()
         };
         let started = Instant::now();
         let tree = Tree::new(&saved);

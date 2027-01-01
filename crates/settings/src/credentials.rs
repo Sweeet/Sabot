@@ -27,6 +27,9 @@ pub struct Credential {
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "SecretKind::is_usual")]
     pub kind: SecretKind,
+    /// Addresses that aren't saved sessions, and that the user has let the password go to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
 }
 
 /// What the secret is for. They are never mixed up, because a passphrase must not reach a device.

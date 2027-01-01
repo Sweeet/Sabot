@@ -1,4 +1,4 @@
-//! Saved sessions and their folders, and the file that holds them.
+//! Saved sessions, their folders and the templates for new ones, and the file that holds them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
+use crate::SavedStep;
 use crate::credentials::Credentials;
 use crate::folder;
 use crate::session_settings::{Protocol, SessionSettings, Setting};
@@ -16,7 +17,7 @@ use crate::text_file::{Entry, TextFile, mistake, parse, write_entries};
 const NAME: &str = "sessions.toml";
 
 const HEADING: &str = "\
-# Saved sessions and their folders. You can edit this file while the app runs.
+# Saved sessions, their folders and templates for new ones. You can edit this file while the app runs.
 # In an entry you add, the id can be any text that no other entry uses.
 # Passwords are never kept here.
 ";
@@ -35,6 +36,8 @@ pub struct Sessions {
     pub folders: Vec<Folder>,
     #[serde(rename = "session")]
     pub sessions: Vec<SavedSession>,
+    #[serde(rename = "template", skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<Template>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +72,42 @@ pub struct SavedSession {
     pub unknown: BTreeMap<String, toml::Value>,
 }
 
+/// A session without an address, for devices that aren't saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    /// Empty for the built-in one.
+    pub id: String,
+    pub name: String,
+    /// The one that is chosen until the user picks another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    #[serde(flatten)]
+    pub settings: SessionSettings,
+    /// Misspelled settings end up here, and count as mistakes.
+    #[serde(flatten, skip_serializing)]
+    pub unknown: BTreeMap<String, toml::Value>,
+}
+
+impl Template {
+    /// The same as another one without its saved logins, which are then asked for.
+    pub fn without_logins(mut self) -> Self {
+        self.settings.credential = None;
+        for step in self.settings.logon_steps.iter_mut().flatten() {
+            if step.credential.is_some() {
+                step.credential = Some(String::new());
+            }
+        }
+        self
+    }
+
+    pub fn has_login(&self) -> bool {
+        let steps = self.settings.logon_steps.iter().flatten();
+        (steps.map(|step| &step.credential))
+            .chain([&self.settings.credential])
+            .any(|credential| credential.as_ref().is_some_and(|id| !id.is_empty()))
+    }
+}
+
 /// A new ID for a folder or session. It only has to differ from the others in one file.
 pub fn new_id() -> String {
     const CHARACTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
@@ -89,6 +128,68 @@ impl Sessions {
 
     pub fn session(&self, id: &str) -> Option<&SavedSession> {
         self.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub fn template(&self, id: &str) -> Option<&Template> {
+        self.templates.iter().find(|template| template.id == id)
+    }
+
+    /// The one that is used when nobody picks another. Without any, it has no settings.
+    pub fn default_template(&self) -> Template {
+        let chosen = self.templates.iter().find(|template| template.default);
+        chosen.cloned().unwrap_or_else(|| self.built_in_template())
+    }
+
+    pub fn built_in_template(&self) -> Template {
+        // Another one can be the default.
+        let other = self.templates.iter().any(|template| template.default);
+        Template {
+            name: if other { "Built-in" } else { "Default" }.into(),
+            ..Template::default()
+        }
+    }
+
+    /// Replaces the template with the same ID, or adds a new one.
+    pub fn put_template(&mut self, template: Template) {
+        match self.templates.iter_mut().find(|old| old.id == template.id) {
+            Some(old) => *old = template,
+            None => self.templates.push(template),
+        }
+    }
+
+    pub fn remove_template(&mut self, id: &str) {
+        self.templates.retain(|template| template.id != id);
+    }
+
+    /// `None` is the built-in one.
+    pub fn use_by_default(&mut self, template: Option<&str>) {
+        for known in &mut self.templates {
+            known.default = Some(&*known.id) == template;
+        }
+    }
+
+    /// A session's settings for other addresses, with what it gets from its folders.
+    pub fn template_from(&self, session: &SavedSession) -> Template {
+        let mut settings = self.settings_of(session);
+        settings.jump_host = self.jump_host_of(session).map(Into::into);
+        settings.credential = settings.credential.filter(|id| !id.is_empty());
+        Template {
+            id: new_id(),
+            name: session.name.clone(),
+            settings,
+            ..Template::default()
+        }
+    }
+
+    /// Takes away what a session's folders would give it anyway, so that it goes on following them.
+    pub fn leave_to_folder(&self, session: &mut SavedSession) {
+        let inherited = self.inherited(session.folder.as_deref(), session.settings.protocol);
+        let own = session.settings.clone();
+        for setting in own.chosen() {
+            if inherited.from.contains_key(&setting) && own.same(setting, &inherited.settings) {
+                (session.settings).take(setting, &SessionSettings::default());
+            }
+        }
     }
 
     /// Replaces the folder with the same ID, or adds a new one. Refused if it would end up inside
@@ -153,16 +254,26 @@ impl Sessions {
         self.sessions.iter().filter(inside).count()
     }
 
-    /// How many sessions log in with a credential, their own or a folder's.
-    pub fn count_using(&self, credential: &str) -> usize {
-        let uses = |session: &&SavedSession| {
-            let used = self.nearest(session, |settings| settings.credential.as_ref());
-            let steps = self.nearest(session, |settings| settings.logon_steps.as_ref());
+    /// How many sessions log in with a credential, their own or a folder's, and how many templates.
+    pub fn count_using(&self, credential: &str) -> (usize, usize) {
+        let uses = |used: Option<&String>, steps: Option<&Vec<SavedStep>>| {
             used.is_some_and(|used| used == credential)
                 || (steps.into_iter().flatten())
                     .any(|step| step.credential.as_deref() == Some(credential))
         };
-        self.sessions.iter().filter(uses).count()
+        let session = |session: &&SavedSession| {
+            uses(
+                self.nearest(session, |settings| settings.credential.as_ref()),
+                self.nearest(session, |settings| settings.logon_steps.as_ref()),
+            )
+        };
+        let template = |Template { settings, .. }: &&Template| {
+            uses(settings.credential.as_ref(), settings.logon_steps.as_ref())
+        };
+        (
+            self.sessions.iter().filter(session).count(),
+            self.templates.iter().filter(template).count(),
+        )
     }
 
     pub fn protocol_of(&self, session: &SavedSession) -> Protocol {
@@ -203,8 +314,8 @@ impl Sessions {
         Some(jump_host)
     }
 
-    /// How many of these sessions go through one that is only in `before`.
-    pub fn count_cut_off(&self, before: &Self) -> usize {
+    /// How many of these sessions go through one that is only in `before`, and how many templates.
+    pub fn count_cut_off(&self, before: &Self) -> (usize, usize) {
         let here: HashSet<&str> = self.sessions.iter().map(|session| &*session.id).collect();
         let gone: HashSet<&str> = (before.sessions.iter().map(|session| &*session.id))
             .filter(|id| !here.contains(id))
@@ -214,7 +325,14 @@ impl Sessions {
             let chosen = self.nearest(session, |settings| settings.jump_host.as_deref());
             chosen.is_some_and(|id| gone.contains(id)) && self.jump_host_of(session) == chosen
         };
-        self.sessions.iter().filter(through).count()
+        let template = |template: &&Template| {
+            let chosen = template.settings.jump_host.as_deref();
+            chosen.is_some_and(|id| gone.contains(id))
+        };
+        (
+            self.sessions.iter().filter(through).count(),
+            self.templates.iter().filter(template).count(),
+        )
     }
 
     /// The names from the top down to a folder.
@@ -234,10 +352,13 @@ impl Sessions {
     }
 
     /// A folder with everything in it and the jump hosts that it needs, or all there is. For an
-    /// export.
+    /// export, which has no templates.
     pub fn part(&self, folder: Option<&str>) -> Self {
         let Some(top) = folder else {
-            return self.clone();
+            return Self {
+                templates: vec![],
+                ..self.clone()
+            };
         };
         let inside = self.folders_in(top);
         let folders = self.folders.iter().filter(|f| inside.contains(&f.id));
@@ -258,6 +379,7 @@ impl Sessions {
                 })
                 .collect(),
             sessions: self.sessions.iter().filter(in_folder).cloned().collect(),
+            templates: vec![],
         };
         // The jump hosts come along, or nothing would connect elsewhere.
         let mut at = 0;
@@ -413,7 +535,8 @@ impl Sessions {
         let mut ids = HashSet::new();
         let folders = self.folders.iter().map(|folder| (&folder.id, &folder.name));
         let sessions = (self.sessions.iter()).map(|session| (&session.id, &session.name));
-        for (id, name) in folders.chain(sessions) {
+        let templates = (self.templates.iter()).map(|template| (&template.id, &template.name));
+        for (id, name) in folders.chain(sessions).chain(templates) {
             if name.trim().is_empty() {
                 return Err(format!("the entry with the id \"{id}\" has no name"));
             }
@@ -429,10 +552,15 @@ impl Sessions {
             .collect();
         let folders = (self.folders.iter()).map(|folder| (&folder.name, &folder.unknown));
         let sessions = (self.sessions.iter()).map(|session| (&session.name, &session.unknown));
-        for (name, unknown) in folders.chain(sessions) {
+        let templates = (self.templates.iter()).map(|template| (&template.name, &template.unknown));
+        for (name, unknown) in folders.chain(sessions).chain(templates) {
             if let Some(setting) = unknown.keys().next() {
                 return Err(format!("\"{name}\" has an unknown setting, \"{setting}\""));
             }
+        }
+        let defaults = self.templates.iter().filter(|template| template.default);
+        if defaults.count() > 1 {
+            return Err("more than one template is the default".into());
         }
         for session in &self.sessions {
             if let Some(folder) = &session.folder
@@ -539,6 +667,8 @@ impl SessionsFile {
             text.parse().map_err(|error| mistake(NAME, &text, &error))?;
         write_entries(NAME, &mut document, "folder", &old.folders, &new.folders)?;
         write_entries(NAME, &mut document, "session", &old.sessions, &new.sessions)?;
+        let (before, after) = (&old.templates, &new.templates);
+        write_entries(NAME, &mut document, "template", before, after)?;
         let heading = if is_new { HEADING } else { "" };
         self.0.write(&format!("{heading}{document}"))?;
         Ok(new)
@@ -554,6 +684,12 @@ fn read(text: &str) -> Result<Sessions, String> {
 }
 
 impl Entry for Folder {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Entry for Template {
     fn id(&self) -> &str {
         &self.id
     }

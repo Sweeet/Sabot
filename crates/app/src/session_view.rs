@@ -34,6 +34,7 @@ use crate::forwards;
 use crate::keys;
 use crate::logins::{self, Asked, Logins};
 use crate::logon;
+use crate::opening::Opening;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent, Source};
 use crate::preferences::Preferences;
@@ -54,6 +55,10 @@ pub struct SessionView {
     idle_text: Option<IdleText>,
     /// The ID of the saved session that it was opened from.
     saved: Option<String>,
+    /// What is set for it. For a saved session, [`Self::own`] knows it better.
+    own: SessionSettings,
+    /// A saved password only goes to its address once the user has said so.
+    asks_first: bool,
     name: String,
     /// The user gave this tab another name.
     renamed: bool,
@@ -192,44 +197,46 @@ enum Forgetting {
 impl SessionView {
     /// Starts a session that is the tab in use from the start, with the keyboard.
     pub fn open(
-        mut connection: Connection,
-        idle_text: Option<IdleText>,
-        saved: Option<&SavedSession>,
+        mut opening: Opening,
         size: Size,
         window: &mut Window,
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
-        let own = saved.map(|saved| cx.global::<Saved>().sessions().settings_of(saved));
-        let own = own.unwrap_or_default();
-        let settings = cx.global::<Preferences>().for_session(&own);
+        let (connection, own) = (&mut opening.connection, &opening.settings);
+        let settings = cx.global::<Preferences>().for_session(own);
         connection.set_terminal_name(&settings.terminal.name);
-        use_credential(&mut connection, cx);
+        use_credential(connection, cx);
         let session = connection.open(size)?;
-        session.set_idle_text(idle_text.clone());
-        session.set_logon(logon_steps(&connection, saved, &own, cx));
-        if let Connection::Ssh(..) = &connection {
+        session.set_idle_text(opening.idle_text.clone());
+        let id = opening.saved.as_ref().map(|saved| &*saved.id);
+        session.set_logon(logon_steps(connection, id, own, cx));
+        if let Connection::Ssh(..) = connection {
             let forwards = own.forwards.iter().flatten();
             for forward in forwards.filter_map(forwards::from_saved) {
                 session.add_forward(forward);
             }
         }
-        Ok(cx.new(|cx| Self {
-            idle_text,
-            ..Self::new(connection, session, saved, own, size, window, cx)
-        }))
+        Ok(cx.new(|cx| Self::new(opening, session, size, window, cx)))
     }
 
     fn new(
-        connection: Connection,
+        opening: Opening,
         session: Session,
-        saved: Option<&SavedSession>,
-        own: SessionSettings,
         size: Size,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = saved.map_or_else(|| connection.name(), |saved| saved.name.clone());
-        let saved = saved.map(|saved| saved.id.clone());
+        let Opening {
+            connection,
+            idle_text,
+            settings: own,
+            saved,
+            asks_first,
+        } = opening;
+        let (saved, name) = match saved {
+            Some(saved) => (Some(saved.id), saved.name),
+            None => (None, connection.name()),
+        };
         if saved.is_some() {
             cx.observe_global::<Saved>(|this, cx| {
                 // A session that was deleted keeps its last name and settings here.
@@ -238,6 +245,7 @@ impl SessionView {
                 };
                 let name = saved.name.clone();
                 let own = cx.global::<Saved>().sessions().settings_of(saved);
+                this.own = own.clone();
                 (this.terminal).update(cx, |terminal, cx| terminal.use_own(own, cx));
                 if name != this.name && !this.renamed {
                     this.name = name;
@@ -252,7 +260,8 @@ impl SessionView {
             .detach();
         // The dock knows only this one.
         cx.on_focus(&focus, window, Self::focus_main).detach();
-        let terminal = cx.new(|cx| TerminalView::new(session.clone(), own, size, window, cx));
+        let terminal =
+            cx.new(|cx| TerminalView::new(session.clone(), own.clone(), size, window, cx));
         cx.subscribe_in(&terminal, window, |this, _, event, window, cx| {
             let PasteRequested(text) = event;
             this.paste(text, window, cx);
@@ -283,8 +292,10 @@ impl SessionView {
         Self {
             focus,
             inside,
-            idle_text: None,
+            idle_text,
             saved,
+            own,
+            asks_first,
             name,
             renamed: false,
             files,
@@ -340,6 +351,13 @@ impl SessionView {
             .session(self.saved.as_deref()?)
     }
 
+    /// Everything that is set for it now.
+    fn own(&self, cx: &App) -> SessionSettings {
+        let saved = self.saved_session(cx);
+        let now = saved.map(|saved| cx.global::<Saved>().sessions().settings_of(saved));
+        now.unwrap_or_else(|| self.own.clone())
+    }
+
     /// What its tab is called.
     pub fn name(&self) -> &str {
         &self.name
@@ -378,19 +396,19 @@ impl SessionView {
     }
 
     /// What another tab to the same device needs.
-    pub fn parts(
-        &self,
-        cx: &App,
-    ) -> Result<(Connection, Option<IdleText>, Option<SavedSession>), String> {
-        // It may have been edited.
-        match self.saved_session(cx) {
-            Some(saved) => {
-                let (connection, idle_text) =
-                    Connection::from_saved(saved, cx.global::<Saved>().sessions())?;
-                Ok((connection, idle_text, Some(saved.clone())))
-            }
-            None => Ok((self.connection.clone(), self.idle_text.clone(), None)),
-        }
+    pub fn opening(&self, cx: &App) -> Result<Opening, String> {
+        let opening = match self.saved_session(cx) {
+            // It may have been edited.
+            Some(saved) => Opening::saved(saved, cx.global::<Saved>().sessions())?,
+            None => Opening {
+                settings: self.own.clone(),
+                ..Opening::plain(self.connection.clone(), self.idle_text.clone())
+            },
+        };
+        Ok(Opening {
+            asks_first: self.asks_first,
+            ..opening
+        })
     }
 
     /// Whether it could ever forward a port.
@@ -916,6 +934,9 @@ impl SessionView {
                         && let Some(asked) = Asked::of(&pending.question)
                         && let Some(id) = this.credential_for(&pending, cx)
                     {
+                        if this.is_new_to(&pending, &asked, &id, cx) {
+                            logins::allow(id.clone(), this.connection.place(), cx);
+                        }
                         this.read_password(&pending, asked, id, window, cx);
                         this.update(window, cx);
                     }
@@ -982,6 +1003,15 @@ impl SessionView {
         id.map(Into::into)
     }
 
+    /// Whether the user has to say first that a saved password may go to this device.
+    fn is_new_to(&self, pending: &PendingQuestion, asked: &Asked, id: &str, cx: &App) -> bool {
+        // A jump host is a saved session, and a passphrase goes nowhere.
+        self.asks_first
+            && pending.jump_host.is_none()
+            && asked.kind() == SecretKind::Password
+            && !(cx.global::<Logins>()).is_allowed(id, &self.connection.place())
+    }
+
     /// Answers a new question with a password that we have, or finds out what to tell the user.
     fn find_password(
         &mut self,
@@ -1041,6 +1071,15 @@ impl SessionView {
                 "The saved {what} \"{name}\" didn't work last time, so it wasn't sent again."
             ));
             login.offers_saved = true;
+            return;
+        }
+        let name = credential.name.clone();
+        if self.is_new_to(pending, &asked, &id, cx) {
+            let place = self.connection.place();
+            self.login.note = Some(format!(
+                "The saved password \"{name}\" was never sent to {place} before."
+            ));
+            self.login.offers_saved = true;
             return;
         }
         self.read_password(pending, asked, id, window, cx);
@@ -1188,9 +1227,7 @@ impl SessionView {
         let Status::Closed(reason) = &*self.status else {
             return;
         };
-        let all = cx.global::<Saved>().sessions();
-        let wanted = (self.saved_session(cx))
-            .is_some_and(|saved| all.settings_of(saved).auto_reconnect == Some(true));
+        let wanted = self.own(cx).auto_reconnect == Some(true);
         let now = cx.background_executor().now();
         let wait = self.reconnect.closed(reason, wanted, now);
         if let Some(seconds) = wait.filter(|_| !self.connection.is_local()) {
@@ -1249,11 +1286,9 @@ impl SessionView {
             self.connection = connection;
             self.session.set_idle_text(idle_text.clone());
             self.idle_text = idle_text;
-            if let Some(saved) = saved {
-                let steps = logon_steps(&self.connection, Some(saved), &all.settings_of(saved), cx);
-                self.session.set_logon(steps);
-            }
         }
+        let steps = logon_steps(&self.connection, self.saved.as_deref(), &self.own(cx), cx);
+        self.session.set_logon(steps);
         if self.logs {
             start_log(&self.session, self.labels(cx), cx);
         }
@@ -1516,19 +1551,18 @@ impl SessionView {
 }
 
 /// None without a terminal.
+/// `saved` is the ID of the saved session, if it is one.
 fn logon_steps(
     connection: &Connection,
-    saved: Option<&SavedSession>,
+    saved: Option<&str>,
     settings: &SessionSettings,
     cx: &App,
 ) -> Vec<LogonStep> {
-    match saved.filter(|_| !connection.is_files_only()) {
-        Some(saved) => {
-            let credentials = cx.global::<Logins>().credentials();
-            logon::steps(&saved.id, settings, credentials)
-        }
-        None => vec![],
+    if connection.is_files_only() {
+        return vec![];
     }
+    let id = saved.map_or_else(|| connection.place(), Into::into);
+    logon::steps(&id, settings, cx.global::<Logins>().credentials())
 }
 
 fn logon_refused(sent: Vec<LogonSecret>, cx: &mut App) {
@@ -1759,7 +1793,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             user: Some(USER.into()),
-            kind: SecretKind::Password,
+            ..Credential::default()
         }
     }
 
@@ -1834,12 +1868,12 @@ mod tests {
         cx.run_until_parked();
         let (tab, cx) = cx.add_window_view(|window, cx| {
             let all = cx.global::<Saved>().sessions().clone();
-            let (connection, _) = Connection::from_saved(&last, &all).unwrap();
+            let opening = Opening::saved(&last, &all).unwrap();
             let size = Size {
                 columns: 80,
                 rows: 24,
             };
-            Tab(SessionView::open(connection, None, Some(&last), size, window, cx).unwrap())
+            Tab(SessionView::open(opening, size, window, cx).unwrap())
         });
         (tab.read_with(cx, |tab, _| tab.0.clone()), keychain, cx)
     }

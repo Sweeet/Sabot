@@ -18,6 +18,7 @@ fn keeps_what_is_saved_and_what_was_written_by_hand() {
         name: "My \"key\"".into(),
         user: None,
         kind: SecretKind::Passphrase,
+        allowed: vec!["192.0.2.1:22".into()],
     };
     for credential in [&lab, &key] {
         file.change(|all| all.put(credential.clone())).unwrap();

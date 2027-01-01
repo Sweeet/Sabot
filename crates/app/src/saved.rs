@@ -128,6 +128,20 @@ async fn save(cx: &mut AsyncApp) {
     }
 }
 
+/// Who uses something, as the start of a sentence, such as "2 sessions and one template". `None` if
+/// nobody does.
+pub fn users(sessions: usize, templates: usize) -> Option<String> {
+    let count = |number: usize, what: &str| match number {
+        0 => None,
+        1 => Some(format!("one {what}")),
+        number => Some(format!("{number} {what}s")),
+    };
+    let both = [count(sessions, "session"), count(templates, "template")];
+    let text = both.into_iter().flatten().collect::<Vec<_>>().join(" and ");
+    let first = text.chars().next()?;
+    Some(first.to_uppercase().chain(text.chars().skip(1)).collect())
+}
+
 pub fn show_problem(problem: String, cx: &mut App) {
     cx.update_global(|saved: &mut Saved, _| saved.problem = Some(problem.into()));
 }

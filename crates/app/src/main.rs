@@ -22,6 +22,7 @@ mod jump_picker;
 mod keys;
 mod logins;
 mod logon;
+mod opening;
 mod panel;
 mod paste;
 mod preferences;
@@ -44,6 +45,8 @@ mod speed;
 #[path = "../../engine/tests/common/ssh_server.rs"]
 mod ssh_server;
 mod step_rows;
+mod template_list;
+mod template_picker;
 mod terminal_view;
 mod text_file;
 mod theme;

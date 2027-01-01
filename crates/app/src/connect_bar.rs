@@ -13,7 +13,11 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, MoveDown, MoveUp},
 };
 
-use crate::connection::{Connection, Protocol, Settings};
+use settings::{Credentials, Protocol, SessionSettings, Sessions};
+
+use crate::logins::Logins;
+use crate::opening::Opening;
+use crate::saved::Saved;
 use crate::session_tree::SessionTree;
 use crate::theme::TEXT_SIZE;
 use crate::tree::{Found, Tree};
@@ -26,7 +30,7 @@ const MOST_SESSIONS: usize = 8;
 pub enum ConnectBarEvent {
     /// Connect to the session with this ID.
     Open(SharedString),
-    Connect(Box<Connection>),
+    Connect(Box<Opening>),
     /// Show Quick Connect, with what was typed as the address.
     QuickConnect(SharedString),
     /// The user went here, by key or by mouse.
@@ -40,7 +44,8 @@ impl EventEmitter<ConnectBarEvent> for ConnectBar {}
 #[derive(Clone)]
 enum Choice {
     Session(Found),
-    Address(Box<Connection>, &'static str),
+    /// With the name of the template that it uses, if the user made one the default.
+    Address(Box<Opening>, &'static str, Option<String>),
     QuickConnect,
 }
 
@@ -107,7 +112,10 @@ impl ConnectBar {
     }
 
     fn find(&mut self, cx: &mut Context<Self>) {
-        self.choices = choices(self.sessions.read(cx).tree(), &self.typed);
+        let all = cx.global::<Saved>().sessions();
+        let credentials = cx.global::<Logins>().credentials();
+        let tree = self.sessions.read(cx).tree();
+        self.choices = choices(tree, &self.typed, all, credentials);
         self.selected = self.selected.min(self.choices.len() - 1);
         cx.notify();
     }
@@ -125,7 +133,7 @@ impl ConnectBar {
         };
         cx.emit(match choice {
             Choice::Session(found) => ConnectBarEvent::Open(found.id),
-            Choice::Address(connection, _) => ConnectBarEvent::Connect(connection),
+            Choice::Address(opening, ..) => ConnectBarEvent::Connect(opening),
             Choice::QuickConnect => ConnectBarEvent::QuickConnect(self.typed.clone()),
         });
         self.clear(window, cx);
@@ -160,13 +168,15 @@ impl ConnectBar {
                 };
                 (found.name.clone(), detail, found.label)
             }
-            Choice::Address(connection, label) => {
-                let address = connection.address().unwrap_or_default();
-                (format!("Connect to {address}").into(), "".into(), *label)
+            Choice::Address(opening, label, template) => {
+                let address = opening.connection.address().unwrap_or_default();
+                let template = template.as_ref().map(|name| format!("with {name}"));
+                let name = format!("Connect to {address}").into();
+                (name, template.unwrap_or_default().into(), *label)
             }
             Choice::QuickConnect => (
                 "Quick Connect".into(),
-                "All settings, serial ports and local shells".into(),
+                "Templates, serial ports and local shells".into(),
                 "",
             ),
         };
@@ -227,20 +237,33 @@ impl ConnectBar {
 }
 
 /// What can be done with the text, best first. Quick Connect is always the last one.
-fn choices(tree: &Tree, typed: &str) -> Vec<Choice> {
+fn choices(tree: &Tree, typed: &str, all: &Sessions, credentials: &Credentials) -> Vec<Choice> {
     let typed = typed.trim();
     if typed.is_empty() {
         return vec![Choice::QuickConnect];
     }
     let found = tree.find(typed, MOST_SESSIONS);
-    let addresses = [(Protocol::Ssh, "SSH"), (Protocol::Telnet, "Telnet")];
-    let addresses = addresses.into_iter().filter_map(|(protocol, label)| {
-        let settings = Settings {
-            protocol,
-            ..Settings::default()
+    // The default template counts here too, for its own protocol.
+    let template = all.default_template();
+    let usual = template.settings.protocol.unwrap_or_default();
+    let mut protocols = [(Protocol::Ssh, "SSH"), (Protocol::Telnet, "Telnet")];
+    if usual == Protocol::Telnet {
+        protocols.reverse();
+    }
+    let addresses = protocols.into_iter().filter_map(|(protocol, label)| {
+        let (settings, name) = match protocol == usual {
+            true => {
+                let name = template.default.then(|| template.name.clone());
+                (template.settings.clone(), name)
+            }
+            false => (SessionSettings::default(), None),
         };
-        let connection = settings.connect_to(typed).ok()?;
-        Some(Choice::Address(Box::new(connection), label))
+        let settings = SessionSettings {
+            protocol: Some(protocol),
+            ..settings
+        };
+        let opening = Opening::unsaved(settings, typed, all, credentials).ok()?;
+        Some(Choice::Address(Box::new(opening), label, name))
     });
     // Otherwise Enter after 192.0.2.1 would open a session for 192.0.2.10.
     let address_first = is_surely_address(typed) && !found.first().is_some_and(|best| best.exact);
@@ -304,11 +327,15 @@ impl Render for ConnectBar {
 
 #[cfg(test)]
 mod tests {
-    use settings::{Folder, SavedSession, Sessions};
+    use settings::{Folder, SavedSession, Template};
 
     use super::*;
 
     fn shown(typed: &str) -> Vec<String> {
+        shown_with(vec![], typed)
+    }
+
+    fn shown_with(templates: Vec<Template>, typed: &str) -> Vec<String> {
         let session = |name: &str, address: &str, folder: Option<&str>| SavedSession {
             id: name.into(),
             name: name.into(),
@@ -323,7 +350,7 @@ mod tests {
             session("switch", "192.0.2.4", Some("lab")),
         ];
         sessions.extend((0..20).map(|index| session(&format!("host{index}"), "unused", None)));
-        let tree = Tree::new(&Sessions {
+        let all = Sessions {
             folders: vec![Folder {
                 id: "lab".into(),
                 name: "Lab".into(),
@@ -331,12 +358,15 @@ mod tests {
                 ..Default::default()
             }],
             sessions,
-        });
-        let choices = choices(&tree, typed);
+            templates,
+        };
+        let choices = choices(&Tree::new(&all), typed, &all, &Credentials::default());
         let describe = |choice: Choice| match choice {
             Choice::Session(found) => found.name.to_string(),
-            Choice::Address(connection, label) => {
-                format!("{label} {}", connection.address().unwrap())
+            Choice::Address(opening, label, template) => {
+                let address = opening.connection.address().unwrap();
+                let template = template.map_or(String::new(), |name| format!(" with {name}"));
+                format!("{label} {address}{template}")
             }
             Choice::QuickConnect => "more".into(),
         };
@@ -371,5 +401,27 @@ mod tests {
         );
         assert_eq!(shown("admin@device:830"), ["SSH admin@device:830", "more"]);
         assert_eq!(shown("host").len(), MOST_SESSIONS + 3);
+    }
+
+    #[test]
+    fn the_default_template_is_used_for_an_address() {
+        let mut template = Template {
+            id: "tl1".into(),
+            name: "TL1".into(),
+            settings: SessionSettings {
+                protocol: Some(Protocol::Telnet),
+                port: Some(3083),
+                ..SessionSettings::default()
+            },
+            ..Template::default()
+        };
+        let shown = |template: &Template| shown_with(vec![template.clone()], "192.0.2.77");
+        let plain = ["SSH 192.0.2.77", "Telnet 192.0.2.77", "more"];
+        assert_eq!(shown(&template), plain);
+        template.default = true;
+        assert_eq!(
+            shown(&template),
+            ["Telnet 192.0.2.77:3083 with TL1", "SSH 192.0.2.77", "more"]
+        );
     }
 }
