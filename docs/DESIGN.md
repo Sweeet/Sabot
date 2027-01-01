@@ -61,8 +61,8 @@ Built in task 1.12. They are in a strip along the bottom of the terminal.
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
-- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel.
-- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds.
+- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, a check box to wait for a prompt after each line, Paste and Cancel.
+- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds, and says so if the next line waits for a prompt.
 
 ## Find
 

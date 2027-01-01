@@ -1,15 +1,19 @@
 //! The session worker: one thread that owns the terminal, so nothing else needs a lock on it.
 
+use std::collections::VecDeque;
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until};
 
 use crate::echo::{LocalEcho, Typed};
+use crate::expect::{Expect, Heard, Listener};
 use crate::log::{CreateLog, Log, LogStatus, News, next_news};
 use crate::paste::{Pace, Paste, PasteDelays, Pastes};
 use crate::{
@@ -32,7 +36,7 @@ const SEARCH_SLICE: Duration = Duration::from_millis(2);
 /// A search that is done sooner isn't announced, so that nothing flickers.
 const LONG_SEARCH: Duration = Duration::from_millis(300);
 
-type Subscriber = mpsc::Sender<Arc<[u8]>>;
+type Subscriber = mpsc::Sender<Heard>;
 
 pub(crate) enum Command {
     Resize(Size),
@@ -41,6 +45,7 @@ pub(crate) enum Command {
     SetAnswerback(Vec<u8>),
     SetScrollOnOutput(bool),
     Subscribe(Subscriber),
+    Expect(Listener),
     Answer(u64, Answer),
     SetLocalEcho(LocalEcho),
     /// Something typed, to show it.
@@ -152,11 +157,14 @@ pub(crate) struct Worker {
     typed: Typed,
     pastes: Pastes,
     pace: Pace,
+    /// Finds the prompts that pastes wait for, while it isn't in `pace`.
+    prompts: Option<Expect>,
+    searches: Handle,
     /// When to say that the search is still going on.
     announce_search_at: Option<Instant>,
     subscribers: Vec<Subscriber>,
     /// Subscribers that had no room for the latest output. No more is read until they take it.
-    undelivered: Vec<(Subscriber, Arc<[u8]>)>,
+    undelivered: VecDeque<(Subscriber, Heard)>,
     /// Can still be finishing after it was stopped.
     log: Option<Log>,
     /// Starts once the device prints something or is ready.
@@ -187,6 +195,7 @@ impl Worker {
         commands: mpsc::UnboundedReceiver<Command>,
         subscribers: Vec<Subscriber>,
         publisher: Publisher,
+        searches: Handle,
     ) -> Self {
         Self {
             terminal,
@@ -202,9 +211,11 @@ impl Worker {
             typed: Typed::default(),
             pastes: Pastes::default(),
             pace: Pace::default(),
+            prompts: None,
+            searches,
             announce_search_at: None,
             subscribers,
-            undelivered: Vec::new(),
+            undelivered: VecDeque::new(),
             log: None,
             waiting_log: None,
             publisher,
@@ -272,8 +283,9 @@ impl Worker {
                     Some(command) => self.handle_commands(command),
                     None => break,
                 },
-                delay = self.pace.piece_sent() => {
+                (delay, prompts) = self.pace.ready() => {
                     self.pace = Pace::Until(Instant::now() + delay);
+                    self.prompts = prompts.or(self.prompts.take());
                 }
                 () = no_longer_asked(&mut self.asking) => {
                     self.asking = None;
@@ -353,9 +365,11 @@ impl Worker {
                 if let Some(connection) = &self.connection {
                     connection.size.send_replace(window_size(size));
                 }
+                let row = self.terminal.cursor_row();
                 if let Some(log) = &self.log {
-                    log.resize(size, self.terminal.cursor_row());
+                    log.resize(size, row);
                 }
+                self.deliver(|| Heard::Resize(size, row));
                 self.mark_changed();
             }
             Command::Scroll(scroll) => {
@@ -374,6 +388,7 @@ impl Worker {
                     self.subscribers.push(subscriber);
                 }
             }
+            Command::Expect(listener) => self.listen(listener),
             Command::Answer(id, answer) => {
                 if let Some((_, sender)) = self.asking.take_if(|(asked, _)| *asked == id) {
                     self.publisher.question(None);
@@ -469,7 +484,7 @@ impl Worker {
                 if let Some(log) = &self.log {
                     log.output(bytes.clone());
                 }
-                self.deliver(bytes);
+                self.deliver(|| Heard::Output(bytes.clone()));
             }
             Event::Closed(reason) => self.close(reason),
         }
@@ -558,6 +573,14 @@ impl Worker {
             self.end_pastes();
             return;
         };
+        // From before it is sent, so that a quick answer isn't missed.
+        let prompts = piece.prompt.then(|| {
+            self.prompts.take().unwrap_or_else(|| {
+                let (prompts, listener) = Expect::new(&self.searches);
+                self.listen(listener);
+                prompts
+            })
+        });
         let view = &self.publisher.view;
         if view.echoes.load(Ordering::Relaxed) {
             let log = self.log.as_ref();
@@ -571,7 +594,11 @@ impl Worker {
             let _ = connection.input.send(Input::Bytes(piece.bytes));
             let _ = connection.input.send(Input::Report(sent.clone()));
         }
-        self.pace = Pace::Sending(sent, piece.delay);
+        self.pace = Pace::Sending {
+            sent,
+            delay: piece.delay,
+            prompts,
+        };
         self.publisher.paste(&self.pastes);
     }
 
@@ -588,6 +615,7 @@ impl Worker {
         let ended = self.pastes.count();
         self.pastes = Pastes::default();
         self.pace = Pace::NotPasting;
+        self.prompts = None;
         self.publisher
             .view
             .pastes
@@ -667,16 +695,30 @@ impl Worker {
         }
     }
 
-    fn deliver(&mut self, bytes: Arc<[u8]>) {
-        self.subscribers
-            .retain(|subscriber| match subscriber.try_send(bytes.clone()) {
+    /// Without a connection there is no output to come, so this drops the listener.
+    fn listen(&mut self, listener: Listener) {
+        if self.connection.is_some() && listener.text.send(self.terminal.plain_text()).is_ok() {
+            self.subscribers.push(listener.output);
+        }
+    }
+
+    fn deliver(&mut self, heard: impl Fn() -> Heard) {
+        self.subscribers.retain(|subscriber| {
+            let waits = |(other, _): &(Subscriber, _)| other.same_channel(subscriber);
+            // A new size must not overtake the output before it.
+            let sent = match self.undelivered.iter().any(waits) {
+                true => Err(TrySendError::Full(heard())),
+                false => subscriber.try_send(heard()),
+            };
+            match sent {
                 Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(bytes)) => {
-                    self.undelivered.push((subscriber.clone(), bytes));
+                Err(TrySendError::Full(heard)) => {
+                    self.undelivered.push_back((subscriber.clone(), heard));
                     true
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
-            });
+                Err(TrySendError::Closed(_)) => false,
+            }
+        });
     }
 
     /// Closes the connection. The terminal stays, so the last screen can still be scrolled.
@@ -746,15 +788,15 @@ async fn no_longer_asked(asking: &mut Option<(u64, oneshot::Sender<Answer>)>) {
 }
 
 /// Hands one waiting subscriber its output. Losing the race in `select!` loses no output.
-async fn deliver_next(undelivered: &mut Vec<(Subscriber, Arc<[u8]>)>) {
-    let Some((subscriber, bytes)) = undelivered.last() else {
+async fn deliver_next(undelivered: &mut VecDeque<(Subscriber, Heard)>) {
+    let Some((subscriber, _)) = undelivered.front() else {
         return pending().await;
     };
     // An error means the subscriber has gone.
-    if let Ok(permit) = subscriber.reserve().await {
-        permit.send(bytes.clone());
+    let permit = subscriber.clone().reserve_owned().await;
+    if let (Some((_, heard)), Ok(permit)) = (undelivered.pop_front(), permit) {
+        permit.send(heard);
     }
-    undelivered.pop();
 }
 
 pub(crate) fn window_size(size: Size) -> WindowSize {

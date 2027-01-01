@@ -11,6 +11,7 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::ButtonVariants as _,
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 
@@ -18,7 +19,7 @@ use crate::panel::{panel, small_button};
 use crate::theme::{FONT, TEXT_SIZE};
 
 /// A paste that is done sooner doesn't show its progress.
-const SHORT: Duration = Duration::from_millis(300);
+pub const SHORT: Duration = Duration::from_millis(300);
 
 /// How long to wait between characters and lines.
 pub fn delays(settings: &settings::Paste, serial: bool) -> PasteDelays {
@@ -32,6 +33,7 @@ pub fn delays(settings: &settings::Paste, serial: bool) -> PasteDelays {
     PasteDelays {
         character: Duration::from_millis(character),
         line: Duration::from_millis(line),
+        prompt: false,
     }
 }
 
@@ -95,6 +97,8 @@ pub struct PasteForm {
     text: Entity<TextareaState>,
     line_delay: Entity<InputState>,
     character_delay: Entity<InputState>,
+    /// Each line waits for the device's prompt.
+    prompt: bool,
     error: Option<&'static str>,
     /// Has the keyboard first, so that Enter pastes and Escape cancels.
     focus: FocusHandle,
@@ -132,6 +136,7 @@ impl PasteForm {
             text,
             line_delay,
             character_delay,
+            prompt: delays.prompt,
             error: None,
             focus,
             _events: events,
@@ -152,7 +157,11 @@ impl PasteForm {
         };
         cx.emit(PasteFormEvent::Paste {
             text: self.text.read(cx).value().to_string(),
-            delays: PasteDelays { character, line },
+            delays: PasteDelays {
+                character,
+                line,
+                prompt: self.prompt,
+            },
         });
     }
 
@@ -184,6 +193,15 @@ impl Render for PasteForm {
             let input = Input::new(input).xsmall().h(px(24.)).text_size(TEXT_SIZE);
             input.w(px(60.)).aria_label(label)
         };
+        let prompt = Checkbox::new("wait-for-prompt")
+            .label("Wait for a prompt after each line")
+            .checked(self.prompt)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.prompt = *checked;
+                cx.notify();
+            }));
         let theme = cx.theme();
         let error = (self.error).map(|error| div().text_color(theme.danger).child(error));
         let quiet = theme.muted_foreground;
@@ -210,6 +228,8 @@ impl Render for PasteForm {
                     .child(delay(&self.character_delay, "Delay after each character"))
                     .child("ms after each character"),
             )
+            // As wide as its text, so that the focus ring is too.
+            .child(div().flex().child(prompt))
             .children(error)
             .child(
                 div()
@@ -252,7 +272,10 @@ pub fn progress(
     let cancel = small_button("cancel-paste", "Cancel")
         .tab_stop(false)
         .on_click(move |_, _, _| session.cancel_paste());
-    let text = format!("Pasting: {} of {} lines", paste.lines_sent, paste.lines);
+    let mut text = format!("Pasting: {} of {} lines", paste.lines_sent, paste.lines);
+    if paste.waits_for_prompt {
+        text += ". The next one waits for a prompt.";
+    }
     Some(
         div()
             .flex()

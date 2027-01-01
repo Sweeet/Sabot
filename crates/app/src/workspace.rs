@@ -1153,6 +1153,23 @@ mod tests {
         expect(&mut device, "first\rsecond\r");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+
+        // The check box for prompts is above the buttons.
+        cx.simulate_keystrokes(keys);
+        let height = cx.update(|window, _| window.viewport_size().height);
+        cx.simulate_click(point(px(20.), height - px(45.)), Modifiers::none());
+        let paste = match cfg!(target_os = "macos") {
+            true => "cmd-enter",
+            false => "ctrl-enter",
+        };
+        cx.simulate_keystrokes(paste);
+        expect(&mut device, "first\r");
+        device
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        assert!(device.read(&mut [0]).is_err(), "sent too early");
+        device.write_all(b"\r\nr1# ").unwrap();
+        expect(&mut device, "second\r");
     }
 
     /// Waits for the screen of the tab in use.

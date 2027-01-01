@@ -102,6 +102,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 507 | Search a session you have used all day, with plain text and with regex. Use Enter and Shift+Enter to go through the matches | Matches are right, and output carries on meanwhile | 1.8 |
 | 514 | With a command half typed at a device's prompt, clear the screen, finish the command, then scroll up. Try "Clear both" too | The prompt moves to the top and typing goes on there. The old lines are in the history, or gone after "Clear both" | 1.8 |
 | 515 | On Windows, clear the screen in Command Prompt, PowerShell and WSL, then run a few commands | Report where the new output appears. It may land lower than the prompt | 1.8 |
+| 516 | ⚠ Paste 20 or more lines of configuration into a lab device with "Wait for a prompt after each line" on, and no delays. Include a line that the device asks a question about | Each line goes out after the device's prompt, also where the prompt changes between modes. It stops at the question until you answer it. Report prompts that aren't recognized | 2.1 |
 
 ## 600: Each operating system
 

@@ -1,13 +1,15 @@
 //! Sessions and the command API. Never depends on GPUI and works with no window open.
 //!
 //! Everything that drives a session goes through [`Session`]: the window now, and scripts and
-//! workflows later. Nothing here blocks except [`Output::recv`] and [`Changes::changed`], which
-//! are async and run on any executor.
+//! workflows later. Nothing here blocks except [`Output::recv`], [`Changes::changed`] and
+//! [`Expect::wait`], which are async and run on any executor.
 
 mod echo;
+mod expect;
 mod log;
 mod mask;
 mod paste;
+mod tl1;
 mod worker;
 
 use std::fmt;
@@ -17,11 +19,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use echo::LocalEcho;
+pub use expect::{Expect, Expected, Matched, NoMatch};
 pub use log::{LogFile, LogStatus, logs_finished};
 pub use paste::{PasteDelays, PasteProgress};
+pub use tl1::{Tl1Code, Tl1Reply};
 pub use transport::{
     Agent, AlgorithmKind, AlgorithmLists, Answer, CloseReason, DataBits, Enter, Event, FlowControl,
     HostKeyChange, Input, InstalledShell, InvalidAddress, InvalidTelnetAddress, KeyInfo,
@@ -36,6 +41,7 @@ pub use vt::{
     Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline, create_terminal,
 };
 
+use expect::Heard;
 use paste::{PIECE, Paste};
 use worker::{Command, Worker};
 
@@ -109,6 +115,8 @@ pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
     view: Arc<View>,
     changes: watch::Receiver<()>,
+    /// Where output is searched.
+    searches: Handle,
 }
 
 /// What the worker last published. Swapped whole, so readers never wait on a lock.
@@ -171,7 +179,7 @@ impl Session {
         transport: Box<dyn Transport>,
         size: Size,
         create_terminal: impl FnOnce(Size) -> Box<dyn Terminal> + Send + 'static,
-        subscribers: Vec<mpsc::Sender<Arc<[u8]>>>,
+        subscribers: Vec<mpsc::Sender<Heard>>,
     ) -> io::Result<Self> {
         let size = usable(size);
         let (commands, worker_commands) = mpsc::unbounded_channel();
@@ -199,6 +207,8 @@ impl Session {
             last_input: AtomicU64::new(0),
         });
 
+        let searches = expect::runtime()?;
+        let worker_searches = searches.clone();
         let publisher = worker::Publisher::new(view.clone(), changed);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -212,6 +222,7 @@ impl Session {
                     worker_commands,
                     subscribers,
                     publisher,
+                    worker_searches,
                 );
                 worker.connect(transport, link_input);
                 runtime.block_on(worker.run());
@@ -220,6 +231,7 @@ impl Session {
             commands,
             view,
             changes,
+            searches,
         })
     }
 
@@ -253,7 +265,8 @@ impl Session {
     /// Sends text as if it was typed, with every line break as Enter and without other control
     /// characters. A paste waits for the ones before it.
     pub fn paste(&self, text: &str, delays: PasteDelays) -> Result<(), SessionClosed> {
-        let bracketed = self.screen().modes.bracketed_paste;
+        // Otherwise a shell would wait for the whole text before it shows a prompt.
+        let bracketed = self.screen().modes.bracketed_paste && !delays.prompt;
         // A short one goes straight to the writer, so that Enter pressed next can't overtake it.
         if text.len() <= PIECE
             && self.view.pastes.load(Ordering::Relaxed) == 0
@@ -452,6 +465,16 @@ impl Session {
         output
     }
 
+    /// Waits for things in the output from now on. Call it before sending what the device is to
+    /// answer, so that a quick answer isn't missed. Use a new one to forget what came before.
+    ///
+    /// It ends with the connection, and [`Session::connect_again`] needs another.
+    pub fn expect(&self) -> Expect {
+        let (expect, listener) = Expect::new(&self.searches);
+        self.command(Command::Expect(listener));
+        expect
+    }
+
     /// Closes the connection. The last screen and the history stay until the handle is dropped.
     pub fn close(&self) {
         self.command(Command::Close);
@@ -478,16 +501,20 @@ impl Changes {
 ///
 /// Nothing is ever skipped, so a reader that stops reading makes the device wait. Drop it when
 /// it is no longer needed.
-pub struct Output(mpsc::Receiver<Arc<[u8]>>);
+pub struct Output(mpsc::Receiver<Heard>);
 
 impl Output {
     /// Returns `None` once the session has closed and everything has been read.
     pub async fn recv(&mut self) -> Option<Arc<[u8]>> {
-        self.0.recv().await
+        loop {
+            if let Heard::Output(bytes) = self.0.recv().await? {
+                return Some(bytes);
+            }
+        }
     }
 }
 
-fn output_channel() -> (mpsc::Sender<Arc<[u8]>>, Output) {
+fn output_channel() -> (mpsc::Sender<Heard>, Output) {
     let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
     (sender, Output(receiver))
 }
