@@ -7,7 +7,7 @@ use engine::{Highlight, HighlightColor, Highlights, Rgb};
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
 use settings::{Color, Find, Keys, Log, SessionSettings, Settings, SettingsFile, Terminal, Web};
 
-use crate::{logins, saved};
+use crate::{library, logins, saved};
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -294,6 +294,23 @@ pub fn open_credentials_file(cx: &mut App) {
     if let Some(path) = logins::path(cx) {
         open_in_editor(&path, cx);
     }
+}
+
+/// Creates the file first if needed, with the starter sets.
+pub fn open_commands_file(cx: &mut App) {
+    let Some(file) = library::file(cx) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let created = file.clone();
+        let creating = async move { created.create() };
+        let result = cx.background_executor().spawn(creating).await;
+        cx.update(|cx| match result {
+            Ok(()) => open_in_editor(file.path(), cx),
+            Err(error) => show_problem(error, cx),
+        });
+    })
+    .detach();
 }
 
 fn open_in_editor(path: &Path, cx: &mut App) {

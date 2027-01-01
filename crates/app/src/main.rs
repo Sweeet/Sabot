@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod boxes;
+mod button_bar;
+mod button_form;
+mod command_form;
+mod command_list;
 mod connect_bar;
 mod connection;
 mod connection_log;
@@ -20,6 +24,7 @@ mod icons;
 mod import_panel;
 mod jump_picker;
 mod keys;
+mod library;
 mod logins;
 mod logon;
 mod mark;
@@ -101,6 +106,7 @@ fn main() -> ExitCode {
                 window_state::load(cx).await;
                 saved::load(cx).await;
                 logins::load(cx).await;
+                library::load(cx).await;
                 cx.update(|cx| open_window(connection, smoke_test, cx));
             })
             .detach();

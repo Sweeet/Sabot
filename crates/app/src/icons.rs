@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 use gpui_kit::assets::Assets;
 
-gpui_kit::assets::icon_assets!(Others, [KeyRound]);
+gpui_kit::assets::icon_assets!(Others, [KeyRound, SquareMenu]);
 
 /// The signs of marked sessions. They are filled, so that they can be seen when they are small.
 pub const TRIANGLE: &str = "marks/triangle.svg";
@@ -52,7 +52,7 @@ mod tests {
         for path in [TRIANGLE, FLAG] {
             assert!(Icons.load(path).unwrap().is_some(), "{path}");
         }
-        for icon in [IconName::KeyRound, IconName::Settings] {
+        for icon in [IconName::KeyRound, IconName::SquareMenu, IconName::Settings] {
             let path = icon.path();
             assert!(Icons.load(&path).unwrap().is_some(), "{path}");
         }

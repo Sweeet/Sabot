@@ -22,8 +22,12 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::{Mark, SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
+use settings::{
+    ButtonSet, CommandPiece, CommandText, Mark, SavedCommand, SavedForward, SavedSession,
+    SecretKind, SessionSettings, Settings,
+};
 
+use crate::command_form::{CommandForm, CommandFormEvent};
 use crate::connection::Connection;
 use crate::connection_log;
 use crate::file_names::Labels;
@@ -32,6 +36,7 @@ use crate::find::{FindBar, FindClosed};
 use crate::findable::Findable as _;
 use crate::forwards;
 use crate::keys;
+use crate::library;
 use crate::logins::{self, Asked, Logins};
 use crate::logon;
 use crate::mark;
@@ -73,6 +78,12 @@ pub struct SessionView {
     form: Option<Entity<QuestionForm>>,
     login: Login,
     paste_form: Option<Entity<PasteForm>>,
+    /// A saved command that asks something first.
+    command_form: Option<Entity<CommandForm>>,
+    /// The ID of the button set that the user picked for this tab.
+    picked_set: Option<String>,
+    /// For the next command with a tag in it.
+    next_tag: u32,
     find: Option<Entity<FindBar>>,
     /// What was looked for last.
     pattern: Pattern,
@@ -175,6 +186,9 @@ struct LogonSecret {
     /// Kept until the app closes if it is right.
     keep: Option<Secret>,
 }
+
+/// Devices count their own messages from low numbers.
+const FIRST_TAG: u32 = 101;
 
 /// A device that hangs up so soon after a password didn't like it.
 const LOGON_REFUSED: Duration = Duration::from_secs(10);
@@ -309,6 +323,9 @@ impl SessionView {
             paste_delays: None,
             show_pasting: None,
             paste_form: None,
+            command_form: None,
+            picked_set: None,
+            next_tag: FIRST_TAG,
             find: None,
             pattern: Pattern::default(),
             pasting: None,
@@ -800,6 +817,71 @@ impl SessionView {
         let _ = self.session.paste(text, self.paste_delays(cx));
     }
 
+    /// The button set that was picked for the tab, or else the one in its settings. One that was
+    /// deleted counts as none.
+    pub fn button_set<'a>(&self, cx: &'a App) -> Option<&'a ButtonSet> {
+        let all = library::get(cx);
+        let picked = self.picked_set.as_deref().and_then(|id| all.set(id));
+        picked.or_else(|| all.set(self.own.button_set.as_deref()?))
+    }
+
+    pub fn pick_button_set(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.picked_set = Some(id.into());
+        cx.notify();
+    }
+
+    /// Whether keys go to the terminal now.
+    pub fn takes_keys(&self, window: &Window, cx: &App) -> bool {
+        self.terminal.read(cx).takes_keys(window)
+    }
+
+    /// Sends a saved command, or asks for its values first.
+    pub fn run_command(
+        &mut self,
+        command: &SavedCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = command.text().filter(|_| self.is_open()) else {
+            return;
+        };
+        if !command.confirm && text.asks().is_empty() {
+            self.send_command(&text, &[], cx);
+            return;
+        }
+        let form = {
+            let (command, text) = (command.clone(), text.clone());
+            cx.new(|cx| CommandForm::new(command, text, window, cx))
+        };
+        let focus = form.read(cx).first_focus(cx);
+        match self.in_use {
+            true => focus.focus(window, cx),
+            false => self.focused = Some(focus),
+        }
+        // It lives as long as the form.
+        cx.subscribe_in(&form, window, move |this, _, event, window, cx| {
+            if let CommandFormEvent::Send(answers) = event {
+                this.send_command(&text, answers, cx);
+            }
+            this.command_form = None;
+            this.give_to_terminal(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.command_form = Some(form);
+        cx.notify();
+    }
+
+    fn send_command(&mut self, text: &CommandText, answers: &[(String, String)], cx: &App) {
+        let parts = library::fill(text, answers, self.next_tag);
+        if text.0.contains(&CommandPiece::Tag) {
+            self.next_tag += 1;
+        }
+        self.terminal.read(cx).show_newest();
+        // This fails only when the session has closed, and then the window says so.
+        let _ = self.session.type_command(parts, self.paste_delays(cx));
+    }
+
     fn current_tab_status(&self) -> TabStatus {
         match *self.status {
             Status::Closed(_) => TabStatus::Closed,
@@ -869,7 +951,9 @@ impl SessionView {
         }
         // Its text has nowhere to go.
         let closed = matches!(*self.status, Status::Closed(_));
-        if closed && self.paste_form.take().is_some() {
+        let had_form =
+            closed && (self.paste_form.take().is_some() | self.command_form.take().is_some());
+        if had_form {
             self.give_to_terminal(window, cx);
             cx.notify();
         }
@@ -1350,6 +1434,9 @@ impl SessionView {
 
     fn strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(form) = &self.form {
+            return Some(form.clone().into_any_element());
+        }
+        if let Some(form) = &self.command_form {
             return Some(form.clone().into_any_element());
         }
         if let Some(form) = &self.paste_form {
@@ -1875,6 +1962,7 @@ mod tests {
             crate::theme::init(cx);
             crate::terminal_view::init(cx);
             saved::change(move |all| all.sessions.clone_from(&sessions), cx);
+            cx.set_global(library::Library::default());
             let mut keychain = logins::set_fake(None, cx);
             for (id, password) in passwords {
                 if let Some(password) = password {

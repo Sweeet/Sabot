@@ -333,3 +333,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A template can keep or drop the saved login** when it is made from a session. The app asks, because a template goes to any address.
 - **Exports leave templates out,** and an import says how many it skipped. An export is for handing devices to somebody else.
 - **Logon steps now also run without a saved session,** when the template has some.
+
+**48. How saved commands, buttons and keys work (2027-01-01).** Choices made while building task 3.2, beyond the M3 spec:
+
+- **A key belongs to a command, not to a list of keys.** There is one thing to edit, and the button's tooltip shows its key. By default it works only where the button set has the command, so F5 can differ between kinds of device.
+- **The app's own shortcuts can't be taken.** A command that replaced "Copy" or "New tab" would be hard to find again.
+- **A command with a value or a question shows all of what it will send** before it goes out. Values lose their control characters, so a pasted one can't press Enter.
+- **Commands are typed like pasted text,** with the tab's delays, because slow consoles lose characters either way.
+- **App actions never ask twice.** "Ask before sending" is only for text, because the actions that do harm already ask.
+- **Tags for TL1 count up from 101 in each tab,** apart from the low numbers that people type.
+- **The starter sets are in the app until something changes.** A new version can improve them for everybody who hasn't made their own.
+- **Passwords don't belong in commands.** The file is plain text, and logon steps use the keychain.

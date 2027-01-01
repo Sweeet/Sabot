@@ -650,6 +650,14 @@ impl LibraryFile {
         }
     }
 
+    /// Writes a file with the starter sets, unless there is a file already.
+    pub fn create(&self) -> Result<(), String> {
+        match self.0.text()? {
+            Some(_) => Ok(()),
+            None => self.0.write(STARTER),
+        }
+    }
+
     /// Changes what is in the file now, and returns all of it. Comments and every entry that stays
     /// the same are kept as they are. A file with a mistake in it is left alone.
     pub fn change(&self, change: impl FnOnce(&mut Library)) -> Result<Library, String> {

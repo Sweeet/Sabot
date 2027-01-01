@@ -30,6 +30,7 @@ use settings::{
 use crate::connection::{AddressParts, Connection, Settings};
 use crate::form_values::{Edit, Editing, Source, Values};
 use crate::jump_picker::{JumpPicker, JumpPickerEvent};
+use crate::library;
 use crate::logins::Logins;
 use crate::mark;
 use crate::opening::{Opening, log_in_as};
@@ -1103,6 +1104,47 @@ impl QuickConnect {
         credential_menu("credential", label, vec![("None", none)], choose)
     }
 
+    /// A menu with the sets of buttons and keys.
+    fn button_sets(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let all = library::get(cx);
+        let label = match self.values.shown().button_set.as_deref() {
+            _ if self.values.is_several(Setting::ButtonSet) => "Several values".into(),
+            None | Some("") => "The default one".into(),
+            Some(id) => match all.set(id) {
+                Some(set) => set.name.clone(),
+                None => "Deleted".into(),
+            },
+        };
+        let first = (self.none_is_a_choice(Setting::ButtonSet)).then(String::new);
+        let this = cx.weak_entity();
+        Button::new("button-set")
+            .label(label)
+            .dropdown_caret(true)
+            .xsmall()
+            .h(px(22.))
+            .px_2()
+            .dropdown_menu(move |menu, _, cx| {
+                let item = |label: String, button_set: Option<String>| {
+                    let chosen = SessionSettings {
+                        button_set,
+                        ..SessionSettings::default()
+                    };
+                    let this = this.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        // This fails when the form has closed.
+                        let _ = this.update(cx, |this, cx| {
+                            this.set(Setting::ButtonSet, &chosen, window, cx);
+                        });
+                    })
+                };
+                let menu = menu.scrollable(true).max_h(px(320.));
+                let menu = menu.item(item("The default one".into(), first.clone()));
+                (library::get(cx).sets.iter()).fold(menu, |menu, set| {
+                    menu.item(item(set.name.clone(), Some(set.id.clone())))
+                })
+            })
+    }
+
     /// The saved session to go through, and a box to find another one.
     fn jump_host_row(&self, cx: &mut Context<Self>) -> Div {
         if let Some((picker, _)) = &self.picking {
@@ -1380,6 +1422,7 @@ impl QuickConnect {
                 .child(self.field(setting, label).w(px(190.)));
             self.setting_row(label, setting, field, cx)
         };
+        let button_set = self.button_sets(cx).into_any_element();
         let mut rows = Vec::from(self.mark_rows(cx));
         rows.extend([
             self.typed_row("Font", Setting::Font, None, cx),
@@ -1387,6 +1430,7 @@ impl QuickConnect {
             color("Background", Setting::Background, cx),
             color("Text color", Setting::Text, cx),
             color("Cursor", Setting::Cursor, cx),
+            self.setting_row("Button set", Setting::ButtonSet, button_set, cx),
             self.setting_row("Backspace", Setting::Backspace, backspace, cx),
             self.typed_row("Paste delay", Setting::PasteCharacterDelay, Some(80.), cx),
             row("", cx).child(hint("Milliseconds after each character.", cx)),

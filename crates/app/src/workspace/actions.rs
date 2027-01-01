@@ -64,6 +64,8 @@ pub enum AppAction {
     Quit,
     ToggleSidebar,
     ToggleFiles,
+    ToggleCommands,
+    ToggleButtonBar,
     OnlyTerminals,
     FullScreen,
     NextTab,
@@ -152,6 +154,13 @@ const KEYS: &[(&str, AppAction)] = &[
     ("ctrl-f6", AppAction::NextGroup),
 ];
 
+/// The terminal handles these itself.
+const IN_TERMINAL: &[(&str, AppAction)] = &[
+    (shift_key!("c"), AppAction::Copy),
+    (shift_key!("v"), AppAction::Paste),
+    (shift_key!("b"), AppAction::SendBreak),
+];
+
 /// Alt and a number, because devices use Ctrl+Shift+6, and Ctrl+Alt types characters on many
 /// keyboards.
 const NUMBER_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
@@ -163,6 +172,167 @@ const NUMBER_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
         "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
     ]
 };
+
+/// What a user's own button or key can do: the name in the commands file, which must never change,
+/// and what the user picks it by.
+pub const NAMED: &[(&str, &str, AppAction)] = &[
+    ("reconnect", "Reconnect", AppAction::Reconnect(Tabs::This)),
+    (
+        "disconnect",
+        "Disconnect",
+        AppAction::Disconnect(Tabs::This),
+    ),
+    ("clone_tab", "Clone tab", AppAction::CloneTab),
+    ("rename_tab", "Rename tab", AppAction::RenameTab),
+    ("close_tab", "Close tab", AppAction::Close(Tabs::This)),
+    (
+        "save_output",
+        "Save output to file",
+        AppAction::SaveOutput(Tabs::This),
+    ),
+    ("toggle_log", "Start or stop logging", AppAction::ToggleLog),
+    (
+        "open_log_folder",
+        "Open log folder",
+        AppAction::OpenLogFolder,
+    ),
+    (
+        "split_right",
+        "Split right",
+        AppAction::Split(Axis::Horizontal),
+    ),
+    ("split_down", "Split down", AppAction::Split(Axis::Vertical)),
+    (
+        "reconnect_all",
+        "Reconnect all disconnected",
+        AppAction::Reconnect(Tabs::All),
+    ),
+    (
+        "disconnect_all",
+        "Disconnect all connected",
+        AppAction::Disconnect(Tabs::All),
+    ),
+    (
+        "close_disconnected",
+        "Close all disconnected tabs",
+        AppAction::CloseDisconnected(Tabs::All),
+    ),
+    (
+        "save_all_output",
+        "Save output of all tabs",
+        AppAction::SaveOutput(Tabs::All),
+    ),
+    (
+        "reconnect_group",
+        "Reconnect this tab group",
+        AppAction::Reconnect(Tabs::Group),
+    ),
+    (
+        "disconnect_group",
+        "Disconnect this tab group",
+        AppAction::Disconnect(Tabs::Group),
+    ),
+    (
+        "close_disconnected_group",
+        "Close disconnected tabs of this group",
+        AppAction::CloseDisconnected(Tabs::Group),
+    ),
+    (
+        "save_group_output",
+        "Save output of this tab group",
+        AppAction::SaveOutput(Tabs::Group),
+    ),
+    (
+        "close_group",
+        "Close this tab group",
+        AppAction::Close(Tabs::Group),
+    ),
+    (
+        "disconnect_others",
+        "Disconnect other tabs",
+        AppAction::Disconnect(Tabs::Others),
+    ),
+    (
+        "disconnect_left",
+        "Disconnect tabs to the left",
+        AppAction::Disconnect(Tabs::Left),
+    ),
+    (
+        "disconnect_right",
+        "Disconnect tabs to the right",
+        AppAction::Disconnect(Tabs::Right),
+    ),
+    (
+        "close_others",
+        "Close other tabs",
+        AppAction::Close(Tabs::Others),
+    ),
+    (
+        "close_left",
+        "Close tabs to the left",
+        AppAction::Close(Tabs::Left),
+    ),
+    (
+        "close_right",
+        "Close tabs to the right",
+        AppAction::Close(Tabs::Right),
+    ),
+    ("copy", "Copy", AppAction::Copy),
+    ("paste", "Paste", AppAction::Paste),
+    ("select_all", "Select all", AppAction::SelectAll),
+    ("copy_all", "Select all and copy", AppAction::CopyAll),
+    ("find", "Find", AppAction::Find),
+    ("search_web", "Search the web", AppAction::SearchWeb),
+    (
+        "clear_screen",
+        "Clear screen",
+        AppAction::Clear(Clear::Screen),
+    ),
+    (
+        "clear_scrollback",
+        "Clear scrollback",
+        AppAction::Clear(Clear::History),
+    ),
+    (
+        "clear_both",
+        "Clear screen and scrollback",
+        AppAction::Clear(Clear::Both),
+    ),
+    ("send_text_file", "Send text file", AppAction::SendTextFile),
+    ("send_break", "Send break", AppAction::SendBreak),
+    ("reset_terminal", "Reset terminal", AppAction::Reset),
+    ("open_files", "Files of the device", AppAction::ToggleFiles),
+    (
+        "open_web_page",
+        "Open web page of this device",
+        AppAction::OpenWebPage,
+    ),
+    ("forward_port", "Forward a port", AppAction::ForwardPort),
+    ("quick_connect", "Quick Connect", AppAction::QuickConnect),
+    ("full_screen", "Full screen", AppAction::FullScreen),
+];
+
+/// An action by its name in the commands file, with what the user picks it by.
+pub fn named(name: &str) -> Option<(&'static str, AppAction)> {
+    let action = NAMED.iter().find(|(known, _, _)| *known == name);
+    action.map(|(_, label, action)| (*label, *action))
+}
+
+/// What one of the app's own shortcuts does, if this is one.
+pub fn taken(keystroke: &Keystroke) -> Option<&'static str> {
+    let is = |keys: &'static str| {
+        Keystroke::parse(keys)
+            .is_ok_and(|known| known.key == keystroke.key && known.modifiers == keystroke.modifiers)
+    };
+    let bound = || KEYS.iter().find(|(keys, _)| is(keys));
+    let in_terminal = || IN_TERMINAL.iter().find(|(keys, _)| is(keys));
+    if NUMBER_KEYS.into_iter().any(is) {
+        return Some(AppAction::Tab(1).name());
+    }
+    bound()
+        .or_else(in_terminal)
+        .map(|(_, action)| action.name())
+}
 
 pub fn init(cx: &mut App) {
     let bind = |keys, action| KeyBinding::new(keys, Run(action), Some(CONTEXT));
@@ -176,15 +346,8 @@ pub fn init(cx: &mut App) {
 
 /// An action's shortcut, as people read it.
 pub fn shortcut(action: AppAction) -> Option<String> {
-    // The terminal handles these keys itself.
-    let in_terminal = match action {
-        AppAction::Copy => Some(shift_key!("c")),
-        AppAction::Paste => Some(shift_key!("v")),
-        AppAction::SendBreak => Some(shift_key!("b")),
-        _ => None,
-    };
-    let bound = || KEYS.iter().find(|(_, bound)| *bound == action);
-    let keys = in_terminal.or_else(|| bound().map(|(keys, _)| *keys))?;
+    let mut all = IN_TERMINAL.iter().chain(KEYS);
+    let (keys, _) = all.find(|(_, bound)| *bound == action)?;
     Some(Kbd::format(&Keystroke::parse(keys).ok()?))
 }
 
@@ -252,6 +415,8 @@ impl AppAction {
             Self::Quit => "Quit Sabot",
             Self::ToggleSidebar => "Sidebar",
             Self::ToggleFiles => "Files of the device",
+            Self::ToggleCommands => "Saved commands",
+            Self::ToggleButtonBar => "Button bar",
             Self::OnlyTerminals => "Only the terminals",
             Self::FullScreen => "Full screen",
             Self::NextTab => "Next tab",
@@ -425,6 +590,8 @@ impl Workspace {
             AppAction::NextGroup => choice.enabled = self.groups(cx).len() > 1,
             AppAction::ToggleSidebar => choice.checked = self.shows_sidebar(cx),
             AppAction::ToggleFiles => choice.checked = self.shows_files(cx),
+            AppAction::ToggleCommands => choice.checked = self.shows_commands(cx),
+            AppAction::ToggleButtonBar => choice.checked = self.shows_button_bar(cx),
             AppAction::OnlyTerminals => choice.checked = self.only_terminals,
             AppAction::FullScreen => choice.checked = window.is_fullscreen(),
             _ => {}
@@ -513,6 +680,8 @@ impl Workspace {
             AppAction::Quit => cx.quit(),
             AppAction::ToggleSidebar => self.toggle_sidebar(window, cx),
             AppAction::ToggleFiles => self.toggle_files(window, cx),
+            AppAction::ToggleCommands => self.toggle_commands(window, cx),
+            AppAction::ToggleButtonBar => self.toggle_button_bar(cx),
             AppAction::ForwardPort => self.toggle_forward_form(window, cx),
             AppAction::OnlyTerminals => self.toggle_only_terminals(window, cx),
             AppAction::FullScreen => window.toggle_fullscreen(),

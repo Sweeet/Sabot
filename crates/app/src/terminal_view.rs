@@ -364,6 +364,12 @@ impl TerminalView {
         &self.settings
     }
 
+    /// Whether keys go to the device. An input method needs every key while it is in the middle of
+    /// a word.
+    pub fn takes_keys(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) && self.composing.is_none()
+    }
+
     /// The color that the session is marked with.
     pub fn mark(&self) -> Option<Mark> {
         mark::shown(self.own.mark)

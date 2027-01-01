@@ -1,6 +1,7 @@
 //! The window: the title bar, the sidebar, the tab groups with their sessions, and the status bar.
 
 pub mod actions;
+mod commands;
 mod menus;
 mod status_bar;
 mod tab_groups;
@@ -29,6 +30,9 @@ use gpui_kit::component::{
 };
 use settings::Template;
 
+use crate::button_bar::{self, ButtonBar};
+use crate::button_form::ButtonForm;
+use crate::command_list::CommandList;
 use crate::connect_bar::{ConnectBar, ConnectBarEvent};
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
@@ -36,6 +40,7 @@ use crate::files_panel::{FileBrowser, NoFiles};
 use crate::form_values::Editing;
 use crate::forwards::{ForwardForm, ForwardFormEvent, ForwardList};
 use crate::import_panel::{ImportEvent, ImportPanel};
+use crate::library::{self, Library};
 use crate::logins::{self, Logins};
 use crate::opening::Opening;
 use crate::panel::{small_button, strip};
@@ -122,6 +127,7 @@ enum Panel {
     Settings(Entity<SettingsPanel>),
     Import(Entity<ImportPanel>),
     Credentials(Entity<CredentialsPanel>),
+    Buttons(Entity<ButtonForm>),
 }
 
 pub struct Workspace {
@@ -140,6 +146,8 @@ pub struct Workspace {
     sessions: Entity<SessionTree>,
     templates: Entity<TemplateList>,
     forwards: Entity<ForwardList>,
+    commands: Entity<CommandList>,
+    button_bar: Entity<ButtonBar>,
     connect_bar: Entity<ConnectBar>,
     /// For a tab without files beside it.
     no_files: Entity<NoFiles>,
@@ -175,6 +183,7 @@ impl Workspace {
             .detach();
         cx.observe_global::<Saved>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Logins>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Library>(|_, cx| cx.notify()).detach();
         cx.observe_global::<WindowState>(|_, cx| cx.notify())
             .detach();
         // The user may come back from changing a file in an editor.
@@ -183,6 +192,7 @@ impl Workspace {
                 preferences::reload(cx);
                 saved::reload(cx);
                 logins::reload(cx);
+                library::reload(cx);
             }
         })
         .detach();
@@ -219,6 +229,8 @@ impl Workspace {
             settings: None,
             forward_form: None,
             forwards: cx.new(|_| ForwardList::new()),
+            commands: cx.new(|cx| CommandList::new(workspace.clone(), window, cx)),
+            button_bar: cx.new(|_| ButtonBar::new(workspace.clone())),
             connect_bar,
             no_files: cx.new(|_| NoFiles { why: "" }),
             saver,
@@ -294,6 +306,9 @@ impl Workspace {
             if !self.only_terminals {
                 area.width -= STRIP_WIDTH;
                 area.height -= status_bar::HEIGHT;
+            }
+            if self.shows_button_bar(cx) {
+                area.height -= button_bar::height(cx);
             }
             area
         });
@@ -646,7 +661,12 @@ impl Workspace {
     }
 
     /// Shows a tab and gives it the keyboard.
-    fn select(&mut self, view: &Entity<SessionView>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select(
+        &mut self,
+        view: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.current.as_ref() != Some(view) {
             self.leave_current(window, cx);
             self.current = Some(view.clone());
@@ -1033,6 +1053,13 @@ impl Workspace {
                 .on_click(|_, _, cx| logins::dismiss_problem(cx));
             strips.push(problem_strip(problem, open, dismiss, cx));
         }
+        if let Some(problem) = library::problem(cx).cloned() {
+            let open = small_button("open-commands-file", "Open commands file")
+                .on_click(|_, _, cx| preferences::open_commands_file(cx));
+            let dismiss = small_button("dismiss-commands", "Dismiss")
+                .on_click(|_, _, cx| library::dismiss_problem(cx));
+            strips.push(problem_strip(problem, open, dismiss, cx));
+        }
         strips
     }
 
@@ -1065,6 +1092,19 @@ impl Workspace {
             .tooltip("Files of the device")
             .accessibility_label("Files")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)));
+        let commands_shown = self.shows_commands(cx);
+        let color = if commands_shown { text } else { quiet };
+        let commands = button(
+            "commands-icon",
+            gpui_kit::assets::IconName::SquareMenu,
+            color,
+        )
+        .when(commands_shown, |button| {
+            button.bg(gpui::white().opacity(0.07))
+        })
+        .tooltip("Saved commands")
+        .accessibility_label("Saved commands")
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_commands(window, cx)));
         let credentials = button("credentials", gpui_kit::assets::IconName::KeyRound, quiet)
             .tooltip("Credentials")
             .accessibility_label("Credentials")
@@ -1085,7 +1125,15 @@ impl Workspace {
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
-            .child(div().flex().flex_col().gap_1().child(sessions).child(files))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(sessions)
+                    .child(files)
+                    .child(commands),
+            )
             .child(
                 div()
                     .flex()
@@ -1178,8 +1226,20 @@ impl Workspace {
             body: self.forwards.clone().into(),
             tall: false,
         };
+        let commands = Section {
+            name: CommandList::NAME,
+            buttons: (self.commands).update(cx, |commands, cx| commands.buttons(cx)),
+            body: self.commands.clone().into(),
+            tall: true,
+        };
         let sections = sidebar(
-            vec![sessions, templates, self.files_section(cx), forwards],
+            vec![
+                sessions,
+                templates,
+                self.files_section(cx),
+                forwards,
+                commands,
+            ],
             cx,
         );
         let (border, accent) = (cx.theme().border, cx.theme().ring);
@@ -1335,6 +1395,7 @@ impl Render for Workspace {
             Panel::Settings(panel) => panel.into_any_element(),
             Panel::Import(panel) => panel.into_any_element(),
             Panel::Credentials(panel) => panel.into_any_element(),
+            Panel::Buttons(form) => form.into_any_element(),
         });
         let forward = (self.forward_form.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let question = self.question(cx).map(IntoElement::into_any_element);
@@ -1360,6 +1421,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, Run(action): &Run, window, cx| {
                 this.run(*action, this.current.clone(), window, cx);
             }))
+            .capture_key_down(cx.listener(Self::command_key))
             .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
                 // After a key, GPUI 0.3.0 takes nothing for hovered until the mouse moves, and
                 // files that are dragged in don't count. The drop would be lost.
@@ -1392,7 +1454,10 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().flex_1().min_h_0().bg(background).child(content)),
+                            .child(div().flex_1().min_h_0().bg(background).child(content))
+                            .when(self.shows_button_bar(cx), |column| {
+                                column.child(self.button_bar.clone())
+                            }),
                     )
                     .children(overlay),
             )
@@ -1437,6 +1502,7 @@ pub mod tests {
             cx.set_global(Preferences::default());
             cx.set_global(Saved::default());
             logins::set_fake(None, cx);
+            cx.set_global(Library::default());
             cx.set_global(WindowState::default());
             theme::init(cx);
             crate::terminal_view::init(cx);
@@ -1448,11 +1514,11 @@ pub mod tests {
     }
 
     /// Opens a tab to a device that the test plays itself.
-    fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
+    pub(super) fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
         connect_to(&TcpListener::bind("127.0.0.1:0").unwrap(), workspace, cx)
     }
 
-    fn connect_to(
+    pub(super) fn connect_to(
         listener: &TcpListener,
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
@@ -1469,7 +1535,7 @@ pub mod tests {
         listener.accept().unwrap().0
     }
 
-    fn tab(
+    pub(super) fn tab(
         workspace: &Entity<Workspace>,
         index: usize,
         cx: &VisualTestContext,
@@ -1497,7 +1563,7 @@ pub mod tests {
         cx.run_until_parked();
     }
 
-    fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
+    pub(super) fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
         let view = tab(workspace, index, cx);
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.select(&view, window, cx)
@@ -1507,7 +1573,7 @@ pub mod tests {
 
     /// The middle of something that a test can find by name.
     #[track_caller]
-    fn middle(name: String, cx: &mut VisualTestContext) -> Point<Pixels> {
+    pub(super) fn middle(name: String, cx: &mut VisualTestContext) -> Point<Pixels> {
         cx.run_until_parked();
         let bounds = crate::findable::last_bounds(&name);
         bounds.unwrap_or_else(|| panic!("no {name}")).center()
@@ -1534,7 +1600,7 @@ pub mod tests {
         middle(format!("pane {id}"), cx)
     }
 
-    fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
+    pub(super) fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
         let left = MouseButton::Left;
         cx.simulate_mouse_down(from, left, Modifiers::none());
         cx.simulate_mouse_move(from + point(px(5.), px(5.)), left, Modifiers::none());

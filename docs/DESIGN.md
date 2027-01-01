@@ -22,7 +22,7 @@ The layout follows VS Code.
 | --- | --- |
 | Title bar | Menus, a centered box to find a session or type an address, layout buttons, window buttons |
 | Icon strip | Sessions, search, saved commands, logs. Credentials and settings at the bottom. Clicking the current icon hides the sidebar |
-| Sidebar | Sections that fold: Sessions, Templates, Files, Port forwards. Sessions takes the free height, and folded sections sit at the bottom |
+| Sidebar | Sections that fold: Sessions, Templates, Files, Port forwards, Commands. Sessions takes the free height, and folded sections sit at the bottom |
 | Terminals | Splits, each with its own tabs. A blue line marks the tab you are typing in |
 | Button bar | Saved commands, under the terminals. See [Button bar](#button-bar) |
 | Status bar | Full width. Connection time and layout lock on the left. Protocol, address, logging, terminal type, size and encoding of the current terminal on the right |
@@ -44,7 +44,7 @@ Built in task 2.2.
 - **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it. See [Settings from folders](#settings-from-folders).
 - **Several rows:** Ctrl (Cmd on macOS) with a click adds or removes one, Shift with a click or the arrows makes a range, and Ctrl+A takes every row in view. They can be edited, dragged and deleted together.
 - **Import and export:** the "…" beside the heading has both for all sessions, and a folder's right-click menu has them for that folder. Dropping a file on the list imports it. The import shows first what comes in, what doesn't and why.
-- **Icon strip:** it has Sessions, Files, credentials and the settings so far. The others come with their tasks.
+- **Icon strip:** it has Sessions, Files, saved commands, credentials and the settings so far. The others come with their tasks.
 - **More sections:** `sidebar.rs` stacks and folds them. The first open one and the tall ones, such as Files, share the free height. Each other open one is 200 high.
 
 ## Files
@@ -153,7 +153,7 @@ Built in task 2.9. Each split is a tab group with its own tab bar.
 
 - **Menus:** File, Edit, View and Session, in the title bar. On macOS they are at the top of the screen. More come when there is something to put in them.
 - **On the right of each entry** is its shortcut, how many sessions or tabs it affects, or why it can't be used.
-- **The two buttons at the right end of the title bar** hide the sidebar, and everything but the terminals. The second one also hides the icon strip and the status bar. It is forgotten when the window closes.
+- **The two buttons at the right end of the title bar** hide the sidebar, and everything but the terminals. The second one also hides the icon strip, the button bar and the status bar. It is forgotten when the window closes.
 - **Full screen** is F11, or Ctrl+Cmd+F on macOS. Together with "Only the terminals", the title bar goes too, and F11 brings it back.
 
 ## Status bar
@@ -215,7 +215,13 @@ Built in task 3.2.
 - **Color marks:** the user picks the color. Our starter sets use green for looking, yellow for changing the device and blue for everything else.
 - **Confirm first** is an option on each button, for commands such as a reload.
 - **Hovering** shows exactly what a button will send or do.
-- **Rows:** one to start, more if the user wants them. Buttons are dragged to rearrange them.
+- **Rows:** one to start, and up to three from the menu at the left end. Buttons are dragged to rearrange them.
+- **Right click** on a button edits it, takes it off this set or adds another one.
+- **Values and "Confirm first"** come up in the strip along the bottom of the terminal, with exactly what will be sent. Enter sends and Escape cancels.
+- **Keys:** a command can have one, such as F5. It works in terminals whose button set has the command, or in every terminal. The form refuses keys that type, and keys that the app or another command already has there.
+- **Hiding it:** "Button bar" in the View menu. Keys go on working.
+
+**The Commands section** of the sidebar has the whole library: each set with its buttons, then the commands that are on no button. Typing filters by name and by what is sent. Enter or a double click runs a command, F2 edits it and Delete takes it off its set. Dragging one onto another set or onto the bar adds a button there. Changing a command changes it on all its buttons.
 
 Later: buttons that run scripts or workflows, and sharing a set as a file. Sending to many devices stays in the command window (task 3.3), which shows how many will receive it.
 
