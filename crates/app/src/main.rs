@@ -4,6 +4,11 @@
 mod boxes;
 mod connection;
 mod connection_log;
+mod file_list;
+#[cfg(test)]
+#[path = "../../engine/tests/common/file_server.rs"]
+mod file_server;
+mod files_panel;
 mod find;
 mod keys;
 mod panel;
@@ -22,6 +27,9 @@ mod sidebar;
 mod smoke;
 #[cfg(test)]
 mod speed;
+#[cfg(test)]
+#[path = "../../engine/tests/common/ssh_server.rs"]
+mod ssh_server;
 mod terminal_view;
 mod theme;
 mod tree;

@@ -236,6 +236,10 @@ impl Preferences {
         &self.settings.paste
     }
 
+    pub fn files(&self) -> &settings::Files {
+        &self.settings.files
+    }
+
     pub fn log(&self) -> &Log {
         &self.settings.log
     }

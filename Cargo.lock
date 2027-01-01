@@ -350,8 +350,11 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "jiff 1.1.1",
+ "russh",
+ "russh-sftp",
  "settings",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

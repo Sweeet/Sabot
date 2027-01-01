@@ -74,6 +74,9 @@ pub struct SessionSettings {
     /// For [`KeyFrom::File`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    /// Open the device's files over SSH instead of a terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_algorithms: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

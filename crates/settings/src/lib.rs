@@ -50,6 +50,7 @@ pub struct Settings {
     pub keys: Keys,
     pub paste: Paste,
     pub log: Log,
+    pub files: Files,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,6 +140,14 @@ pub struct Log {
     pub every_connection: bool,
     /// Empty for the usual one.
     pub folder: String,
+}
+
+/// Files that are copied from devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    /// Empty for the usual one.
+    pub download_folder: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

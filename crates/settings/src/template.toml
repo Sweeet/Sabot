@@ -52,3 +52,7 @@
 # every_connection = false        # Otherwise, right-click a tab to start a log
 # folder = ""                     # Empty means "Sabot logs" in your home folder. On Windows, use
 #                                 # single quotes: 'D:\Logs'
+
+[files]
+# download_folder = ""            # Empty means "Downloads" in your home folder. On Windows, use
+#                                 # single quotes: 'D:\Files'

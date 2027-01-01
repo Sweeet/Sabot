@@ -79,9 +79,13 @@ fn file_name(device: &str) -> String {
 
 /// Shows the folder in the system's file manager, and creates it first if needed.
 pub fn open_folder(cx: &App) {
-    let Some(folder) = folder(cx) else {
-        return;
-    };
+    if let Some(folder) = folder(cx) {
+        open(folder, cx);
+    }
+}
+
+/// Shows any folder, and creates it first if needed.
+pub fn open(folder: PathBuf, cx: &App) {
     cx.spawn(async move |cx| {
         let created = folder.clone();
         let creating = async move { fs::create_dir_all(created) };

@@ -22,6 +22,7 @@ use settings::SavedSession;
 
 use crate::connection::Connection;
 use crate::connection_log;
+use crate::files_panel::{FileBrowser, Leave};
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
@@ -40,6 +41,8 @@ pub struct SessionView {
     name: String,
     session: Session,
     terminal: Entity<TerminalView>,
+    /// The device's files, if it is an SSH connection. Without a terminal, they fill the tab.
+    files: Option<Entity<FileBrowser>>,
     status: Arc<Status>,
     log: Arc<Vec<Arc<str>>>,
     form: Option<Entity<QuestionForm>>,
@@ -131,13 +134,26 @@ impl SessionView {
         })
         .detach();
         Self::choose_keys(&connection, &terminal, cx);
-        let logs = cx.global::<Preferences>().log().every_connection;
+        let files_only = connection.is_files_only();
+        let files =
+            (connection.is_ssh()).then(|| cx.new(|cx| FileBrowser::new(files_only, window, cx)));
+        if let Some(files) = (files.as_ref()).filter(|_| files_only) {
+            files.update(cx, |files, cx| files.focus(window, cx));
+        }
+        if let Some(files) = &files {
+            cx.subscribe_in(files, window, |this, _, _: &Leave, window, cx| {
+                this.focus_main(window, cx);
+            })
+            .detach();
+        }
+        let logs = cx.global::<Preferences>().log().every_connection && !files_only;
         if logs {
             start_log(&session, &name, cx);
         }
         Self {
             saved,
             name,
+            files,
             logs,
             log_status: None,
             status: session.status(),
@@ -198,7 +214,17 @@ impl SessionView {
 
     /// Whether there is anything to log.
     pub fn can_log(&self) -> bool {
-        *self.status == Status::Open
+        *self.status == Status::Open && !self.connection.is_files_only()
+    }
+
+    #[cfg(test)]
+    pub fn files(&self) -> Option<&Entity<FileBrowser>> {
+        self.files.as_ref()
+    }
+
+    /// For the sidebar, unless they are in the tab itself.
+    pub fn files_beside(&self) -> Option<&Entity<FileBrowser>> {
+        (self.files.as_ref()).filter(|_| !self.connection.is_files_only())
     }
 
     /// Reconnecting starts another log if there was one.
@@ -257,7 +283,7 @@ impl SessionView {
             None => {
                 // A form that is made again takes the keyboard.
                 self.form = None;
-                self.focus_terminal(window, cx);
+                self.focus_main(window, cx);
             }
         }
         self.update(window, cx);
@@ -273,12 +299,20 @@ impl SessionView {
         }
     }
 
-    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the keyboard to the terminal, or to the files if there is none.
+    fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(files) = (self.files.as_ref()).filter(|_| self.connection.is_files_only()) {
+            files.update(cx, |files, cx| files.focus(window, cx));
+            return;
+        }
         (self.terminal).update(cx, |terminal, cx| terminal.focus(window, cx));
     }
 
     /// Opens the box for finding text, or goes back to it.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connection.is_files_only() {
+            return;
+        }
         if let Some(find) = &self.find {
             find.update(cx, |find, cx| find.focus(window, cx));
             return;
@@ -290,7 +324,7 @@ impl SessionView {
             this.pattern = find.read(cx).pattern().clone();
             this.find = None;
             this.session.find(None);
-            this.focus_terminal(window, cx);
+            this.focus_main(window, cx);
             cx.notify();
         })
         .detach();
@@ -304,7 +338,7 @@ impl SessionView {
 
     /// A full-screen program has no history, and wouldn't know that its screen is gone.
     pub fn can_clear(&self) -> bool {
-        !self.session.screen().modes.alternate_screen
+        !self.connection.is_files_only() && !self.session.screen().modes.alternate_screen
     }
 
     /// Sends one line at once, and shows several first.
@@ -329,7 +363,7 @@ impl SessionView {
                 this.send_paste(text, cx);
             }
             this.paste_form = None;
-            this.focus_terminal(window, cx);
+            this.focus_main(window, cx);
             cx.notify();
         })
         .detach();
@@ -379,6 +413,10 @@ impl SessionView {
             (self.status, self.log) = (status, log);
             cx.notify();
         }
+        if let Some(files) = &self.files {
+            let of_device = self.session.files();
+            files.update(cx, |files, cx| files.set_files(of_device, cx));
+        }
         let log_status = self.session.log();
         if log_status != self.log_status {
             self.log_status = log_status;
@@ -393,7 +431,7 @@ impl SessionView {
         let closed = matches!(*self.status, Status::Closed(_));
         if closed && self.paste_form.take().is_some() {
             if self.active {
-                self.focus_terminal(window, cx);
+                self.focus_main(window, cx);
             } else {
                 self.focused = None;
             }
@@ -440,7 +478,7 @@ impl SessionView {
             form
         });
         if self.form.is_none() {
-            self.focus_terminal(window, cx);
+            self.focus_main(window, cx);
         }
         cx.notify();
     }
@@ -462,7 +500,7 @@ impl SessionView {
         self.connection.set_terminal_name(name);
         Self::choose_keys(&self.connection, &self.terminal, cx);
         self.connection.open_again(&self.session);
-        self.focus_terminal(window, cx);
+        self.focus_main(window, cx);
         cx.notify();
     }
 
@@ -689,6 +727,10 @@ fn closed_message(reason: &CloseReason) -> String {
 
 impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match &self.files {
+            Some(files) if self.connection.is_files_only() => files.clone().into_any_element(),
+            _ => self.terminal.clone().into_any_element(),
+        };
         let strip = self
             .strip(cx)
             .map(|strip| div().w_full().occlude().child(strip));
@@ -718,7 +760,7 @@ impl Render for SessionView {
             .relative()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .child(div().flex_1().min_h_0().child(content))
             .children(notes)
             .children(strip.map(|strip| {
                 if closed {

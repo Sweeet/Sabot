@@ -5,8 +5,8 @@ use std::io;
 use engine::{Clear, IdleText};
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
-    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    ExternalPaths, FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, ParentElement as _, Pixels, PlatformInput, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowDecorations,
     WindowOptions, actions, div, prelude::FluentBuilder as _, px,
 };
@@ -19,6 +19,7 @@ use gpui_kit::component::{
 use settings::SavedSession;
 
 use crate::connection::Connection;
+use crate::files_panel::{FileBrowser, NoFiles};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
@@ -162,6 +163,8 @@ pub struct Workspace {
     /// Never open together with Quick Connect.
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     sessions: Entity<SessionTree>,
+    /// For a tab without files beside it.
+    no_files: Entity<NoFiles>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
     menu_tab: Option<usize>,
@@ -223,6 +226,7 @@ impl Workspace {
             .detach();
         Self {
             sessions,
+            no_files: cx.new(|_| NoFiles { why: "" }),
             tabs: vec![],
             active: 0,
             quick_connect: None,
@@ -234,7 +238,7 @@ impl Workspace {
         }
     }
 
-    fn active_view(&self) -> Option<&Entity<SessionView>> {
+    pub fn active_view(&self) -> Option<&Entity<SessionView>> {
         self.tabs.get(self.active).map(|tab| &tab.view)
     }
 
@@ -347,7 +351,9 @@ impl Workspace {
 
     fn hide_active(&self, window: &Window, cx: &mut App) {
         if let Some(view) = self.active_view() {
-            let in_sidebar = self.sessions.read(cx).has_keyboard(window, cx);
+            let files = view.read(cx).files_beside();
+            let in_sidebar = self.sessions.read(cx).has_keyboard(window, cx)
+                || files.is_some_and(|files| files.read(cx).has_keyboard(window, cx));
             view.update(cx, |view, cx| view.hide(in_sidebar, window, cx));
         }
     }
@@ -572,6 +578,13 @@ impl Workspace {
             .tooltip(format!("Sessions ({FIND_SESSION_LABEL} to find one)"))
             .accessibility_label("Sessions")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
+        let files_shown = shown && sidebar::is_open(FileBrowser::NAME, cx);
+        let color = if files_shown { text } else { quiet };
+        let files = button("files-icon", IconName::Folder, color)
+            .when(files_shown, |button| button.bg(gpui::white().opacity(0.07)))
+            .tooltip("Files of the device")
+            .accessibility_label("Files")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_files(window, cx)));
         let settings = button("settings", IconName::Settings, quiet)
             .tooltip(format!("Settings ({SETTINGS_LABEL})"))
             .accessibility_label("Settings")
@@ -588,20 +601,66 @@ impl Workspace {
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
-            .child(sessions)
+            .child(div().flex().flex_col().gap_1().child(sessions).child(files))
             .child(settings)
+    }
+
+    /// The files of the active tab.
+    fn files_section(&self, cx: &mut Context<Self>) -> Section {
+        let view = self.active_view().map(|view| view.read(cx));
+        let files = view.and_then(|view| view.files_beside().cloned());
+        let why = match view.map(SessionView::connection) {
+            Some(connection) if connection.is_files_only() => "This tab shows the files itself.",
+            Some(_) => "Only SSH connections have files.",
+            None => "Connect over SSH to see the files of a device.",
+        };
+        let (buttons, body) = match files {
+            Some(files) => (
+                files.update(cx, |files, cx| files.buttons(cx)),
+                files.into(),
+            ),
+            None => {
+                self.no_files.update(cx, |no_files, _| no_files.why = why);
+                (vec![], self.no_files.clone().into())
+            }
+        };
+        Section {
+            name: FileBrowser::NAME,
+            buttons,
+            body,
+            tall: true,
+        }
+    }
+
+    /// Opens the files beside the terminal and goes there, or folds them away.
+    fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = window_state::get(cx);
+        let shown = state.sidebar && sidebar::is_open(FileBrowser::NAME, cx);
+        window_state::change(|state| state.sidebar = true, cx);
+        sidebar::set_open(FileBrowser::NAME, !shown, cx);
+        if self.quick_connect.is_some() || self.settings.is_some() {
+            return;
+        }
+        let files = (self.active_view()).and_then(|view| view.read(cx).files_beside().cloned());
+        match files {
+            Some(files) if !shown => files.update(cx, |files, cx| files.focus(window, cx)),
+            _ => self.show_active(window, cx),
+        }
     }
 
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let width = self.shown_sidebar(window, cx)?;
         let sessions = Section {
             name: SessionTree::NAME,
-            buttons: self
-                .sessions
-                .update(cx, |sessions, cx| sessions.buttons(cx)),
+            buttons: (self.sessions)
+                .update(cx, |sessions, cx| sessions.buttons(cx))
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect(),
             body: self.sessions.clone().into(),
+            tall: true,
         };
-        let sections = sidebar(vec![sessions], cx);
+        let sections = sidebar(vec![sessions, self.files_section(cx)], cx);
         let (border, accent) = (cx.theme().border, cx.theme().ring);
         // Wider than the line that it is over, so that it can be grabbed.
         let edge = div()
@@ -970,6 +1029,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.select_next(this.tabs.len().saturating_sub(1), window, cx);
             }))
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // After a key, GPUI 0.3.0 takes nothing for hovered until the mouse moves, and
+                // files that are dragged in don't count. The drop would be lost.
+                if window.last_input_was_keyboard() {
+                    let moved = event.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+                    });
+                }
+            })
             .on_drag_move(cx.listener(|_, event: &DragMoveEvent<DraggedEdge>, _, cx| {
                 let width = event.event.position.x - STRIP_WIDTH;
                 let width = f32::from(width).clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
@@ -1006,7 +1075,7 @@ impl Render for Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
@@ -1019,7 +1088,7 @@ mod tests {
     use super::*;
     use crate::connection::{Protocol, Settings};
 
-    fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    pub fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
