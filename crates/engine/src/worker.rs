@@ -11,6 +11,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until};
+use vt::HistoryPart;
 
 use crate::echo::{LocalEcho, Typed};
 use crate::expect::{Expect, Heard, Listener};
@@ -32,6 +33,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(60);
 
 /// How long to search before output and commands get their turn.
 const SEARCH_SLICE: Duration = Duration::from_millis(2);
+
+/// The same for reading the history.
+const READING_SLICE: Duration = Duration::from_millis(2);
 
 /// A search that is done sooner isn't announced, so that nothing flickers.
 const LONG_SEARCH: Duration = Duration::from_millis(300);
@@ -67,6 +71,12 @@ pub(crate) enum Command {
     ExtendSelection(Place),
     ClearSelection,
     Copy(oneshot::Sender<Option<String>>),
+    /// Nobody waits for the parts, because there can only be as many as the history has.
+    /// The second gets what has to be hidden in it.
+    ReadHistory(
+        mpsc::UnboundedSender<HistoryPart>,
+        oneshot::Sender<Vec<Secret>>,
+    ),
     Find(Option<Pattern>),
     FindNext(Direction),
     Clear(Clear),
@@ -165,6 +175,8 @@ pub(crate) struct Worker {
     searches: Handle,
     /// When to say that the search is still going on.
     announce_search_at: Option<Instant>,
+    /// Who wants the whole history. It is being read for the first one.
+    readers: VecDeque<mpsc::UnboundedSender<HistoryPart>>,
     subscribers: Vec<Subscriber>,
     /// Subscribers that had no room for the latest output. No more is read until they take it.
     undelivered: VecDeque<(Subscriber, Heard)>,
@@ -219,6 +231,7 @@ impl Worker {
             prompts: None,
             searches,
             announce_search_at: None,
+            readers: VecDeque::new(),
             subscribers,
             undelivered: VecDeque::new(),
             log: None,
@@ -317,8 +330,9 @@ impl Worker {
                 }
                 () = sleep_until(wake_at.unwrap_or_else(Instant::now)),
                     if wake_at.is_some() => {}
-                // Last, so that the search only waits when there is something else to do.
-                () = yield_now(), if self.terminal.is_searching() => {}
+                // Last, so that these only wait when there is something else to do.
+                () = yield_now(),
+                    if self.terminal.is_searching() || !self.readers.is_empty() => {}
             }
             if self
                 .terminal
@@ -332,10 +346,14 @@ impl Worker {
             }
             self.send_if_quiet();
             self.search();
+            self.read_history();
             self.publish_if_due();
         }
         // Nobody is left to read this, but it records that the end was wanted.
         self.close(CloseReason::Requested);
+        while !self.readers.is_empty() {
+            self.read_history();
+        }
     }
 
     /// Handles `first` and every other command that is waiting. Only the last size counts, because
@@ -457,6 +475,13 @@ impl Worker {
             Command::Copy(sender) => {
                 let _ = sender.send(self.terminal.selected_text());
             }
+            Command::ReadHistory(reader, secrets) => {
+                let _ = secrets.send(self.secrets.clone());
+                self.readers.push_back(reader);
+                if self.readers.len() == 1 {
+                    self.terminal.start_reading();
+                }
+            }
             Command::Find(pattern) => self.find(pattern.as_ref()),
             Command::FindNext(direction) => {
                 self.terminal.find_next(direction);
@@ -541,6 +566,28 @@ impl Worker {
             }));
         } else if self.announce_search_at.take_if(|at| now >= *at).is_some() {
             self.publisher.finding(Some(Finding::Searching));
+        }
+    }
+
+    /// Goes on with reading the history for a moment, if somebody wants it.
+    fn read_history(&mut self) {
+        let Some(reader) = self.readers.front() else {
+            return;
+        };
+        if !reader.is_closed() {
+            let until = Instant::now() + READING_SLICE;
+            let part = self.terminal.go_on_reading(until.into_std());
+            let is_last = part.is_last;
+            // This fails only when nobody wants it any more, which the next turn notices.
+            let _ = reader.send(part);
+            if !is_last {
+                return;
+            }
+        }
+        self.terminal.stop_reading();
+        self.readers.pop_front();
+        if !self.readers.is_empty() {
+            self.terminal.start_reading();
         }
     }
 

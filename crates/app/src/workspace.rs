@@ -25,6 +25,7 @@ use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
 use crate::saved::{self, Saved};
+use crate::saved_output::OutputSaver;
 use crate::session_log;
 use crate::session_tree::{SessionTree, TreeEvent};
 use crate::session_view::{SessionView, TabStatus};
@@ -65,7 +66,8 @@ actions!(
         ClearScrollback,
         ClearBoth,
         SendTextFile,
-        SearchWeb
+        SearchWeb,
+        SaveAllOutput
     ]
 );
 
@@ -178,6 +180,7 @@ pub struct Workspace {
     /// the menu.
     menu_tab: Option<usize>,
     tab_scroll: ScrollHandle,
+    saver: Entity<OutputSaver>,
     /// Has the keyboard when nothing else does, so that shortcuts work.
     focus: FocusHandle,
     window_title: String,
@@ -232,6 +235,9 @@ impl Workspace {
             }
         })
         .detach();
+        let saver = cx.new(|_| OutputSaver::default());
+        // The tab bar makes room for it.
+        cx.observe(&saver, |_, _, cx| cx.notify()).detach();
         let sessions = cx.new(|cx| SessionTree::new(window, cx));
         cx.subscribe_in(&sessions, window, Self::tree_event)
             .detach();
@@ -243,6 +249,7 @@ impl Workspace {
             settings: None,
             menu_tab: None,
             tab_scroll: ScrollHandle::new(),
+            saver,
             focus,
             window_title: String::new(),
         }
@@ -561,7 +568,12 @@ impl Workspace {
         }
     }
 
-    /// What can be done with the terminal in use.
+    fn save_all_output(&self, cx: &mut Context<Self>) {
+        let tabs = self.tabs.iter().map(|tab| tab.view.downgrade()).collect();
+        self.saver.update(cx, |saver, cx| saver.save_all(tabs, cx));
+    }
+
+    /// What can be done with the terminal in use, and with all of them.
     fn terminal_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace = cx.weak_entity();
         Button::new("terminal-menu")
@@ -569,11 +581,14 @@ impl Workspace {
             .ghost()
             .size(px(22.))
             .tab_stop(false)
-            .tooltip("Find, clear, send and search the web")
+            .tooltip("Find, clear, send, save and search the web")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let workspace = workspace.upgrade();
-                let view = workspace.and_then(|w| w.read(cx).active_view().cloned());
-                let view = view.as_ref().map(|view| view.read(cx));
+                let workspace = workspace.as_ref().map(|workspace| workspace.read(cx));
+                let can_save =
+                    workspace.is_some_and(|w| !w.tabs.is_empty() && !w.saver.read(cx).is_busy());
+                let view = workspace.and_then(Self::active_view);
+                let view = view.map(|view| view.read(cx));
                 let can_clear = view.is_some_and(SessionView::can_clear);
                 let can_search = view.is_some_and(SessionView::has_selection);
                 let is_open = view.is_some_and(SessionView::is_open);
@@ -585,6 +600,12 @@ impl Workspace {
                     .separator()
                     .menu_with_disabled("Send text file…", Box::new(SendTextFile), !is_open)
                     .menu_with_disabled("Search the web", Box::new(SearchWeb), !can_search)
+                    .separator()
+                    .menu_with_disabled(
+                        "Save output of all tabs",
+                        Box::new(SaveAllOutput),
+                        !can_save,
+                    )
             })
     }
 
@@ -760,6 +781,7 @@ impl Workspace {
                 .text_color(theme::YELLOW)
         });
         let menu_view = self.tabs[index].view.downgrade();
+        let saver = self.saver.clone();
         let theme = cx.theme();
         let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
         let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
@@ -868,12 +890,19 @@ impl Workspace {
                 } else {
                     "Start logging"
                 };
+                let saved = view.clone();
                 let toggle = PopupMenuItem::new(label)
                     .disabled(!can_log)
                     .on_click(move |_, _, cx| view.update(cx, |view, cx| view.toggle_log(cx)));
                 let open = PopupMenuItem::new("Open log folder")
                     .on_click(|_, _, cx| session_log::open_folder(cx));
-                menu.item(toggle).item(open)
+                let (is_busy, saver) = (saver.read(cx).is_busy(), saver.clone());
+                let save = PopupMenuItem::new("Save output to file")
+                    .disabled(is_busy)
+                    .on_click(move |_, _, cx| {
+                        saver.update(cx, |saver, cx| saver.save_one(&saved, cx));
+                    });
+                menu.item(save).separator().item(toggle).item(open)
             })
     }
 
@@ -907,6 +936,7 @@ impl Workspace {
             )
             .child(div().flex_none().px_1().child(add))
             .child(div().flex_1())
+            .child(div().flex_none().child(self.saver.clone()))
             .child(div().flex_none().px_1().child(self.terminal_menu(cx)))
     }
 
@@ -1043,6 +1073,7 @@ impl Render for Workspace {
                 this.send_text_file(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SearchWeb, _, cx| this.search_web(cx)))
+            .on_action(cx.listener(|this, _: &SaveAllOutput, _, cx| this.save_all_output(cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close(this.active, window, cx);
             }))
@@ -1072,7 +1103,11 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
+                            // Saving goes on after the last tab was closed.
+                            .when(
+                                !self.tabs.is_empty() || !self.saver.read(cx).is_idle(),
+                                |body| body.child(self.tab_bar(cx)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1244,12 +1279,24 @@ mod tests {
             let mut session = all.session("a").unwrap().clone();
             session.name = "lab-rtr-01".into();
             session.settings.local_echo = Some(settings::Echo::On);
+            session.folder = Some("f".into());
+            all.put_folder(settings::Folder {
+                id: "f".into(),
+                name: "Lab".into(),
+                parent: None,
+            });
             all.put_session(session);
         };
         cx.update(|_, cx| saved::change(rename, cx));
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(workspace.tabs[0].view.read(cx).name(), "lab-rtr-01");
+            let view = workspace.tabs[0].view.read(cx);
+            assert_eq!(view.name(), "lab-rtr-01");
+            // Files are named after it too.
+            let labels = view.labels(cx);
+            assert_eq!(labels.session.as_deref(), Some("lab-rtr-01"));
+            assert_eq!(labels.folders, ["Lab"]);
+            assert_eq!(labels.address, format!("127.0.0.1:{port}"));
         });
         // Reconnecting uses the session as it is now.
         drop(device);
@@ -1416,7 +1463,7 @@ mod tests {
         };
         let first: std::path::PathBuf = wait_for_log(true, cx);
         let name = first.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("127.0.0.1 20") && name.ends_with(".log"));
+        assert!(name.starts_with("127.0.0.1-") && name.contains(" 20") && name.ends_with(".log"));
         device.write_all(b"hello\r\n").unwrap();
         let started = Instant::now();
         while std::fs::read_to_string(&first).unwrap() != "hello\n" {
@@ -1436,6 +1483,84 @@ mod tests {
         wait_for(&workspace, &[TabStatus::Closed], cx);
         wait_for_log(false, cx);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    /// Chooses a file in `folder`, and returns it once it is there.
+    fn wait_until_saved(
+        workspace: &Entity<Workspace>,
+        folder: &std::path::Path,
+        cx: &mut VisualTestContext,
+    ) -> std::path::PathBuf {
+        let started = Instant::now();
+        while !cx.did_prompt_for_new_path() {
+            cx.run_until_parked();
+            assert!(started.elapsed() < Duration::from_secs(20), "no dialog");
+        }
+        cx.simulate_new_path_selection(|_| Some(folder.join("saved")));
+        loop {
+            cx.run_until_parked();
+            let saver = workspace.read_with(cx, |workspace, _| workspace.saver.clone());
+            if let Some(path) = saver.read_with(cx, |saver, _| saver.saved().map(Into::into)) {
+                return path;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "nothing saved");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn one_tab_or_all_can_be_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (workspace, cx) = open_window(cx);
+        let path = folder.path().join("logs").to_str().unwrap().to_owned();
+        let change = move |settings: &mut settings::Settings| settings.log.folder = path.clone();
+        cx.update(|_, cx| preferences::change(change, cx));
+        // Without a tab there is nothing to save.
+        cx.dispatch_action(SaveAllOutput);
+        let mut devices: Vec<_> = (0..3).map(|_| connect(&workspace, cx)).collect();
+        for (index, device) in devices.iter_mut().enumerate() {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.select(index, window, cx)
+            });
+            let text = format!("{index}\r\n< ACT-USER::TEST:1::SECRET;\r\n");
+            print(&workspace, device, &text, &index.to_string(), cx);
+        }
+        let expected = |index: usize| format!("{index}\n< ACT-USER::TEST:1::****;\n");
+
+        workspace.update(cx, |workspace, cx| {
+            let tab = workspace.tabs[1].view.clone();
+            (workspace.saver).update(cx, |saver, cx| saver.save_one(&tab, cx));
+        });
+        let saved = wait_until_saved(&workspace, folder.path(), cx);
+        // Printing on a new screen left an empty line above it.
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert_eq!(text.trim_start(), expected(1));
+
+        // Into the same file. The last item in the menu is "Save output of all tabs".
+        workspace.update(cx, |workspace, cx| {
+            workspace.saver.update(cx, |saver, cx| saver.dismiss(cx));
+        });
+        cx.run_until_parked();
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let menu = point(width - px(15.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.);
+        cx.simulate_click(menu, Modifiers::none());
+        cx.simulate_keystrokes("up enter");
+        let saved = wait_until_saved(&workspace, folder.path(), cx);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(saved).unwrap()).unwrap();
+        assert_eq!(zip.len(), 3);
+        for index in 0..3 {
+            let mut file = zip.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            assert!(
+                name.starts_with("127.0.0.1-") && name.ends_with(".txt"),
+                "{name}"
+            );
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            assert_eq!(text.trim_start(), expected(index));
+        }
+        let files = std::fs::read_dir(folder.path()).unwrap().count();
+        assert_eq!(files, 2, "a temporary file was left behind");
     }
 
     #[gpui::test]

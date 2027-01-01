@@ -6,6 +6,7 @@
 
 mod echo;
 mod expect;
+mod history;
 mod log;
 mod mask;
 mod paste;
@@ -24,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use echo::LocalEcho;
 pub use expect::{Expect, Expected, Matched, NoMatch};
+pub use history::{History, HistoryText};
 pub use log::{LogFile, LogStatus, logs_finished};
 pub use paste::{PasteDelays, PasteProgress};
 pub use tl1::{Tl1Code, Tl1Reply};
@@ -327,6 +329,16 @@ impl Session {
     /// Stops sending what is left of all pastes.
     pub fn cancel_paste(&self) {
         self.command(Command::CancelPaste);
+    }
+
+    /// Everything that the terminal holds now, as plain lines with passwords hidden. Full-screen
+    /// programs are left out. Output and typing go on meanwhile, and nothing is lost if the
+    /// session closes or every handle to it is dropped.
+    pub fn history(&self) -> History {
+        let (sender, parts) = mpsc::unbounded_channel();
+        let (hide, secrets) = oneshot::channel();
+        self.command(Command::ReadHistory(sender, hide));
+        History::new(parts, secrets)
     }
 
     /// Starts a selection, which replaces the one before. Get the line from

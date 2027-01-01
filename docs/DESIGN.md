@@ -72,7 +72,7 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - The current tab always shows its close button. Others show it while the mouse is over them. Middle click closes too.
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
 - **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
-- **The "..." menu** at the right end has Find, the three ways to clear, "Send text file…" and "Search the web" for the selected text, for the terminal in use.
+- **The "..." menu** at the right end has Find, the three ways to clear, "Send text file…" and "Search the web" for the selected text, for the terminal in use, and "Save output of all tabs".
 
 ## Connection messages
 
@@ -161,7 +161,8 @@ This saves the history a tab already holds, for when logging wasn't on. It is pa
 - **Several tabs:** a tab group or all open tabs save as one text file for each tab, in a single zip.
 - **File names** have the session name, address, date and time. Characters a system doesn't allow are replaced, and repeated names are numbered.
 - **Passwords are masked** as they are in session logs.
-- **It runs in the background,** with progress and Cancel, because full tabs can be large.
+- **It runs in the background,** with progress and Cancel at the right end of the tab bar, because full tabs can be large. Afterwards, "Show in folder" is there until it is dismissed.
+- **Where:** a dialog asks, and starts in the log folder.
 
 ## Session templates
 

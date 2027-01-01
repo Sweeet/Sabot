@@ -223,3 +223,13 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **All searching is on one thread of its own,** so a slow pattern holds up neither output nor the window.
 - **A paste that waits for prompts never gives up and never goes on by itself.** Sending the next line into a question could confirm something by accident. So text that gets no prompt between lines, such as a login banner, has to be pasted without this option.
 - **It also leaves out the marks for pasted text,** because a shell would then show no prompt until the end.
+
+**38. How log names and saved output work (2027-01-01).** Choices made while building task 2.10, beyond the M2 spec:
+
+- **A log's time on a line is when the line was finished,** so a command has the time when Enter was pressed, not when the prompt appeared.
+- **`{address}` has the port if it isn't the usual one,** and never the user. Otherwise all devices behind one console server would have the same name.
+- **A name in braces that we don't know is a mistake in the settings,** not text in the file name.
+- **Saved output is what the terminal holds at that moment.** All tabs are read together, and closing a tab meanwhile cuts nothing off. An open editor or menu is left out, and the history behind it is saved.
+- **The history may grow a little past its limit while it is read,** by at most 32,768 lines, so that new output can't push out lines that are still to come.
+- **Saved output hides more than a log does.** A log sees the device wait at a password prompt, but old lines only show text. So everything after a colon that follows a word such as "password" in its line is hidden, also in lines that only look like a prompt. Hiding too much is better than a file with a password in it.
+- **The `zip` crate** (MIT) writes the zip, with only the usual way to compress.

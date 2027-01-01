@@ -65,6 +65,8 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-registry = "0.6.1"
 zbus-secret-service-keyring-store = { version = "2.1", features = ["crypto-rust"] }
 zeroize = "1.8"
+# Writing a zip needs only the one usual way to compress.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Skipping debug info for dependencies makes builds faster and smaller.
 [profile.dev.package."*"]

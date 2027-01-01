@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{self, Dimensions};
+use alacritty_terminal::grid::{self, Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
@@ -18,12 +18,13 @@ use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Proce
 
 use crate::emulation::Emulation;
 use crate::find::Finder;
+use crate::history::{EXTRA_LINES, Reader};
 use crate::marks::{Marker, Marks, is_web_address};
 use crate::{
     Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, Highlight,
-    HighlightColor, Highlights, InvalidPattern, Modes, MouseEncoding, MouseEvents, Palette,
-    Pattern, Place, Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal, Underline,
-    WebLink,
+    HighlightColor, Highlights, HistoryPart, InvalidPattern, Modes, MouseEncoding, MouseEvents,
+    Palette, Pattern, Place, Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal,
+    Underline, WebLink,
 };
 
 /// Asks who the terminal is.
@@ -45,6 +46,9 @@ pub(crate) struct Alacritty {
     finder: Option<Finder>,
     /// Remembers lines from one screen to the next.
     marker: RefCell<Marker>,
+    /// While the history is being read.
+    reader: Option<Reader>,
+    cursor_shape: CursorShape,
     answerback: Vec<u8>,
 }
 
@@ -90,6 +94,8 @@ impl Alacritty {
             palette: Palette::default(),
             finder: None,
             marker: RefCell::default(),
+            reader: None,
+            cursor_shape: CursorShape::default(),
             answerback: Vec::new(),
         }
     }
@@ -102,6 +108,40 @@ impl Alacritty {
         if let Some(finder) = &mut self.finder {
             finder.restart(&self.emulation.term);
         }
+    }
+
+    fn set_config(&mut self) {
+        let extra = self.reader.as_ref().map_or(0, |_| EXTRA_LINES);
+        let config = config(self.history_lines + extra, self.cursor_shape);
+        self.emulation.term.set_options(config);
+        // It reports the title again, which hasn't changed.
+        self.events.0.take();
+    }
+
+    /// Goes on with reading the history, without a time until its end.
+    fn read(&mut self, until: Option<Instant>) {
+        if let Some(mut reader) = self.reader.take() {
+            self.on_main_screen(|grid| reader.go_on(grid, until));
+            self.reader = Some(reader);
+        }
+    }
+
+    /// The history belongs to the main screen, also while a program such as an editor covers it.
+    fn on_main_screen<T>(&mut self, read: impl FnOnce(&Grid<Cell>) -> T) -> T {
+        let is_covered = self.is_alternate();
+        let term = &mut self.emulation.term;
+        if !is_covered {
+            return read(term.grid());
+        }
+        // It can only be reached by changing to it, and changing back clears the other screen.
+        // That one has no history, so the copy is small.
+        let (screen, selection) = (term.grid().clone(), term.selection.take());
+        term.swap_alt();
+        let result = read(term.grid());
+        term.swap_alt();
+        *term.grid_mut() = screen;
+        term.selection = selection;
+        result
     }
 
     /// Scrolls so that the start of the selection can be seen, with some lines around it.
@@ -252,6 +292,11 @@ impl Alacritty {
 
 impl Terminal for Alacritty {
     fn feed(&mut self, bytes: &[u8], replies: &mut Vec<u8>) {
+        // Each byte adds at most one line, apart from rare ones that scroll by a whole screen.
+        let room = self.history_lines + EXTRA_LINES;
+        if self.reader.is_some() && self.emulation.term.history_size() + bytes.len() > room {
+            self.read(None);
+        }
         let was_alternate = self.is_alternate();
         // The parser skips the question, so look for it here, to answer in the right order.
         for piece in bytes.split_inclusive(|byte| *byte == ENQUIRY) {
@@ -283,6 +328,8 @@ impl Terminal for Alacritty {
     }
 
     fn resize(&mut self, size: Size) {
+        // Lines wrap at other places afterwards.
+        self.read(None);
         self.emulation.resize(size);
         self.restart_search();
     }
@@ -410,10 +457,8 @@ impl Terminal for Alacritty {
 
     fn set_appearance(&mut self, appearance: Appearance) {
         self.palette = appearance.palette;
-        let config = config(self.history_lines, appearance.cursor);
-        self.emulation.term.set_options(config);
-        // It reports the title again, which hasn't changed.
-        self.events.0.take();
+        self.cursor_shape = appearance.cursor;
+        self.set_config();
     }
 
     fn select(&mut self, kind: SelectionKind, at: Place) {
@@ -487,10 +532,32 @@ impl Terminal for Alacritty {
         Some(found)
     }
 
+    fn start_reading(&mut self) {
+        let rows = self.on_main_screen(|grid| grid.total_lines());
+        self.reader = Some(Reader::new(rows));
+        self.set_config();
+    }
+
+    fn go_on_reading(&mut self, until: Instant) -> HistoryPart {
+        self.read(Some(until));
+        let part = (self.reader.as_mut()).map_or_else(HistoryPart::nothing, Reader::take);
+        if part.is_last {
+            self.stop_reading();
+        }
+        part
+    }
+
+    fn stop_reading(&mut self) {
+        if self.reader.take().is_some() {
+            self.set_config();
+        }
+    }
+
     fn clear(&mut self, what: Clear) {
         if self.is_alternate() {
             return;
         }
+        self.read(None);
         if what != Clear::History {
             self.clear_screen();
         }

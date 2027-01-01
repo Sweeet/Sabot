@@ -406,6 +406,15 @@ impl Connection {
         }
     }
 
+    /// Like the address, without the user. For a local shell, its name.
+    pub fn place(&self) -> String {
+        let address = self.address().unwrap_or_else(|| self.name());
+        match address.rsplit_once('@') {
+            Some((_, place)) => place.into(),
+            None => address,
+        }
+    }
+
     /// The address or port, for a connection that has one.
     pub fn address(&self) -> Option<String> {
         match self {
@@ -513,6 +522,8 @@ mod tests {
         ] {
             let connection = settings.connect_to(address).unwrap();
             assert_eq!(connection.address().unwrap(), expected);
+            let place = expected.split_once('@').unwrap().1;
+            assert_eq!(connection.place(), place);
         }
         for address in ["", "  ", "a b"] {
             assert!(settings.connect_to(address).is_err(), "{address:?}");

@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine::{
-    Answer, Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress,
-    Pattern, PendingQuestion, Secret, Session, Size, Status,
+    Answer, Clear, CloseReason, History, HostKeyChange, IdleText, LogStatus, PasteDelays,
+    PasteProgress, Pattern, PendingQuestion, Secret, Session, Size, Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
@@ -22,6 +22,7 @@ use settings::{SavedSession, SecretKind};
 
 use crate::connection::Connection;
 use crate::connection_log;
+use crate::file_names::Labels;
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
 use crate::logins::{self, Asked, Logins};
@@ -167,7 +168,11 @@ impl SessionView {
         Self::choose_keys(&connection, &terminal, cx);
         let logs = cx.global::<Preferences>().log().every_connection;
         if logs {
-            start_log(&session, &name, cx);
+            start_log(
+                &session,
+                labels(&connection, &name, saved.as_deref(), cx),
+                cx,
+            );
         }
         Self {
             saved,
@@ -221,6 +226,16 @@ impl SessionView {
         &self.connection
     }
 
+    /// For the names of files.
+    pub fn labels(&self, cx: &App) -> Labels {
+        labels(&self.connection, &self.name, self.saved.as_deref(), cx)
+    }
+
+    /// Everything that the terminal holds now.
+    pub fn history(&self) -> History {
+        self.session.history()
+    }
+
     pub fn tab_status(&self) -> TabStatus {
         self.tab_status
     }
@@ -241,7 +256,7 @@ impl SessionView {
     pub fn toggle_log(&mut self, cx: &App) {
         self.logs = self.log_path().is_none();
         match self.logs {
-            true => start_log(&self.session, &self.name, cx),
+            true => start_log(&self.session, self.labels(cx), cx),
             false => self.session.stop_log(),
         }
     }
@@ -721,7 +736,7 @@ impl SessionView {
             self.session.set_idle_text(idle_text);
         }
         if self.logs {
-            start_log(&self.session, &self.name, cx);
+            start_log(&self.session, self.labels(cx), cx);
         }
         self.show_log = false;
         self.login.used.clear();
@@ -1005,9 +1020,23 @@ fn search_text(text: &str) -> Option<String> {
     (!encoded.is_empty()).then_some(encoded)
 }
 
-fn start_log(session: &Session, name: &str, cx: &App) {
-    let (folder, device) = (session_log::folder(cx), name.to_owned());
-    session.start_log(move || session_log::create(folder, &device));
+/// For the names of files. `saved` is the ID of the saved session, if it is one.
+fn labels(connection: &Connection, name: &str, saved: Option<&str>, cx: &App) -> Labels {
+    let sessions = cx.global::<Saved>().sessions();
+    let folder =
+        (saved.and_then(|id| sessions.session(id))).and_then(|session| session.folder.as_deref());
+    let folders = folder.map_or_else(Vec::new, |folder| sessions.path(folder));
+    Labels {
+        session: saved.map(|_| name.into()),
+        folders: folders.into_iter().map(Into::into).collect(),
+        address: connection.place(),
+    }
+}
+
+fn start_log(session: &Session, labels: Labels, cx: &App) {
+    let folder = session_log::folder(cx);
+    let settings = cx.global::<Preferences>().log().clone();
+    session.start_log(move || session_log::create(folder, &labels, &settings));
 }
 
 fn closed_message(reason: &CloseReason) -> String {
