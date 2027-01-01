@@ -11,16 +11,21 @@ mod paste;
 mod preferences;
 mod question_form;
 mod quick_connect;
+mod saved;
 mod scrollbar;
 mod serial;
 mod session_log;
+mod session_tree;
 mod session_view;
 mod settings_panel;
+mod sidebar;
 mod smoke;
 #[cfg(test)]
 mod speed;
 mod terminal_view;
 mod theme;
+mod tree;
+mod window_state;
 mod workspace;
 
 use std::process::{ExitCode, exit};
@@ -28,6 +33,7 @@ use std::process::{ExitCode, exit};
 use gpui::{App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
 
 use connection::{Connection, USAGE};
+use saved::Saved;
 use workspace::Workspace;
 
 fn main() -> ExitCode {
@@ -65,6 +71,8 @@ fn main() -> ExitCode {
             cx.on_app_quit(|_| engine::logs_finished()).detach();
             cx.spawn(async move |cx| {
                 preferences::load(cx).await;
+                window_state::load(cx).await;
+                saved::load(cx).await;
                 cx.update(|cx| open_main_window(connection, smoke_test, cx));
             })
             .detach();
@@ -97,7 +105,11 @@ fn open_main_window(connection: Option<Connection>, smoke_test: bool, cx: &mut A
                         exit(1);
                     }
                 }
-                None => workspace.toggle_quick_connect(window, cx),
+                // With sessions to choose from, a form would be in the way.
+                None if cx.global::<Saved>().sessions().sessions.is_empty() => {
+                    workspace.toggle_quick_connect(window, cx);
+                }
+                None => workspace.find_session(window, cx),
             }
             workspace
         })
