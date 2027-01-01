@@ -505,8 +505,8 @@ impl Login<'_> {
             Err(CloseReason::Failed(why)) if self.keys.refused > 0 => {
                 log(self.events, why.replace('\n', ". ")).await;
                 return Err(failed(format!(
-                    "The device gave up after refusing {}\nIn Quick Connect, choose the right key \
-                     file, or None.",
+                    "The device gave up after refusing {}\nIn the session or template, choose the \
+                     right key file, or None.",
                     match self.keys.refused {
                         1 => "a key".into(),
                         count => format!("{count} keys"),

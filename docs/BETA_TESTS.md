@@ -71,7 +71,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 315 | Add a forward through a network device instead of a server | It works, or the row says that the device doesn't allow it | 3.9 |
 | 310 | Connect over SSH to a device that lets SSH in without a password and asks for a login afterwards, and log in by hand | The app asks for no SSH password, and the device's own login works in the terminal | 1.1 |
 | 311 | For a device that asks for a login after SSH has connected, set up steps in the session's Logon page, by "TL1 login" if it is a TL1 device. If you have one that also asks during SSH, try that too, with two credentials | You end up logged in without typing, and no password shows | 2.5 |
-| 312 | With several keys in the agent, connect to a device that takes only a password | You get to the password. If the device hangs up first, the message says that it refused some keys, and "None" under Key in Quick Connect helps | 1.2 |
+| 312 | With several keys in the agent, connect to a device that takes only a password | You get to the password. If the device hangs up first, the message says that it refused some keys, and "None" under Key in the session or template helps | 1.2 |
 | 313 | Set Pageant to confirm each use of a key, connect, and wait a while before you agree | Other tabs stay quick meanwhile, and the login goes on after you agree | 1.2 |
 
 ## 400: Staying connected
@@ -131,7 +131,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 724 | Import a device list from a spreadsheet, saved as CSV. Then import the same file again | The columns are matched, or you can choose them. The second time there is nothing to add | 2.7 |
 | 725 | Export a folder, look at the file in a text editor, then import it on another computer | Everything is there and no password is | 2.7 |
 | 702 | Find and open a device in your full session list, with Ctrl+Shift+E, part of its name or notes, and Enter | Filtering is instant | 2.2 |
-| 713 | Save a few devices, from + and from Save in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
+| 713 | Save a few devices, from + and with "Save session" in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
 | 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |
 | 715 | Save an old device as a session without allowing old algorithms, and connect twice | You are asked only the first time | 2.2 |
 | 726 | In the box in the title bar, type part of a session's name and press Enter. Do the same with the address of a device that isn't saved | Each opens in a new tab, and the first row was always what you meant | 2.6 |
@@ -144,6 +144,9 @@ Joe tests on Windows. These fill the biggest gaps:
 | 744 | Open two tabs through the same jump host, then close one. Then disconnect or restart the jump host | The second tab opens faster and stays open when the first closes. Losing the jump host closes it with a message that names the jump host | 2.5 |
 | 745 | Put a wrong password in the credential of a logon step. Use a lab device that doesn't lock accounts | The password is sent once. The steps stop, a line says at which step, and you can go on by hand | 2.5 |
 | 746 | Connect to a device with logon steps, and type something before they are done | The steps stop at once, and nothing is mixed into what you typed | 2.5 |
+| 747 | Connect to devices you haven't saved with Quick Connect for a few days, using a template for each kind | You never miss a setting that the form no longer has. Report any that you changed for a single connection | 2.11 |
+| 748 | Use a template with a saved login for a new address, press "Use the saved one", then connect to it again, also after a restart. Then type another user name | It asks only the first time. With another user name, the saved login isn't used | 2.11 |
+| 749 | Right-click a session that works and choose "Save as template". Use the template for a similar device, with "Save session" on | The app asks whether to keep the saved login. The new session connects by itself from then on, and the old one is unchanged | 2.11 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
 | 716 | Save a credential, use it in two sessions, then change its password once. Delete it at the end | Both sessions log in with the new password. Deleting says that two sessions use it, and they ask for a password afterwards | 2.4 |
 | 717 | Save a wrong password and connect. Use a lab device that doesn't lock accounts | It is tried once. You are asked, and the message names the credential | 2.4 |
@@ -157,7 +160,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 706 | Open Files in the sidebar. Copy files both ways with a server and with a network device, including a large one such as a software image, and cancel one | Files match (compare checksums), and typing stays quick | 3.5 |
 | 707 | Copy a file to a device that has no SFTP | It copies with SCP | 3.6 |
 | 730 | Drag files and a folder from your desktop onto the file list, onto a folder in it, and right after typing in the terminal | They are uploaded to where you dropped them | 3.5 |
-| 731 | Choose "Files only" in Quick Connect, connect to a server, and download and upload something | The tab shows the files, and no terminal | 3.5 |
+| 731 | Choose "Files only" in a session or template, connect to a server, and download and upload something | The tab shows the files, and no terminal | 3.5 |
 | 732 | Open the Files section with an old device, and then go on working in its terminal | The section shows its files, or says that there are none. The terminal isn't disturbed | 3.5 |
 | 708 | Arrange panels, lock them and restart the app | The layout and tabs come back | 3.8 |
 | 722 | In the settings, change the log name, for example to `{address}/{date} {time}`, and turn on the time on each line. Log a session | The file is where the name says, and each line starts with the right time | 2.10 |

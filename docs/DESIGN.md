@@ -95,7 +95,7 @@ Built in task 2.4. The key in the icon strip opens a panel where the settings op
 
 Built in task 2.5.
 
-- **"Jump host"** is a row on the Connection page and in Quick Connect, for SSH and Telnet. It opens a box in the same place that finds saved SSH sessions while you type. Its first row is "None".
+- **"Jump host"** is a row on the Connection page, for SSH and Telnet. It opens a box in the same place that finds saved SSH sessions while you type. Its first row is "None".
 - **The Logon page** has a row for each step, with what to wait for, what to send, and how long to wait. A step that sends a user name or password also has a menu: the session's credential, "Ask me", or a saved credential.
 - **"Enable login" and "TL1 login"** add their steps after the ones that are there. What can be typed in a step is explained in one place under them.
 - **When steps stop,** a note at the top right of the terminal says at which step and why. The terminal stays usable, and the note goes away with Dismiss.
@@ -257,24 +257,22 @@ This saves the history a tab already holds, for when logging wasn't on. It is pa
 
 ## Session templates
 
-Built in task 2.11, once saved sessions, credentials and logon steps exist. Quick Connect starts in task 1.6 with only Default.
-
 A template is a session without an address. It holds the same settings as any session, such as protocol, port, old algorithms, echo, logon steps, credential, jump host and button set.
 
 The main reason for templates is that devices ask for a login at different times. A router usually asks while SSH connects. A TL1 device usually asks after SSH has connected, with `ACT-USER`, and some other devices also ask then. Some ask both times, so a template can hold one login for SSH and another for the logon steps.
 
-- **In Quick Connect:** paste an address, pick a template beside it and connect. The list shows only templates, never saved sessions, so it stays short with thousands of sessions.
-- **Only the basics stay in the form:** protocol, address, port, user name, template and "Save session". Serial has the port, speed, data bits, parity, stop bits and flow control instead of the address, port number and user name. Local shells stay listed below.
+- **In Quick Connect:** paste an address, pick a template above it and connect. The list shows only templates, never saved sessions, so it stays short with thousands of sessions.
+- **Only the basics stay in the form:** protocol, address, port, user name, template and "Save session". Under the template, a line says if it brings a saved login, a jump host or logon steps. Serial has the port, speed, data bits, parity, stop bits and flow control instead of the address, port number and user name. Local shells stay listed below.
 - **The template fills in the basics,** and you can change them for that one connection. The template itself doesn't change.
-- **Everything else comes from the template,** so the SSH key choice (task 1.2), old algorithms, local echo, what Enter sends and the idle text leave the form in task 2.11. Until then the form keeps them.
-- **By keyboard:** typing filters the list, such as `tl1` and then the address.
-- **Default** is the built-in template. Any other template can be made the default instead.
+- **Everything else comes from the template,** such as the SSH key, old algorithms, jump host, local echo, what Enter sends and the idle text.
+- **By keyboard:** the form opens in the address. Shift+Tab goes to the template, typing filters the list, such as `tl1`, and Enter goes back to the address.
+- **Default** is the built-in template. Any other template can be made the default instead. An address typed in the title bar uses the default template too, when its protocol is the same.
 - **Making one:** create a new template, or right-click a session and choose "Save as template". That copies the session without its address, leaves the original alone, and asks whether to keep the saved login.
 - **Without making one:** right-click a session and choose "Connect to another address like this".
 - **The user always picks the template.** The app never works it out from the address. It keeps no record of which template went with which address.
-- **Saved logins:** Quick Connect shows which login will be used. The first time a saved login would go to a new address, the app asks before sending it.
-- **Saving the connection** gives the new session its own copy of the settings. Changing the template later doesn't change it.
-- **In the sidebar,** templates have their own section, folded to start, apart from real devices.
+- **Saved logins:** Quick Connect shows which login will be used. The first time a saved login would go to a new address, the app asks before sending it. The question for the password says so, and has a "Use the saved one" button next to typing another. After that, this address isn't asked about again. With another user name than the saved login's, the saved login isn't used.
+- **"Save session"** adds a name and a folder to the form, and the button becomes "Save and connect". It gives the new session its own copy of the settings. Changing the template later doesn't change it.
+- **In the sidebar,** templates have their own section, folded to start, apart from real devices. A double click opens Quick Connect with that template. Right-click for edit, clone, "Use as default" and delete.
 
 ## Sizes
 

@@ -309,7 +309,6 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A folder's jump host can be a session in the folder.** That session then connects directly, and so does any other that the folder's setting would lead back to itself. Only a loop that somebody set by hand is refused.
 - **Tabs also share a jump host that failed.** Those that waited for it get the same answer, so it is asked only once.
 - **Old algorithms that are allowed for a jump host** are saved with the jump host, not with the device behind it.
-- **Quick Connect has the jump host but not the steps,** because its form should keep only the basics.
 - **An exported folder takes its jump hosts along,** with the settings they get from their own folders. Without them nothing would connect elsewhere.
 - **Credentials of steps need the same permission in an import** as any other. Where it isn't given, the step asks, and doesn't use the session's credential instead.
 - **Deleting a session says how many others go through it.** They keep the setting, and connecting says that their jump host is gone.
@@ -322,3 +321,15 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The colors that warn have another shape than the others.** With one shape for all, a red production system and a green lab would look the same to many people.
 - **The app gives the colors no meaning of its own.** Nothing is marked until somebody chooses a color, and nothing asks or behaves differently because of it.
 - **The line is drawn over the terminal's empty edge.** If it took room, choosing a color would resize the device's screen.
+
+**47. How session templates work (2027-01-01).** Choices made while building task 2.11, beyond decision 20 and the M2 spec:
+
+- **Quick Connect lost every setting but the basics.** Whoever needs another one makes a template, edits the saved session, or picks "Connect to another address like this" on a session.
+- **The built-in template can't be changed or deleted.** It is called Default until another template is the default, and Built-in after that.
+- **What was typed stays when another template is picked,** except the protocol, because the template says how to connect.
+- **A saved login needs a yes for each new address,** with its port. The yes is kept with the credential in `credentials.toml`, under `allowed`. Saved sessions don't ask, because somebody chose the login for them.
+- **"Save session" doesn't count as that yes.** The login came from the template, so the app still asks the first time.
+- **Another user name drops the template's saved login.** Its password belongs to somebody else.
+- **A template can keep or drop the saved login** when it is made from a session. The app asks, because a template goes to any address.
+- **Exports leave templates out,** and an import says how many it skipped. An export is for handing devices to somebody else.
+- **Logon steps now also run without a saved session,** when the template has some.
