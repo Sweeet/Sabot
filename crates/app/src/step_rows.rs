@@ -164,7 +164,8 @@ impl StepRows {
         let credential = uses_credential(&sends).then(|| {
             let credentials = cx.global::<Logins>().credentials();
             let label = match &row.credential {
-                None => "The session's credential".into(),
+                None => SESSIONS.into(),
+                Some(id) if id.is_empty() => ASK.into(),
                 Some(id) => (credentials.get(id))
                     .map_or("Deleted credential".into(), |known| known.name.clone()),
             };
@@ -182,7 +183,7 @@ impl StepRows {
             credential_menu(
                 ("step-credential", id),
                 label,
-                ("The session's credential", None),
+                vec![(SESSIONS, None), (ASK, Some(String::new()))],
                 choose,
             )
         });
@@ -215,6 +216,10 @@ impl StepRows {
             )
     }
 }
+
+/// What a step can use instead of a saved credential of its own.
+const SESSIONS: &str = "The session's credential";
+const ASK: &str = "Ask me";
 
 fn uses_credential(send: &str) -> bool {
     [SavedStep::USER, SavedStep::PASSWORD]

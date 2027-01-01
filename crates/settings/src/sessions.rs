@@ -1,6 +1,6 @@
 //! Saved sessions and their folders, and the file that holds them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
+use crate::credentials::Credentials;
 use crate::folder;
 use crate::session_settings::{Protocol, SessionSettings, Setting};
 use crate::text_file::{Entry, TextFile, mistake, parse, write_entries};
@@ -282,10 +283,81 @@ impl Sessions {
         part
     }
 
-    /// Writes them to a file of their own, which can be imported again. The error is a sentence for
-    /// the user.
-    pub fn export(&self, path: &Path) -> Result<(), String> {
-        let text = toml::to_string(self).map_err(|error| format!("Could not export: {error}."))?;
+    /// Replaces every credential, or drops it if there is nothing to replace it with.
+    pub(crate) fn change_credentials(&mut self, mut change: impl FnMut(&str) -> Option<String>) {
+        let mut dropped = |settings: &mut SessionSettings| {
+            for step in settings.logon_steps.iter_mut().flatten() {
+                let old = step.credential.take_if(|id| !id.is_empty());
+                if let Some(old) = old {
+                    // Without one it would use the session's, which was never meant for it.
+                    step.credential = change(&old).or_else(|| Some(String::new()));
+                }
+            }
+            match settings.credential.as_deref() {
+                None | Some("") => false,
+                Some(old) => {
+                    settings.credential = change(old);
+                    settings.credential.is_none()
+                }
+            }
+        };
+        let folders: Vec<_> = (self.folders.iter_mut().enumerate())
+            .filter_map(|(index, folder)| dropped(&mut folder.settings).then_some(index))
+            .collect();
+        let sessions: Vec<_> = (self.sessions.iter_mut().enumerate())
+            .filter_map(|(index, session)| dropped(&mut session.settings).then_some(index))
+            .collect();
+        // A folder further out may have another one, which was never meant for these.
+        let others = |all: &Self, folder: &Option<String>| {
+            let around = all.inherited(folder.as_deref(), None).settings.credential;
+            around.filter(|id| !id.is_empty()).map(|_| String::new())
+        };
+        for index in folders {
+            self.folders[index].settings.credential = others(self, &self.folders[index].parent);
+        }
+        for index in sessions {
+            self.sessions[index].settings.credential = others(self, &self.sessions[index].folder);
+        }
+    }
+
+    /// The credentials that the last `count` sessions get from any of these folders, by ID.
+    pub fn credentials_from(&self, folders: &[Folder], count: usize) -> BTreeSet<String> {
+        let ids: HashSet<&str> = folders.iter().map(|folder| folder.id.as_str()).collect();
+        let last = &self.sessions[self.sessions.len() - count..];
+        let places: HashSet<_> = (last.iter())
+            .filter_map(|session| {
+                let settings = &session.settings;
+                let gets = (
+                    settings.credential.is_none(),
+                    settings.logon_steps.is_none(),
+                );
+                Some((session.folder.as_deref()?, gets))
+            })
+            .collect();
+        let credentials = |(place, (login, steps))| {
+            let inherited = self.inherited(Some(place), None);
+            let is_from = |setting| {
+                let from = inherited.from.get(&setting);
+                from.is_some_and(|from| ids.contains(&**from))
+            };
+            let login = login && is_from(Setting::Credential);
+            let steps = steps && is_from(Setting::LogonSteps);
+            let of_steps = (inherited.settings.logon_steps.into_iter().flatten())
+                .filter(move |_| steps)
+                .filter_map(|step| step.credential);
+            (inherited.settings.credential.filter(|_| login).into_iter()).chain(of_steps)
+        };
+        let all = places.into_iter().flat_map(credentials);
+        all.filter(|id| !id.is_empty()).collect()
+    }
+
+    /// Writes them to a file of their own, which can be imported again. Credentials are there by
+    /// name, because their IDs mean nothing elsewhere. The error is a sentence for the user.
+    pub fn export(&self, path: &Path, credentials: &Credentials) -> Result<(), String> {
+        let mut sessions = self.clone();
+        sessions.change_credentials(|id| Some(credentials.get(id)?.name.clone()));
+        let text =
+            toml::to_string(&sessions).map_err(|error| format!("Could not export: {error}."))?;
         TextFile::at(path.into()).write(&format!("{EXPORT_HEADING}{text}"))
     }
 

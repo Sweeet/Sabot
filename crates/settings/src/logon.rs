@@ -13,7 +13,7 @@ pub struct SavedStep {
     /// It can have [`SavedStep::USER`], [`SavedStep::PASSWORD`] and [`SavedStep::TAG`] in it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub send: String,
-    /// The ID of a saved credential, instead of the session's.
+    /// The ID of a saved credential, instead of the session's. Empty to ask each time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
     /// How long to wait.

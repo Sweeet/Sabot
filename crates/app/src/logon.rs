@@ -73,8 +73,11 @@ fn parts(
     step: &SavedStep,
 ) -> Vec<LogonPart> {
     let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
-    let chosen = filled(&step.credential);
-    let credential = chosen.clone().or_else(|| filled(&settings.credential));
+    let credential = filled(
+        step.credential
+            .as_ref()
+            .map_or(&settings.credential, |_| &step.credential),
+    );
     let known = credential.as_deref().and_then(|id| credentials.get(id));
     let mut parts = vec![];
     let mut rest = step.send.as_str();
@@ -192,6 +195,12 @@ mod tests {
             (&run[1].wait_for, run[1].send.len()),
             (&WaitFor::Tl1Reply, 0)
         );
+
+        // A step can ask instead, also when the session has a credential.
+        let mut asks = settings.clone();
+        asks.logon_steps.as_mut().unwrap()[0].credential = Some(String::new());
+        let run = steps("a", &asks, &credentials);
+        assert_eq!(credential_of(values(&run)[0]), None);
 
         // Without a credential, the session's user is known and the password is asked for.
         settings.credential = None;

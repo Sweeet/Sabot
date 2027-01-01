@@ -1724,8 +1724,10 @@ impl Render for SessionView {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     use engine::Question;
@@ -2112,11 +2114,18 @@ mod tests {
             let secret = keychain::Secret::new(PASSWORD.into());
             logins::save(lab.unwrap(), Some(secret), cx)
         });
-        changed.detach();
+        let saved = Rc::new(Cell::new(false));
+        let is_saved = saved.clone();
+        cx.spawn(async move |_| {
+            changed.await.unwrap();
+            saved.set(true);
+        })
+        .detach();
         let asked = Asked::Password {
             device: format!("{USER}@{}", login.device.address),
         };
-        login.wait(cx, |_| login.keychain.secret("Lab").unwrap() == PASSWORD);
+        login.wait(cx, |_| is_saved.get());
+        assert_eq!(login.keychain.secret("Lab").unwrap(), PASSWORD);
         cx.update(|_, cx| {
             logins::forget(&asked, cx);
             assert!(!cx.global::<Logins>().was_refused("Lab", &asked));

@@ -12,11 +12,15 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     input::{InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use settings::{Added, Column, Columns, Destination, Found, Import, Sessions, Table, new_id};
+use settings::{
+    Added, Asked, Column, Columns, Destination, Found, Import, Sessions, Table, new_id,
+};
 
+use crate::logins::Logins;
 use crate::panel::small_button;
 use crate::quick_connect::{hint, row, small_input};
 use crate::saved::{self, Saved};
@@ -56,6 +60,9 @@ enum File {
 /// What would happen if the user agreed now.
 struct Preview {
     found: Arc<Found>,
+    asked: Asked,
+    /// The names of credentials that sessions would get from folders that are here already.
+    from_folders: Vec<String>,
     added: Added,
     /// The folders of the file that have sessions of their own, and how many.
     folders: Vec<(String, usize)>,
@@ -69,6 +76,8 @@ pub struct ImportPanel {
     place: Option<Destination>,
     new_folder: Entity<InputState>,
     new_id: String,
+    /// Whether sessions may log in with credentials that are saved here.
+    use_credentials: bool,
     /// `None` while it is worked out.
     preview: Option<Preview>,
     working: Task<()>,
@@ -122,6 +131,7 @@ impl ImportPanel {
             place: folder.map(|folder| Destination::Folder(Some(folder))),
             new_folder,
             new_id: new_id(),
+            use_credentials: false,
             preview: None,
             working,
             _changes: [typed, changed],
@@ -149,15 +159,24 @@ impl ImportPanel {
         self.preview = None;
         let to = self.destination(cx);
         let saved = cx.global::<Saved>().sessions().clone();
+        let credentials = cx.global::<Logins>().credentials().clone();
+        let allowed = self.use_credentials;
         let working = async move {
-            let found = match table {
-                Some((table, columns)) => Arc::new(table.sessions(&columns)),
-                None => found.unwrap_or_default(),
+            let mut found = match table {
+                Some((table, columns)) => table.sessions(&columns),
+                None => found.as_deref().cloned().unwrap_or_default(),
             };
-            let added = Sessions::clone(&saved).import(&found.sessions, &to);
+            let asked = found.link_credentials(&credentials, allowed);
+            let mut all = Sessions::clone(&saved);
+            let added = all.import(&found.sessions, &to);
+            let used = all.credentials_from(&saved.folders, added.sessions);
+            let used = used.iter().filter_map(|id| credentials.get(id));
+            let from_folders = used.map(|credential| credential.name.clone()).collect();
             let folders = folders(&found.sessions);
             Preview {
-                found,
+                found: found.into(),
+                asked,
+                from_folders,
                 added,
                 folders,
             }
@@ -313,9 +332,11 @@ impl ImportPanel {
         rows
     }
 
-    fn preview(&self, preview: &Preview, cx: &Context<Self>) -> Div {
+    fn preview(&self, preview: &Preview, cx: &mut Context<Self>) -> Div {
         let Preview {
             found,
+            asked,
+            from_folders,
             added,
             folders,
         } = preview;
@@ -356,6 +377,21 @@ impl ImportPanel {
                 list.child(div().text_color(quiet).child(more))
             });
 
+        let credentials = (!asked.saved.is_empty()).then(|| {
+            let names: Vec<_> = asked.saved.iter().map(String::as_str).collect();
+            let label = format!(
+                "Log in with the credentials saved here: {}",
+                names.join(", ")
+            );
+            Checkbox::new("use-credentials")
+                .xsmall()
+                .label(label)
+                .checked(self.use_credentials)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.use_credentials = *checked;
+                    this.update_preview(cx);
+                }))
+        });
         let mut notes = vec![];
         if added.duplicates > 0 {
             let duplicates = count(added.duplicates, "session");
@@ -368,6 +404,19 @@ impl ImportPanel {
                 list = format!("{list} and {more} more");
             }
             notes.push(format!("Skipped, {why}: {list}."));
+        }
+        if !from_folders.is_empty() {
+            let names = from_folders.join(", ");
+            notes.push(format!(
+                "Sessions in folders that are here already log in with their credentials: {names}."
+            ));
+        }
+        if !asked.missing.is_empty() {
+            let names: Vec<_> = asked.missing.iter().map(String::as_str).collect();
+            let names = names.join(", ");
+            notes.push(format!(
+                "Credentials that aren't saved here under that name: {names}."
+            ));
         }
         if !found.left_out.is_empty() {
             let names: Vec<_> = found.left_out.iter().map(String::as_str).collect();
@@ -389,6 +438,7 @@ impl ImportPanel {
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(summary))
             .when(!folders.is_empty(), |preview| preview.child(list))
+            .children(credentials)
             .child(
                 div()
                     .id("import-notes")

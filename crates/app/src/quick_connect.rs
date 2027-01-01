@@ -933,7 +933,7 @@ impl QuickConnect {
                 this.set(Setting::Credential, &chosen, window, cx);
             });
         };
-        credential_menu("credential", label, ("None", none), choose)
+        credential_menu("credential", label, vec![("None", none)], choose)
     }
 
     /// The saved session to go through, and a box to find another one.
@@ -1391,11 +1391,11 @@ impl QuickConnect {
     }
 }
 
-/// A menu with the saved credentials, and with another choice before them.
+/// A menu with the saved credentials, and with other choices before them.
 pub fn credential_menu(
     id: impl Into<ElementId>,
     label: String,
-    first: (&'static str, Option<String>),
+    first: Vec<(&'static str, Option<String>)>,
     choose: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let choose = Rc::new(choose);
@@ -1415,7 +1415,9 @@ pub fn credential_menu(
                     .on_click(move |_, window, cx| choose(credential.clone(), window, cx))
             };
             let menu = menu.scrollable(true).max_h(px(320.));
-            let menu = menu.item(item(first.0.into(), first.1.clone()));
+            let menu = (first.iter().cloned()).fold(menu, |menu, (label, chosen)| {
+                menu.item(item(label.into(), chosen))
+            });
             if all.is_empty() {
                 let add = PopupMenuItem::new("Add one with the key button on the left");
                 return menu.item(add.disabled(true));

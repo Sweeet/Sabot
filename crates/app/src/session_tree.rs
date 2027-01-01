@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -23,6 +23,7 @@ use gpui_kit::component::{
 use settings::{Folder, SavedSession, Sessions, new_id};
 
 use crate::form_values::Editing;
+use crate::logins::Logins;
 use crate::panel::small_button;
 use crate::saved::{self, Saved};
 use crate::sidebar::header_button;
@@ -618,6 +619,7 @@ impl SessionTree {
     /// Writes a folder with everything in it, or all sessions, to a file that the user chooses.
     fn export(&mut self, folder: Option<&Row>, cx: &mut Context<Self>) {
         let sessions = cx.global::<Saved>().sessions().clone();
+        let credentials = cx.global::<Logins>().credentials().clone();
         let id = folder.map(|row| row.id.clone());
         let name = folder.map_or("sessions", |row| &row.name);
         // Some characters can't be in the name of a file.
@@ -633,8 +635,9 @@ impl SessionTree {
             };
             let result = match chosen {
                 Ok(Some(path)) => {
-                    let writing = async move { write_export(&sessions, id.as_deref(), &path) };
-                    cx.background_executor().spawn(writing).await
+                    let part =
+                        async move { sessions.part(id.as_deref()).export(&path, &credentials) };
+                    cx.background_executor().spawn(part).await
                 }
                 Ok(None) => Ok(()),
                 Err(_) => Err("No file picker opened, so nothing was exported.".into()),
@@ -938,10 +941,6 @@ fn menu_item(
             let _ = tree.update(cx, |tree, cx| act(tree, window, cx));
         });
     })
-}
-
-fn write_export(sessions: &Sessions, folder: Option<&str>, path: &Path) -> Result<(), String> {
-    sessions.part(folder).export(path)
 }
 
 /// For several rows, of which some are sessions.
