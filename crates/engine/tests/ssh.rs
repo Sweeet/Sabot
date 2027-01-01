@@ -1,6 +1,8 @@
 //! Logging in over SSH, driven through the command API like the window does.
 
 mod common;
+#[path = "common/file_server.rs"]
+mod file_server;
 #[path = "common/ssh_server.rs"]
 mod ssh_server;
 
@@ -62,6 +64,7 @@ impl Computer {
             settings: self.settings.clone(),
             agents: self.agents.clone(),
             terminal: TerminalName("vt220".into()),
+            files_only: false,
         };
         Session::open(ssh, SIZE, create_terminal).unwrap()
     }

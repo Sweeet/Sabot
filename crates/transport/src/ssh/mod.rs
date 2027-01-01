@@ -4,6 +4,7 @@
 //! here follow one connection from the first address to the end of the shell.
 
 mod algorithms;
+mod files;
 mod keys;
 mod overheard;
 mod tied;
@@ -32,6 +33,10 @@ use overheard::Overheard;
 use tied::Tied;
 
 pub use algorithms::{AlgorithmKind, AlgorithmLists, OldAlgorithm, SshSettings};
+pub use files::{
+    Access, Entry, Existing, FileError, Files, Kind, Progress, RemoteItem, RemotePath, Summary,
+    Transfer, TransferState, shown,
+};
 pub use keys::{Agent, LoginKey};
 
 /// From the first byte to the device's key. Old devices can take many seconds to work it out.
@@ -60,6 +65,8 @@ pub struct Ssh {
     /// Asked for keys if the settings say so.
     pub agents: Vec<Agent>,
     pub terminal: TerminalName,
+    /// Start no shell, for a session that is only used for its files.
+    pub files_only: bool,
 }
 
 impl Transport for Ssh {
@@ -105,7 +112,8 @@ impl Ssh {
             connection = self.log_in(&events) => connection?,
             () = session_closed(&mut closing) => return Ok(CloseReason::Requested),
         };
-        run_shell(connection, &self.terminal.0, events, input, size).await
+        let terminal = (!self.files_only).then_some(&*self.terminal.0);
+        run(connection, terminal, events, input, size).await
     }
 
     async fn log_in(&self, events: &mpsc::Sender<Event>) -> Result<Connection> {
@@ -878,17 +886,87 @@ impl Client {
     }
 }
 
-async fn run_shell(
+/// Runs the connection until it ends, with a shell if there is a name for the terminal.
+async fn run(
     connection: Connection,
+    terminal: Option<&str>,
+    events: mpsc::Sender<Event>,
+    input: mpsc::UnboundedReceiver<Input>,
+    size: watch::Receiver<WindowSize>,
+) -> Result<CloseReason> {
+    let Connection {
+        handle,
+        mut ended,
+        _open,
+    } = connection;
+    // Files have channels of their own. They end with the connection, whoever still has them.
+    let handle = Arc::new(handle);
+    let reason = match terminal {
+        Some(terminal) => run_shell(&handle, ended.clone(), terminal, events, input, size).await,
+        None => run_without_shell(&handle, ended.clone(), events, input, size).await,
+    };
+    let goodbye = async {
+        let sent = handle.disconnect(Disconnect::ByApplication, "", "").await;
+        if sent.is_ok() {
+            let _ = ended.wait_for(Option::is_some).await;
+        }
+    };
+    let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
+    reason
+}
+
+/// The device is ready.
+async fn opened(handle: &Arc<Handle<Client>>, events: &mpsc::Sender<Event>) {
+    let _ = events.send(Event::Opened).await;
+    let _ = events.send(Event::Files(Files::new(handle.clone()))).await;
+}
+
+async fn run_without_shell(
+    handle: &Arc<Handle<Client>>,
+    mut ended: watch::Receiver<Option<End>>,
+    events: mpsc::Sender<Event>,
+    mut input: mpsc::UnboundedReceiver<Input>,
+    mut size: watch::Receiver<WindowSize>,
+) -> Result<CloseReason> {
+    opened(handle, &events).await;
+    let writing = async {
+        while let Some(input) = input.recv().await {
+            match input {
+                Input::KeepAlive => {
+                    let _ = handle.send_keepalive(true).await;
+                }
+                Input::Report(sent) => sent.report(),
+                Input::Bytes(_) | Input::Break => {}
+            }
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        end = why_it_ended(&mut ended) => how_it_closed(end),
+        () = writing => unreachable!("writing never ends by itself"),
+        () = session_closed(&mut size) => Ok(CloseReason::Requested),
+    }
+}
+
+/// For an end that came after the login, without the code of a shell.
+fn how_it_closed(end: Option<End>) -> Result<CloseReason> {
+    match end {
+        Some(End::Message(message)) => Err(closed_by_device(&message)),
+        Some(End::Broken) => Err(dial::connection_lost()),
+        _ => Ok(CloseReason::Ended),
+    }
+}
+
+async fn run_shell(
+    handle: &Arc<Handle<Client>>,
+    mut ended: watch::Receiver<Option<End>>,
     terminal: &str,
     events: mpsc::Sender<Event>,
     mut input: mpsc::UnboundedReceiver<Input>,
     mut size: watch::Receiver<WindowSize>,
 ) -> Result<CloseReason> {
-    let mut ended = connection.ended.clone();
     let mut closing = size.clone();
-    let handle = &connection.handle;
-    let opened = async {
+    let opening = async {
         let channel = handle.channel_open_session().await?;
         let WindowSize { columns, rows } = *size.borrow_and_update();
         let (columns, rows) = (columns.into(), rows.into());
@@ -899,7 +977,7 @@ async fn run_shell(
         Ok::<_, russh::Error>(channel)
     };
     let channel = tokio::select! {
-        channel = opened => channel,
+        channel = opening => channel,
         () = session_closed(&mut closing) => return Ok(CloseReason::Requested),
     };
     let channel = match channel {
@@ -914,7 +992,7 @@ async fn run_shell(
     };
     // Some devices never confirm a shell, and a TL1 port can stay silent until it is spoken to,
     // so there is nothing to wait for.
-    let _ = events.send(Event::Opened).await;
+    opened(handle, &events).await;
 
     let (mut reader, writer) = channel.split();
     let reading = async {
@@ -954,11 +1032,7 @@ async fn run_shell(
         if let Some(code) = exit_code {
             return Ok(CloseReason::Exited { code });
         }
-        match why_it_ended(&mut ended).await {
-            Some(End::Message(message)) => Err(closed_by_device(&message)),
-            Some(End::Broken) => Err(dial::connection_lost()),
-            _ => Ok(CloseReason::Ended),
-        }
+        how_it_closed(why_it_ended(&mut ended).await)
     };
     // These have their own loops, so that a device that doesn't read can't hold up its output,
     // a new size or closing.
@@ -994,22 +1068,12 @@ async fn run_shell(
                 .await;
         }
     };
-    let reason = tokio::select! {
+    tokio::select! {
         reason = reading => reason,
         () = writing => unreachable!("writing never ends by itself"),
         () = resizing => Ok(CloseReason::Requested),
         () = session_closed(&mut closing) => Ok(CloseReason::Requested),
-    };
-
-    let goodbye = async {
-        let sent = handle.disconnect(Disconnect::ByApplication, "", "").await;
-        if sent.is_ok() {
-            let mut ended = connection.ended.clone();
-            let _ = ended.wait_for(Option::is_some).await;
-        }
-    };
-    let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
-    reason
+    }
 }
 
 /// Returns when the session wants the connection closed.

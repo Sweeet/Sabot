@@ -46,6 +46,9 @@ hmac = "0.13"
 jiff = "1.1"
 portable-pty = "0.9.0"
 regex = "1.13"
+# Only needs a byte stream, so its russh version doesn't matter.
+# With raw strings, a name that isn't UTF-8 stays as it is.
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 serde = { version = "1.0", features = ["derive"] }
 sha1 = "0.11"
 socket2 = "0.6"
