@@ -1,10 +1,11 @@
 //! The user's settings while the app runs. The file is only ever touched in the background.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use engine::{Highlight, HighlightColor, Highlights, Rgb};
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
-use settings::{Color, Find, Keys, Log, Paste, Settings, SettingsFile, Terminal, Web};
+use settings::{Color, Find, Keys, Log, SessionSettings, Settings, SettingsFile, Terminal, Web};
 
 use crate::{logins, saved};
 
@@ -17,6 +18,8 @@ pub struct Preferences {
     settings: Settings,
     /// The font to draw with instead, when the one in the settings isn't installed.
     other_font: Option<SharedString>,
+    /// Empty until a session has a font of its own, and then listed once.
+    installed: Installed,
     problem: Option<SharedString>,
     /// Made from the settings in the background, so they can be a moment behind.
     highlights: Highlights,
@@ -25,6 +28,15 @@ pub struct Preferences {
     saving: bool,
     /// How many changes there have been, to notice one that came while the file was read.
     changes: u64,
+}
+
+/// The names of the fonts on this computer.
+#[derive(Default)]
+enum Installed {
+    #[default]
+    Unknown,
+    Listing,
+    Known(HashSet<String>),
 }
 
 impl Global for Preferences {}
@@ -185,6 +197,26 @@ pub async fn installed_fonts(cx: &AsyncApp) -> Vec<String> {
     cx.background_executor().spawn(listing).await
 }
 
+/// Finds out whether a session's own font is installed. Until then it is drawn as if it were.
+pub fn check_font(font: &str, cx: &mut App) {
+    let preferences = cx.global::<Preferences>();
+    let other = font != Terminal::DEFAULT_FONT && font != preferences.settings.terminal.font;
+    if !other || !matches!(preferences.installed, Installed::Unknown) {
+        return;
+    }
+    // The settings haven't changed, so nobody has to be told.
+    cx.global_mut::<Preferences>().installed = Installed::Listing;
+    cx.spawn(async move |cx| {
+        let fonts = installed_fonts(cx).await.into_iter().collect();
+        cx.update(|cx| {
+            cx.update_global(|preferences: &mut Preferences, _| {
+                preferences.installed = Installed::Known(fonts);
+            });
+        });
+    })
+    .detach();
+}
+
 /// Changes settings at once, and in the file soon after.
 pub fn change(change: impl Fn(&mut Settings) + Send + 'static, cx: &mut App) {
     let start = cx.update_global(|preferences: &mut Preferences, _| {
@@ -302,8 +334,9 @@ impl Preferences {
         &self.settings.keys
     }
 
-    pub fn paste(&self) -> &Paste {
-        &self.settings.paste
+    /// What they are for a session, with what it and its folders set in their place.
+    pub fn for_session(&self, own: &SessionSettings) -> Settings {
+        self.settings.with(own)
     }
 
     pub fn files(&self) -> &settings::Files {
@@ -328,10 +361,22 @@ impl Preferences {
         &self.highlights
     }
 
-    /// The font to draw the terminal with.
-    pub fn terminal_font(&self) -> SharedString {
-        let chosen = || self.settings.terminal.font.clone().into();
-        self.other_font.clone().unwrap_or_else(chosen)
+    /// What to draw a terminal with that should have this font.
+    pub fn drawn_font(&self, font: &str) -> SharedString {
+        let missing = match &self.installed {
+            _ if font == Terminal::DEFAULT_FONT => false,
+            _ if font == self.settings.terminal.font => {
+                return (self.other_font.clone()).unwrap_or_else(|| font.to_owned().into());
+            }
+            Installed::Known(fonts) => !fonts.contains(font),
+            _ => false,
+        };
+        let font = if missing {
+            Terminal::DEFAULT_FONT
+        } else {
+            font
+        };
+        font.to_owned().into()
     }
 }
 
@@ -407,7 +452,14 @@ mod tests {
         edit("[terminal]\nfont = \"Nonesuch\"\n", cx);
         assert!(problem(cx).contains("Nonesuch"), "{}", problem(cx));
         cx.read_global(|preferences: &Preferences, _| {
-            assert_eq!(preferences.terminal_font(), Terminal::DEFAULT_FONT);
+            assert_eq!(preferences.drawn_font("Nonesuch"), Terminal::DEFAULT_FONT);
+            assert_eq!(preferences.drawn_font("Another"), "Another");
+        });
+        // A session's own font is looked for when it is needed.
+        cx.update(|cx| check_font("Another", cx));
+        cx.run_until_parked();
+        cx.read_global(|preferences: &Preferences, _| {
+            assert_eq!(preferences.drawn_font("Another"), Terminal::DEFAULT_FONT);
         });
     }
 }

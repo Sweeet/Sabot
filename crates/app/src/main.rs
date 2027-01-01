@@ -13,6 +13,7 @@ mod file_names;
 mod file_server;
 mod files_panel;
 mod find;
+mod form_values;
 mod forwards;
 mod icons;
 mod import_panel;

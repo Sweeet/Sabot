@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use roxmltree::{Document, Node};
 
 use super::{Builder, Found, key_file, port};
-use crate::sessions::{Echo, Flow, ParityBit, Protocol, SessionSettings};
+use crate::session_settings::{Echo, Flow, ParityBit, Protocol, SessionSettings};
 
 /// Settings that we don't have, and what they are when nobody set them.
 const LEFT_OUT: [(&str, &str, &str); 12] = [

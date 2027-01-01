@@ -451,9 +451,25 @@ fn folders_in_any_order_and_settings_from_later_versions_are_read() {
         id: "in".into(),
         name: "Mine".into(),
         parent: None,
+        ..Default::default()
     });
     let added = saved.import(&found.sessions, &Destination::Folder(None));
     assert_eq!((added.sessions, added.folders), (1, 2));
     let folder = saved.sessions[0].folder.clone().unwrap();
     assert_eq!(saved.path(&folder), ["Outer", "Inner"]);
+}
+
+#[test]
+fn an_exported_folder_keeps_what_it_gets_from_above() {
+    let text = "[[folder]]\nid = \"out\"\nname = \"Outer\"\nuser = \"admin\"\nport = 2222\n\
+        [[folder]]\nid = \"in\"\nname = \"Inner\"\nparent = \"out\"\nport = 22\n\
+        [[session]]\nid = \"a\"\nname = \"A\"\naddress = \"192.0.2.1\"\nfolder = \"in\"\n";
+    let all = sessions(text.as_bytes()).sessions;
+    let inner = all.folders.iter().find(|folder| folder.name == "Inner");
+    let part = all.part(Some(&inner.unwrap().id));
+    assert_eq!(part.folders.len(), 1);
+    let settings = part.settings_of(&part.sessions[0]);
+    assert_eq!(settings, all.settings_of(&all.sessions[0]));
+    assert_eq!(settings.user.as_deref(), Some("admin"));
+    assert_eq!(settings.port, Some(22));
 }

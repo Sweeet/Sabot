@@ -19,7 +19,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::{SavedForward, SavedSession, SecretKind};
+use settings::{SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
 
 use crate::connection::Connection;
 use crate::connection_log;
@@ -138,23 +138,31 @@ impl SessionView {
         window: &mut Window,
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
-        connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
+        let own = saved.map(|saved| cx.global::<Saved>().sessions().settings_of(saved));
+        let own = own.unwrap_or_default();
+        let settings = cx.global::<Preferences>().for_session(&own);
+        connection.set_terminal_name(&settings.terminal.name);
         use_credential(&mut connection, cx);
         let session = connection.open(size)?;
         session.set_idle_text(idle_text);
-        if let (Connection::Ssh(..), Some(saved)) = (&connection, saved) {
-            let forwards = saved.settings.forwards.iter().flatten();
-            for forward in forwards.filter_map(forwards::from_saved) {
+        if let Connection::Ssh(..) = &connection {
+            for forward in own
+                .forwards
+                .iter()
+                .flatten()
+                .filter_map(forwards::from_saved)
+            {
                 session.add_forward(forward);
             }
         }
-        Ok(cx.new(|cx| Self::new(connection, session, saved, size, window, cx)))
+        Ok(cx.new(|cx| Self::new(connection, session, saved, own, size, window, cx)))
     }
 
     fn new(
         connection: Connection,
         session: Session,
         saved: Option<&SavedSession>,
+        own: SessionSettings,
         size: Size,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -163,17 +171,22 @@ impl SessionView {
         let saved = saved.map(|saved| saved.id.clone());
         if saved.is_some() {
             cx.observe_global::<Saved>(|this, cx| {
-                // A session that was deleted keeps its last name here.
-                if let Some(name) = this.saved_session(cx).map(|saved| saved.name.clone())
-                    && name != this.name
-                {
+                // A session that was deleted keeps its last name and settings here.
+                let Some(saved) = this.saved_session(cx) else {
+                    return;
+                };
+                let name = saved.name.clone();
+                let own = cx.global::<Saved>().sessions().settings_of(saved);
+                (this.terminal).update(cx, |terminal, cx| terminal.use_own(own, cx));
+                if name != this.name {
                     this.name = name;
-                    cx.notify();
                 }
+                // The tab may have another color now.
+                cx.notify();
             })
             .detach();
         }
-        let terminal = cx.new(|cx| TerminalView::new(session.clone(), size, window, cx));
+        let terminal = cx.new(|cx| TerminalView::new(session.clone(), own, size, window, cx));
         cx.subscribe_in(&terminal, window, |this, _, event, window, cx| {
             let PasteRequested(text) = event;
             this.paste(text, window, cx);
@@ -192,7 +205,7 @@ impl SessionView {
             })
             .detach();
         }
-        let logs = cx.global::<Preferences>().log().every_connection && !files_only;
+        let logs = terminal.read(cx).settings().log.every_connection && !files_only;
         if logs {
             start_log(
                 &session,
@@ -235,9 +248,15 @@ impl SessionView {
 
     /// The keys go with the terminal that the device was told about when it connected.
     fn choose_keys(connection: &Connection, terminal: &Entity<TerminalView>, cx: &mut App) {
-        let name = &cx.global::<Preferences>().terminal().name;
-        let vt = keys::is_vt(name) && !connection.is_local();
-        terminal.update(cx, |terminal, _| terminal.use_vt_keys(vt));
+        terminal.update(cx, |terminal, _| {
+            let vt = keys::is_vt(&terminal.settings().terminal.name) && !connection.is_local();
+            terminal.use_vt_keys(vt);
+        });
+    }
+
+    /// The user's settings as they are for this session.
+    pub fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
+        self.terminal.read(cx).settings()
     }
 
     fn saved_session<'a>(&self, cx: &'a App) -> Option<&'a SavedSession> {
@@ -303,8 +322,9 @@ impl SessionView {
     pub fn remove_forward(&self, id: u64, cx: &mut App) {
         if let Some(known) = self.forwards.iter().find(|known| known.id == id) {
             let saved = forwards::to_saved(&known.forward);
+            let all = cx.global::<Saved>().sessions();
             let is_kept = (self.saved_session(cx))
-                .and_then(|session| session.settings.forwards.as_ref())
+                .and_then(|session| all.settings_of(session).forwards)
                 .is_some_and(|all| all.contains(&saved));
             if is_kept {
                 let forget = move |all: &mut Vec<SavedForward>| {
@@ -330,9 +350,12 @@ impl SessionView {
         };
         let change = move |sessions: &mut settings::Sessions| {
             if let Some(mut session) = sessions.session(&id).cloned() {
-                let mut forwards = session.settings.forwards.take().unwrap_or_default();
+                // A session that changes what its folder has gets a list of its own.
+                let mut forwards = sessions.settings_of(&session).forwards.unwrap_or_default();
                 change(&mut forwards);
-                session.settings.forwards = Some(forwards).filter(|all| !all.is_empty());
+                let around = sessions.inherited(session.folder.as_deref(), None).settings;
+                let differs = forwards != around.forwards.unwrap_or_default();
+                session.settings.forwards = differs.then_some(forwards);
                 sessions.put_session(session);
             }
         };
@@ -397,9 +420,9 @@ impl SessionView {
         }
     }
 
-    /// The size that another terminal in the same place should start with.
-    pub fn grid(&self, window: &Window, cx: &App) -> Size {
-        self.terminal.read(cx).unzoomed_grid(window, cx)
+    /// The room that its terminal has, once it was drawn.
+    pub fn area(&self, cx: &App) -> Option<gpui::Size<gpui::Pixels>> {
+        self.terminal.read(cx).area()
     }
 
     /// Makes the text larger or smaller by this many steps, or resets it.
@@ -496,7 +519,7 @@ impl SessionView {
             return;
         }
         // One line with a line break counts too, because it would press Enter.
-        if !cx.global::<Preferences>().paste().preview_lines || !text.contains(['\r', '\n']) {
+        if !self.settings(cx).paste.preview_lines || !text.contains(['\r', '\n']) {
             self.send_paste(text, cx);
             return;
         }
@@ -579,7 +602,7 @@ impl SessionView {
 
     fn paste_delays(&self, cx: &App) -> PasteDelays {
         self.paste_delays.unwrap_or_else(|| {
-            let settings = cx.global::<Preferences>().paste();
+            let settings = &self.settings(cx).paste;
             paste::delays(settings, self.connection.is_serial())
         })
     }
@@ -888,8 +911,9 @@ impl SessionView {
         let Status::Closed(reason) = &*self.status else {
             return;
         };
+        let all = cx.global::<Saved>().sessions();
         let wanted = (self.saved_session(cx))
-            .is_some_and(|saved| saved.settings.auto_reconnect == Some(true));
+            .is_some_and(|saved| all.settings_of(saved).auto_reconnect == Some(true));
         let now = cx.background_executor().now();
         let wait = self.reconnect.closed(reason, wanted, now);
         if let Some(seconds) = wait.filter(|_| !self.connection.is_local()) {
@@ -940,8 +964,10 @@ impl SessionView {
         self.reconnect.started(by_itself);
         self.forgetting = Forgetting::NotAsked;
         // It may have been edited. If it can't be used now, the old one still can.
+        let all = cx.global::<Saved>().sessions();
+        let saved = self.saved_session(cx);
         if let Some(Ok((connection, idle_text))) =
-            self.saved_session(cx).map(Connection::from_saved)
+            saved.map(|saved| Connection::from_saved(saved, all))
         {
             self.connection = connection;
             self.session.set_idle_text(idle_text);
@@ -952,8 +978,8 @@ impl SessionView {
         self.login.used.clear();
         self.login.typed.clear();
         use_credential(&mut self.connection, cx);
-        let name = &cx.global::<Preferences>().terminal().name;
-        self.connection.set_terminal_name(name);
+        let name = self.settings(cx).terminal.name.clone();
+        self.connection.set_terminal_name(&name);
         Self::choose_keys(&self.connection, &self.terminal, cx);
         self.connection.open_again(&self.session);
         cx.notify();
@@ -1402,7 +1428,7 @@ mod tests {
         keychain.set_problem(problem);
         cx.run_until_parked();
         let (tab, cx) = cx.add_window_view(|window, cx| {
-            let (connection, _) = Connection::from_saved(&saved).unwrap();
+            let (connection, _) = Connection::from_saved(&saved, &Default::default()).unwrap();
             let size = Size {
                 columns: 80,
                 rows: 24,

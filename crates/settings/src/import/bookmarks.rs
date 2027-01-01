@@ -4,7 +4,7 @@
 //! The format isn't documented. This reads the parts that several descriptions of it agree on.
 
 use super::{Builder, Found, key_file, port};
-use crate::sessions::{Protocol, SessionSettings};
+use crate::session_settings::{Protocol, SessionSettings};
 
 pub fn read(text: &str) -> Found {
     let mut builder = Builder::default();

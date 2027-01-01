@@ -41,7 +41,8 @@ Built in task 2.2.
 - **Keys in the tree:** arrows, Enter, F2 to rename and Delete. Typing a letter starts the filter.
 - **Pointing at a session** shows its address and notes.
 - **Deleting** asks at the bottom of the sidebar, and says how many sessions go with a folder.
-- **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it.
+- **The editor** is the Quick Connect form with a name, a folder and notes. A click beside it doesn't close it. See [Settings from folders](#settings-from-folders).
+- **Several rows:** Ctrl (Cmd on macOS) with a click adds or removes one, Shift with a click or the arrows makes a range, and Ctrl+A takes every row in view. They can be edited, dragged and deleted together.
 - **Import and export:** the "…" beside the heading has both for all sessions, and a folder's right-click menu has them for that folder. Dropping a file on the list imports it. The import shows first what comes in, what doesn't and why.
 - **Icon strip:** it has Sessions, Files, credentials and the settings so far. The others come with their tasks.
 - **More sections:** `sidebar.rs` stacks and folds them. The first open one and the tall ones, such as Files, share the free height. Each other open one is 200 high.
@@ -57,6 +58,16 @@ Built in task 3.5. They are in the sidebar for the tab in use, or fill a tab tha
 - **Keys:** arrows, Enter, Backspace for up, F2 to rename, Delete, F5 to refresh, and Escape for the terminal. A letter goes to the next name that starts with it.
 - **Transfers** are at the bottom, with a 4 high bar, the amount, the speed and Cancel. Questions about files that are there already come up in the same place.
 - **Nothing to show** is one quiet line that says why.
+
+## Settings from folders
+
+Built in task 2.3. A session, a folder and several sessions are edited in the same form, with the pages Connection and Terminal.
+
+- **A row that is set here** has an accent dot before its name and an arrow at the right end that goes back to the folder's value.
+- **A row that isn't** shows the value it gets and where from. A field says so in quiet text, such as "2222, from Lab". The chosen button has a quiet outline instead of the accent, with "from Lab" beside it. A built-in default has no "from".
+- **"Several values"** is shown where the selected sessions differ. Only rows that are touched are changed.
+- **The numbers are in words:** "Edit folder with 12 sessions" in the title, and "Change 12 sessions" on the button.
+- **The title and the buttons stay in view** when the rows have to scroll.
 
 ## Credentials
 

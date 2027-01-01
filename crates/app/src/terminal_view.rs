@@ -21,12 +21,12 @@ use gpui::{
 };
 
 use gpui_kit::component::ActiveTheme as _;
-use settings::Bell;
+use settings::{Bell, SessionSettings, Settings};
 
 use crate::boxes::{self, Shape};
 use crate::keys::{self, KeyOptions, MouseAction};
 use crate::paste::{self, Clipboard};
-use crate::preferences::Preferences;
+use crate::preferences::{self, Preferences};
 use crate::scrollbar::Scrollbar;
 use crate::theme;
 
@@ -71,6 +71,10 @@ impl EventEmitter<PasteRequested> for TerminalView {}
 pub struct TerminalView {
     session: Session,
     focus: FocusHandle,
+    /// What its saved session and folders set.
+    own: SessionSettings,
+    /// The user's settings, with its own in their place.
+    settings: Settings,
     look: Look,
     /// Steps that the text is larger than in the settings.
     zoom: i32,
@@ -121,9 +125,8 @@ struct Look {
 }
 
 impl Look {
-    fn new(zoom: i32, cx: &App) -> Self {
-        let preferences = cx.global::<Preferences>();
-        let terminal = preferences.terminal();
+    fn new(zoom: i32, settings: &Settings, cx: &App) -> Self {
+        let terminal = &settings.terminal;
         let size = (terminal.font_size + zoom as f32).clamp(
             settings::Terminal::SMALLEST_FONT,
             settings::Terminal::LARGEST_FONT,
@@ -134,7 +137,7 @@ impl Look {
                 features: FontFeatures(Arc::new(
                     ["calt", "liga", "clig"].map(|tag| (tag.into(), 0)).into(),
                 )),
-                ..font(preferences.terminal_font())
+                ..font(cx.global::<Preferences>().drawn_font(&terminal.font))
             },
             size: px(size),
             line_height: terminal.line_height,
@@ -249,9 +252,14 @@ impl Layout {
 }
 
 /// The terminal size that fits an area, so a program starts with the right one.
-pub fn grid_size(area: gpui::Size<Pixels>, window: &Window, cx: &App) -> GridSize {
+pub fn grid_size(
+    area: gpui::Size<Pixels>,
+    settings: &Settings,
+    window: &Window,
+    cx: &App,
+) -> GridSize {
     let bounds = Bounds::new(Point::default(), area);
-    Layout::new(&Look::new(0, cx), bounds, window).grid
+    Layout::new(&Look::new(0, settings, cx), bounds, window).grid
 }
 
 fn shape(text: &str, font: &Font, size: Pixels, window: &Window) -> Arc<LineLayout> {
@@ -276,6 +284,7 @@ fn color(Rgb { r, g, b }: Rgb) -> Hsla {
 impl TerminalView {
     pub fn new(
         session: Session,
+        own: SessionSettings,
         grid: GridSize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -305,18 +314,19 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
-        cx.observe_global::<Preferences>(|this, cx| {
-            this.update_look(cx);
-            this.update_session(cx);
-        })
-        .detach();
-        let look = Look::new(0, cx);
+        cx.observe_global::<Preferences>(|this, cx| this.update_settings(cx))
+            .detach();
+        let settings = cx.global::<Preferences>().for_session(&own);
+        preferences::check_font(&settings.terminal.font, cx);
+        let look = Look::new(0, &settings, cx);
         session.set_appearance(look.appearance);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let this = Self {
             session,
             focus,
+            own,
+            settings,
             look,
             zoom: 0,
             area: None,
@@ -343,14 +353,34 @@ impl TerminalView {
         self.grid
     }
 
-    /// What a new terminal in the same place would have room for.
-    pub fn unzoomed_grid(&self, window: &Window, cx: &App) -> GridSize {
-        (self.area).map_or(self.grid, |area| grid_size(area, window, cx))
+    /// The room it has, once it was drawn.
+    pub fn area(&self) -> Option<gpui::Size<Pixels>> {
+        self.area
+    }
+
+    /// The user's settings as they are for this terminal.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Its saved session or a folder around it may have changed.
+    pub fn use_own(&mut self, own: SessionSettings, cx: &mut Context<Self>) {
+        if own != self.own {
+            self.own = own;
+            self.update_settings(cx);
+        }
+    }
+
+    fn update_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = cx.global::<Preferences>().for_session(&self.own);
+        preferences::check_font(&self.settings.terminal.font, cx);
+        self.update_look(cx);
+        self.update_session(cx);
     }
 
     /// Makes the text larger or smaller by this many steps, or resets it.
     pub fn zoom(&mut self, steps: Option<i32>, cx: &mut Context<Self>) {
-        let size = |zoom| Look::new(zoom, cx).size;
+        let size = |zoom| Look::new(zoom, &self.settings, cx).size;
         let zoom = steps.map_or(0, |steps| self.zoom + steps);
         // At the smallest and largest size, more steps would have to be taken back one by one.
         if steps.is_none() || size(zoom) != size(self.zoom) {
@@ -360,7 +390,7 @@ impl TerminalView {
     }
 
     fn update_look(&mut self, cx: &mut Context<Self>) {
-        let look = Look::new(self.zoom, cx);
+        let look = Look::new(self.zoom, &self.settings, cx);
         if look == self.look {
             return;
         }
@@ -373,10 +403,9 @@ impl TerminalView {
 
     /// Passes on the settings that the session itself needs.
     fn update_session(&self, cx: &App) {
-        let preferences = cx.global::<Preferences>();
-        let highlights = preferences.highlights();
+        let highlights = cx.global::<Preferences>().highlights();
         self.session.set_highlights(highlights.clone());
-        let terminal = preferences.terminal();
+        let terminal = &self.settings.terminal;
         self.session.set_answerback(terminal.answerback.as_str());
         self.session.set_scroll_on_output(terminal.scroll_on_output);
     }
@@ -395,7 +424,7 @@ impl TerminalView {
             return;
         }
         self.rang_at = Some(Instant::now());
-        match cx.global::<Preferences>().terminal().bell {
+        match self.settings.terminal.bell {
             Bell::Off => {}
             Bell::Sound => window.play_system_bell(),
             Bell::Flash => {
@@ -485,15 +514,15 @@ impl TerminalView {
                 let _ = self.session.send_break();
             }
             cx.stop_propagation();
-        } else if let Some(bytes) = keys::encode_key(event, &screen.modes, &self.key_options(cx)) {
+        } else if let Some(bytes) = keys::encode_key(event, &screen.modes, &self.key_options()) {
             self.send_typed(bytes);
             // Otherwise the system would also turn the key into text.
             cx.stop_propagation();
         }
     }
 
-    fn key_options(&self, cx: &App) -> KeyOptions {
-        let keys = cx.global::<Preferences>().keys();
+    fn key_options(&self) -> KeyOptions {
+        let keys = &self.settings.keys;
         KeyOptions {
             vt: self.vt_keys,
             backspace: keys.backspace,
@@ -637,7 +666,7 @@ impl TerminalView {
                 // The button can also be let go where the window doesn't see it.
                 MouseAction::Release(MouseButton::Left) | MouseAction::Move(None) => {
                     self.selecting = None;
-                    paste::copy(&self.session, Self::clipboards_for_selection(cx), cx);
+                    paste::copy(&self.session, self.clipboards_for_selection(), cx);
                 }
                 _ => {}
             }
@@ -678,8 +707,8 @@ impl TerminalView {
         true
     }
 
-    fn clipboards_for_selection(cx: &App) -> &'static [Clipboard] {
-        match cx.global::<Preferences>().paste().copy_on_select {
+    fn clipboards_for_selection(&self) -> &'static [Clipboard] {
+        match self.settings.paste.copy_on_select {
             true => &[Clipboard::Usual, Clipboard::Selection],
             false => &[Clipboard::Selection],
         }

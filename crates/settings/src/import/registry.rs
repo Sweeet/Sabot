@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::{Builder, Found, decode, key_file, port};
-use crate::sessions::{Echo, Flow, ParityBit, Protocol, SessionSettings};
+use crate::session_settings::{Echo, Flow, ParityBit, Protocol, SessionSettings};
 
 pub fn read(text: &str) -> Found {
     let mut builder = Builder::default();

@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Serialize, de::DeserializeOwned};
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 #[derive(Clone, Debug)]
 pub struct TextFile {
@@ -157,13 +157,24 @@ pub fn write_entries<T: Entry>(
         let old = old.unwrap_or_default();
         let place = places.get(entry.id()).copied();
         match place.and_then(|index| tables.get_mut(index)) {
-            Some(table) => write_changes(table, &old, &as_table(entry)?),
+            Some(table) => {
+                let new = as_table(entry)?;
+                // A table in an entry goes on one line, so that the entry stays one block.
+                for (key, _) in new.iter().filter(|(_, value)| value.is_table()) {
+                    (table.entry(key)).or_insert_with(|| InlineTable::new().into());
+                }
+                write_changes(table, &old, &new);
+            }
             None => {
                 // As text, which keeps the order of the fields.
                 let text = toml::to_string(entry).map_err(|error| error.to_string())?;
                 let entry: DocumentMut =
                     text.parse().map_err(|error| mistake(name, &text, &error))?;
                 let mut table = entry.as_table().clone();
+                for (mut key, item) in table.iter_mut().filter(|(_, item)| item.is_table()) {
+                    item.make_value();
+                    key.fmt();
+                }
                 table.set_position(None);
                 table.decor_mut().set_prefix("\n");
                 tables.push(table);
