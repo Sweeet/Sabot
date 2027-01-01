@@ -6,12 +6,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    Anchor, AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
@@ -169,13 +168,6 @@ impl SessionTree {
             filter.focus(window, cx);
             filter.select_all(window, cx);
         });
-    }
-
-    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        let filter = self.filter.read(cx).focus_handle(cx);
-        let name = (self.renaming.as_ref()).map(|(_, input, _)| input.read(cx).focus_handle(cx));
-        let mut handles = [&self.focus, &filter].into_iter().chain(&name);
-        handles.any(|handle| handle.is_focused(window))
     }
 
     /// Selects a session or folder and opens the folders around it.

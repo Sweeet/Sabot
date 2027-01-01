@@ -164,7 +164,7 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Upper and lower case are the same unless "Match case" is on.** Guessing from the text would surprise people.
 - **Clearing the screen keeps the cursor's line and moves the rest into the history,** so nothing is lost by accident. Only "Clear scrollback" and "Clear both" delete anything.
 - **Clear screen has a key and the other two don't,** because they can't be undone.
-- **A small "..." menu in the tab bar** holds these until there are real menus.
+- **A small "..." menu in the tab bar** holds these until there are real menus. They are in the Edit menu since 43.
 
 **32. How sessions are saved (2027-01-01).** Choices made in the [M2 spec](specs/M2.md):
 
@@ -275,7 +275,18 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Files and Sessions share the height of the sidebar.** In 200 pixels, a folder would show seven files.
 - **Dragging files out waits for the next GPUI release** (decision 14). "Show" opens the folder that a file was copied to.
 
-**43. How settings from folders work (2027-01-01).** Choices made while building task 2.3, beyond the M2 spec:
+**43. How splits and menus work (2027-01-01).** Choices made while building task 2.9:
+
+- **Tab groups are in GPUI Kit's dock now** (decision 14), and we draw their tab bars ourselves. Our window keeps track of the tab in use, because the dock only knows which tab each group shows.
+- **Splitting moves a tab and doesn't copy it.** With one tab in the group there is nothing to move, so it connects to the same device again.
+- **One list of actions, `AppAction`, is behind menus, shortcuts and buttons.** It also says what each would affect, and why it can't be used. The button bar (3.2) uses the same list.
+- **Alt+1 to Alt+9 go to a tab.** Devices use Ctrl+Shift+6, and Ctrl+Alt types characters on many keyboards. The cost is that Alt with a number no longer reaches a program on the device. F11 is full screen, and Shift+F1 still sends F11 in VT mode.
+- **The menu bar is our own.** The kit's opens with Alt or F10 alone, and programs on devices use those.
+- **Hiding everything but the terminals is one switch,** not one for each bar, as [DESIGN.md](DESIGN.md#app-actions) says.
+- **"Open web page of this device" opens `https://` and its address.** Opening other programs comes with the button bar, where the user can name the program.
+- **"Always on top" is left out,** because GPUI can't do it yet.
+
+**44. How settings from folders work (2027-01-01).** Choices made while building task 2.3, beyond the M2 spec:
 
 - **A folder's port only counts for sessions with the folder's protocol.** Otherwise a Telnet session would try the SSH port of its folder.
 - **Each color comes from wherever it is set first,** so a folder can change only the background. The form has background, text and cursor. The 16 named colors can be set in `sessions.toml`.

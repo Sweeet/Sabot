@@ -232,7 +232,8 @@ impl Sessions {
         std::iter::successors(self.folder(folder), next).take(self.folders.len())
     }
 
-    /// A folder with everything in it, or all there is. For an export.
+    /// A folder with everything in it and the jump hosts that it needs, or all there is. For an
+    /// export.
     pub fn part(&self, folder: Option<&str>) -> Self {
         let Some(top) = folder else {
             return self.clone();
@@ -243,7 +244,7 @@ impl Sessions {
             let folder = session.folder.as_ref();
             folder.is_some_and(|folder| inside.contains(folder))
         };
-        Self {
+        let mut part = Self {
             folders: folders
                 .map(|folder| match folder.id == top {
                     // It keeps what it gets from the folders above it, which stay behind.
@@ -256,7 +257,29 @@ impl Sessions {
                 })
                 .collect(),
             sessions: self.sessions.iter().filter(in_folder).cloned().collect(),
+        };
+        // The jump hosts come along, or nothing would connect elsewhere.
+        let mut at = 0;
+        while let Some(session) = part.sessions.get(at) {
+            at += 1;
+            // In here, its folders can differ from what it had.
+            let own = self.session(&session.id).unwrap_or(session);
+            let needed = self.jump_host_of(own).and_then(|id| self.session(id));
+            if let Some(jump_host) = needed
+                && part.session(&jump_host.id).is_none()
+            {
+                let next = self.jump_host_of(jump_host).unwrap_or_default().to_owned();
+                part.sessions.push(SavedSession {
+                    folder: None,
+                    settings: SessionSettings {
+                        jump_host: Some(next).filter(|id| !id.is_empty()),
+                        ..self.settings_of(jump_host)
+                    },
+                    ..jump_host.clone()
+                });
+            }
         }
+        part
     }
 
     /// Writes them to a file of their own, which can be imported again. The error is a sentence for

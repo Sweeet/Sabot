@@ -283,7 +283,8 @@ fn jump_hosts_never_lead_back() {
     assert_eq!(jump_host("d"), Some("gone"));
     let mut left = all.clone();
     left.remove("c");
-    assert_eq!(left.count_cut_off(&all), 1);
+    // "a" too: it was on the way to "c", and now the folder's jump host counts for it.
+    assert_eq!(left.count_cut_off(&all), 2);
     left.remove("a");
     assert_eq!(left.count_cut_off(&all), 2);
 }

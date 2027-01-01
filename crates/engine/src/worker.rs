@@ -77,6 +77,7 @@ pub(crate) enum Command {
     RestartForward(u64),
     Select(SelectionKind, Place),
     ExtendSelection(Place),
+    SelectAll,
     ClearSelection,
     Copy(oneshot::Sender<Option<String>>),
     /// Nobody waits for the parts, because there can only be as many as the history has.
@@ -88,6 +89,7 @@ pub(crate) enum Command {
     Find(Option<Pattern>),
     FindNext(Direction),
     Clear(Clear),
+    Reset,
     Connect(Box<dyn Transport>),
     Close,
 }
@@ -509,6 +511,10 @@ impl Worker {
                 self.terminal.extend_selection(to);
                 self.mark_changed();
             }
+            Command::SelectAll => {
+                self.terminal.select_all();
+                self.mark_changed();
+            }
             Command::ClearSelection => {
                 self.terminal.clear_selection();
                 self.mark_changed();
@@ -530,6 +536,10 @@ impl Worker {
             }
             Command::Clear(what) => {
                 self.terminal.clear(what);
+                self.mark_changed();
+            }
+            Command::Reset => {
+                self.terminal.start_over();
                 self.mark_changed();
             }
             Command::Connect(transport) => self.connect_again(transport),

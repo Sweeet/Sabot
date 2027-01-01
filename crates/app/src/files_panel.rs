@@ -193,6 +193,7 @@ impl FileBrowser {
         self.focus.focus(window, cx);
     }
 
+    #[cfg(test)]
     pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
     }

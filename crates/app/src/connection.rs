@@ -387,6 +387,44 @@ impl Connection {
         matches!(self, Self::Serial(_))
     }
 
+    /// What the device was told about this terminal, if it was told anything.
+    pub fn terminal_name(&self) -> Option<&str> {
+        match self {
+            Self::LocalShell(_) | Self::ShellNamed(_) => Some("xterm-256color"),
+            Self::Ssh(Ssh { terminal, .. }, _) | Self::Telnet(Telnet { terminal, .. }, _) => {
+                Some(&terminal.0)
+            }
+            Self::Serial(_) => None,
+        }
+    }
+
+    pub fn protocol(&self) -> &'static str {
+        match self {
+            Self::LocalShell(_) | Self::ShellNamed(_) => "Local shell",
+            Self::Ssh(..) => "SSH",
+            Self::Telnet(..) => "Telnet",
+            Self::Serial(_) => "Serial",
+        }
+    }
+
+    /// Where the device's own web page would be.
+    pub fn web_page(&self) -> Option<String> {
+        let host = match self {
+            Self::Ssh(ssh, _) => &ssh.address.host,
+            Self::Telnet(telnet, _) => &telnet.address.host,
+            _ => return None,
+        };
+        // Nothing else belongs in a host, and it could turn into another part of the URL.
+        let allowed = |char: char| char.is_alphanumeric() || "-._:".contains(char);
+        if host.is_empty() || !host.chars().all(allowed) {
+            return None;
+        }
+        Some(match host.contains(':') {
+            true => format!("https://[{host}]"),
+            false => format!("https://{host}"),
+        })
+    }
+
     /// What its tab is called.
     pub fn name(&self) -> String {
         let name = match self {
@@ -711,6 +749,16 @@ mod tests {
         }
         for line in ["telnet", "telnet device 3083", "telnet user@device"] {
             assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_web_page_has_only_the_host() {
+        for (line, page) in [
+            ("telnet 192.0.2.1:2301", "https://192.0.2.1"),
+            ("telnet [2001:db8::1]:23", "https://[2001:db8::1]"),
+        ] {
+            assert_eq!(parse(line).unwrap().web_page().unwrap(), page, "{line}");
         }
     }
 }

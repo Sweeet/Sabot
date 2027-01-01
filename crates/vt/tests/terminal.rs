@@ -458,6 +458,14 @@ fn a_click_selects_nothing() {
 }
 
 #[test]
+fn all_of_it_is_selected_with_the_history() {
+    let mut terminal = terminal("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    terminal.select_all();
+    let text = terminal.selected_text().unwrap();
+    assert_eq!(text.trim_end(), "1\n2\n3\n4\n5\n6");
+}
+
+#[test]
 fn a_wrapped_line_is_copied_in_one_piece() {
     let text = "abcdefghijklmnopqrstuvwxyz";
     let mut terminal = terminal(&format!("{text}\r\nnext"));

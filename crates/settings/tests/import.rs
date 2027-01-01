@@ -506,3 +506,25 @@ fn jump_hosts_still_lead_to_the_same_session_after_an_import() {
         assert_eq!(goes_through(&all, "D").as_deref(), Some("here"));
     }
 }
+
+#[test]
+fn an_exported_folder_takes_its_jump_hosts_along() {
+    let text = "[[folder]]\nid = \"f\"\nname = \"Lab\"\njump_host = \"b\"\n\
+        [[folder]]\nid = \"g\"\nname = \"Jumps\"\nuser = \"admin\"\n\
+        [[session]]\nid = \"a\"\nname = \"A\"\naddress = \"192.0.2.1\"\nfolder = \"g\"\n\
+        [[session]]\nid = \"b\"\nname = \"B\"\naddress = \"192.0.2.2\"\nfolder = \"g\"\njump_host = \"a\"\n\
+        [[session]]\nid = \"c\"\nname = \"C\"\naddress = \"192.0.2.3\"\nfolder = \"f\"\n\
+        [[session]]\nid = \"d\"\nname = \"D\"\naddress = \"192.0.2.4\"\nfolder = \"g\"\n";
+    let all = sessions(text.as_bytes()).sessions;
+    let lab = all.folders.iter().find(|folder| folder.name == "Lab");
+    let part = all.part(Some(&lab.unwrap().id));
+    let names: Vec<_> = part.sessions.iter().map(|session| &*session.name).collect();
+    assert_eq!(names, ["C", "B", "A"]);
+    let [c, b, a] = &part.sessions[..] else {
+        panic!("{part:?}");
+    };
+    assert_eq!(part.jump_host_of(c), Some(&*b.id));
+    assert_eq!(part.jump_host_of(b), Some(&*a.id));
+    assert_eq!(part.jump_host_of(a), None);
+    assert_eq!(part.settings_of(a).user.as_deref(), Some("admin"));
+}
