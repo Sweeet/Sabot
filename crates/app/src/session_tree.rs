@@ -151,13 +151,6 @@ impl SessionTree {
         });
     }
 
-    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        let filter = self.filter.read(cx).focus_handle(cx);
-        let name = (self.renaming.as_ref()).map(|(_, input, _)| input.read(cx).focus_handle(cx));
-        let mut handles = [&self.focus, &filter].into_iter().chain(&name);
-        handles.any(|handle| handle.is_focused(window))
-    }
-
     /// Selects a session or folder and opens the folders around it.
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let sessions = cx.global::<Saved>().sessions().clone();

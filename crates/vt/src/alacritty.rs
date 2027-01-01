@@ -395,6 +395,15 @@ impl Terminal for Alacritty {
         }
     }
 
+    fn select_all(&mut self) {
+        let grid = self.emulation.term.grid();
+        let start = Point::new(grid.topmost_line(), Column(0));
+        let end = Point::new(grid.bottommost_line(), grid.last_column());
+        let mut selection = Selection::new(SelectionType::Lines, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.emulation.term.selection = Some(selection);
+    }
+
     fn clear_selection(&mut self) {
         self.emulation.term.selection = None;
     }

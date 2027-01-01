@@ -1,20 +1,30 @@
-//! The window: the title bar, the sidebar, the tabs and the session of the current tab.
+//! The window: the title bar, the sidebar, the tab groups with their sessions, and the status bar.
 
+pub mod actions;
+mod menus;
+mod status_bar;
+mod tab_groups;
+
+use std::collections::HashMap;
 use std::io;
+use std::rc::Rc;
 
-use engine::{Clear, IdleText};
+use engine::IdleText;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
-    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    AnyElement, App, AppContext as _, Axis, Context, CursorStyle, Div, DragMoveEvent, Entity,
+    EntityId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowDecorations,
-    WindowOptions, actions, div, prelude::FluentBuilder as _, px,
+    WindowOptions, div, prelude::FluentBuilder as _, px,
+};
+use gpui_kit::base::Placement;
+use gpui_kit::base::dock::{
+    DockArea, DockEvent, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
-    tooltip::Tooltip,
+    input::{InputEvent, InputState},
 };
 use settings::SavedSession;
 
@@ -23,121 +33,29 @@ use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
 use crate::saved::{self, Saved};
-use crate::session_log;
 use crate::session_tree::{SessionTree, TreeEvent};
-use crate::session_view::{SessionView, TabStatus};
+use crate::session_view::{SessionView, Used};
 use crate::settings_panel::{Dismiss, SettingsPanel};
 use crate::sidebar::{self, Section, sidebar};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 use crate::window_state::{self, WindowState};
+use actions::{AppAction, Run, shortcut};
+use menus::{MenuBar, SystemMenus};
+use tab_groups::TabGroups;
 
 /// For key bindings.
 pub const CONTEXT: &str = "Workspace";
 
 pub const TITLE_BAR_HEIGHT: Pixels = px(30.);
-const TAB_BAR_HEIGHT: Pixels = px(26.);
 pub const STRIP_WIDTH: Pixels = px(36.);
 const NARROWEST_SIDEBAR: f32 = 120.;
 const WIDEST_SIDEBAR: f32 = 600.;
 /// What is left for the terminals when a wide sidebar meets a narrow window.
 const NARROWEST_TERMINALS: f32 = 200.;
-const MAX_TAB_WIDTH: Pixels = px(220.);
-
-actions!(
-    workspace,
-    [
-        OpenQuickConnect,
-        OpenSettings,
-        FindSession,
-        ToggleSidebar,
-        CloseTab,
-        NextTab,
-        PreviousTab,
-        ZoomIn,
-        ZoomOut,
-        ResetZoom,
-        Find,
-        ClearScreen,
-        ClearScrollback,
-        ClearBoth
-    ]
-);
-
-/// Shift is there because devices use Ctrl+K, Ctrl+W, Ctrl+F and Ctrl+L themselves. Nothing uses Ctrl+Tab.
-const QUICK_CONNECT_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-k"
-} else {
-    "ctrl-shift-k"
-};
-const CLOSE_TAB_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-w"
-} else {
-    "ctrl-shift-w"
-};
-const FIND_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-f"
-} else {
-    "ctrl-shift-f"
-};
-const CLEAR_SCREEN_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-l"
-} else {
-    "ctrl-shift-l"
-};
-/// Devices get Ctrl+E without Shift.
-const FIND_SESSION_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-e"
-} else {
-    "ctrl-shift-e"
-};
-/// As people read them.
-const QUICK_CONNECT_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘K"
-} else {
-    "Ctrl+Shift+K"
-};
-
-const FIND_SESSION_LABEL: &str = if cfg!(target_os = "macos") {
-    "⇧⌘E"
-} else {
-    "Ctrl+Shift+E"
-};
-
-const SETTINGS_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘,"
-} else {
-    "Ctrl+,"
-};
-
-/// Cmd on macOS and Ctrl elsewhere, with a key such as `-0`.
-macro_rules! main_key {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd", $key)
-        } else {
-            concat!("ctrl", $key)
-        }
-    };
-}
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(QUICK_CONNECT_KEYS, OpenQuickConnect, Some(CONTEXT)),
-        KeyBinding::new(FIND_SESSION_KEYS, FindSession, Some(CONTEXT)),
-        KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(CONTEXT)),
-        KeyBinding::new(main_key!("-,"), OpenSettings, Some(CONTEXT)),
-        // Plus is on the same key as = on many keyboards. Ctrl+Shift+Minus stays with the device,
-        // where it often means undo.
-        KeyBinding::new(main_key!("-="), ZoomIn, Some(CONTEXT)),
-        KeyBinding::new(main_key!("-+"), ZoomIn, Some(CONTEXT)),
-        KeyBinding::new(main_key!("--"), ZoomOut, Some(CONTEXT)),
-        KeyBinding::new(main_key!("-0"), ResetZoom, Some(CONTEXT)),
-        KeyBinding::new(FIND_KEYS, Find, Some(CONTEXT)),
-        KeyBinding::new(CLEAR_SCREEN_KEYS, ClearScreen, Some(CONTEXT)),
-        KeyBinding::new("ctrl-tab", NextTab, Some(CONTEXT)),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(CONTEXT)),
-    ]);
+    actions::init(cx);
 }
 
 pub fn window_options() -> WindowOptions {
@@ -151,45 +69,67 @@ pub fn window_options() -> WindowOptions {
 
 struct Tab {
     view: Entity<SessionView>,
-    _changes: Subscription,
+    _events: [Subscription; 2],
+}
+
+/// A tab group, as it is on screen.
+struct Group {
+    node: NodeId,
+    tabs: Vec<Entity<SessionView>>,
+    /// Which of them it shows.
+    shown: usize,
+}
+
+/// Where a new tab goes.
+enum Place {
+    /// The end of the group in use.
+    End,
+    /// The same group as this tab.
+    After(Entity<SessionView>),
+    /// A new group beside the one of this tab.
+    Beside(Entity<SessionView>, Axis),
+}
+
+/// Waits for a yes.
+struct Question {
+    action: AppAction,
+    tabs: Vec<Entity<SessionView>>,
+    text: String,
+    button: &'static str,
+    focus: FocusHandle,
+}
+
+struct Renaming {
+    tab: Entity<SessionView>,
+    input: Entity<InputState>,
+    _events: Subscription,
 }
 
 pub struct Workspace {
+    /// Holds the tab groups and how they share the space. It knows each tab as a panel.
+    dock: Entity<DockArea>,
+    /// In the order that they were opened.
     tabs: Vec<Tab>,
-    /// Always one of the tabs, if there are any.
-    active: usize,
+    /// The tab in use. There is one if there are any tabs, and its group shows it.
+    current: Option<Entity<SessionView>>,
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
-    /// Never open together with Quick Connect.
+    /// Only one of Quick Connect, this and the question is open.
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    question: Option<Question>,
+    renaming: Option<Renaming>,
     sessions: Entity<SessionTree>,
+    menu_bar: Entity<MenuBar>,
+    system_menus: Option<SystemMenus>,
+    /// Hides everything else that can be hidden, until it is turned off or the window closes.
+    only_terminals: bool,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
-    menu_tab: Option<usize>,
-    tab_scroll: ScrollHandle,
+    menu_tab: Option<EntityId>,
+    /// How far the tabs of each group are scrolled.
+    tab_scrolls: HashMap<NodeId, ScrollHandle>,
     /// Has the keyboard when nothing else does, so that shortcuts work.
     focus: FocusHandle,
     window_title: String,
-}
-
-/// A tab on its way to another place in the bar.
-#[derive(Clone)]
-struct DraggedTab {
-    index: usize,
-    name: SharedString,
-}
-
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .text_size(TEXT_SIZE)
-            .text_color(theme::text_on_terminal(cx))
-            .bg(theme::terminal_background(cx))
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(self.name.clone())
-    }
 }
 
 /// The edge of the sidebar while it is dragged.
@@ -221,21 +161,65 @@ impl Workspace {
         let sessions = cx.new(|cx| SessionTree::new(window, cx));
         cx.subscribe_in(&sessions, window, Self::tree_event)
             .detach();
+        let look = Rc::new(TabGroups::new(cx.weak_entity()));
+        let dock = cx.new(|cx| DockArea::new("terminals", None, window, cx).with_renderer(look));
+        cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
+            if let DockEvent::LayoutChanged = event {
+                this.layout_changed(window, cx);
+            }
+        })
+        .detach();
+        status_bar::tick(window, cx);
+        let workspace = cx.weak_entity();
         Self {
+            dock,
             sessions,
             tabs: vec![],
-            active: 0,
+            current: None,
             quick_connect: None,
             settings: None,
+            question: None,
+            renaming: None,
+            menu_bar: cx.new(|_| MenuBar::new(workspace)),
+            system_menus: None,
+            only_terminals: false,
             menu_tab: None,
-            tab_scroll: ScrollHandle::new(),
+            tab_scrolls: HashMap::new(),
             focus,
             window_title: String::new(),
         }
     }
 
     fn active_view(&self) -> Option<&Entity<SessionView>> {
-        self.tabs.get(self.active).map(|tab| &tab.view)
+        self.current.as_ref()
+    }
+
+    /// From left to right and from top to bottom.
+    fn groups(&self, cx: &App) -> Vec<Group> {
+        let mut groups = vec![];
+        let Some(layout) = self.dock.read(cx).layout(DockPlacement::Center) else {
+            return groups;
+        };
+        layout.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, active_ix } = node.kind() {
+                let view = |panel: &PanelId| {
+                    let tab = self.tabs.iter().find(|tab| panel_id(&tab.view) == *panel);
+                    tab.map(|tab| tab.view.clone())
+                };
+                groups.push(Group {
+                    node: node.id(),
+                    tabs: panels.iter().filter_map(view).collect(),
+                    shown: active_ix,
+                });
+            }
+        });
+        groups
+    }
+
+    fn group_of(&self, tab: Option<&Entity<SessionView>>, cx: &App) -> Option<Group> {
+        let tab = tab?;
+        let mut groups = self.groups(cx).into_iter();
+        groups.find(|group| group.tabs.contains(tab))
     }
 
     /// Opens a connection in a new tab at the end, and shows it.
@@ -246,7 +230,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        self.open_tab(connection, idle_text, None, window, cx)
+        self.open_tab(connection, idle_text, None, Place::End, window, cx)
     }
 
     fn open_tab(
@@ -254,29 +238,151 @@ impl Workspace {
         connection: Connection,
         idle_text: Option<IdleText>,
         saved: Option<&SavedSession>,
+        place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let grid = match self.active_view() {
+        let mut grid = match self.active_view() {
             Some(view) => view.read(cx).grid(window, cx),
             None => {
                 let mut area = window.viewport_size();
-                area.width -= STRIP_WIDTH + self.shown_sidebar(window, cx).unwrap_or_default();
-                area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
+                area.width -= self.shown_sidebar(window, cx).unwrap_or_default();
+                area.height -= TITLE_BAR_HEIGHT + tab_groups::BAR_HEIGHT;
+                if !self.only_terminals {
+                    area.width -= STRIP_WIDTH;
+                    area.height -= status_bar::HEIGHT;
+                }
                 grid_size(area, window, cx)
             }
         };
-        self.hide_active(window, cx);
-        let view = SessionView::open(connection, idle_text, saved, grid, window, cx)?;
-        let changes = cx.observe(&view, |_, _, cx| cx.notify());
+        match place {
+            Place::Beside(_, Axis::Horizontal) => grid.columns = (grid.columns / 2).max(1),
+            Place::Beside(_, Axis::Vertical) => grid.rows = (grid.rows / 2).max(1),
+            _ => {}
+        }
+        // The new one takes the keyboard as soon as it is made.
+        self.leave_current(window, cx);
+        let opened = SessionView::open(connection, idle_text, saved, grid, window, cx);
+        let view = match opened {
+            Ok(view) => view,
+            Err(error) => {
+                self.enter_current(window, cx);
+                return Err(error);
+            }
+        };
+        let events = [
+            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&view, window, |this, view, _: &Used, window, cx| {
+                this.use_tab(view, window, cx);
+            }),
+        ];
         self.tabs.push(Tab {
-            view,
-            _changes: changes,
+            view: view.clone(),
+            _events: events,
         });
-        self.active = self.tabs.len() - 1;
-        self.tab_scroll.scroll_to_item(self.active);
+        self.place(&view, place, window, cx);
+        self.current = Some(view.clone());
+        self.scroll_to(&view, cx);
         cx.notify();
         Ok(())
+    }
+
+    /// Puts a new tab into the dock, which would otherwise add it to the first group.
+    fn place(
+        &self,
+        view: &Entity<SessionView>,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (beside, place) = match place {
+            Place::End => (self.current.clone(), None),
+            Place::After(tab) => (Some(tab), None),
+            Place::Beside(tab, axis) => (Some(tab), Some(placement(axis))),
+        };
+        let home = self.group_of(beside.as_ref(), cx);
+        let shown: Vec<_> = (self.groups(cx).iter())
+            .map(|group| (group.node, panel_id(&group.tabs[group.shown])))
+            .collect();
+        self.dock.update(cx, |dock, cx| {
+            dock.add_panel(view.clone(), DockPlacement::Center, None, window, cx);
+            let Some(Group { node, .. }) = home else {
+                return;
+            };
+            let target = match place {
+                None => InsertTarget::Tabs {
+                    node,
+                    ix: None,
+                    activate: true,
+                },
+                Some(placement) => InsertTarget::Split {
+                    node,
+                    placement,
+                    size: None,
+                },
+            };
+            dock.move_panel(panel_id(view), target, window, cx);
+            // The group that it was added to first shows its own tab again.
+            for (group, panel) in shown {
+                if place.is_some() || group != node {
+                    dock.select_panel(panel, window, cx);
+                }
+            }
+        });
+    }
+
+    /// Opens another tab to the same device.
+    fn clone_tab(
+        &mut self,
+        view: &Entity<SessionView>,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parts = view.read(cx).parts(cx);
+        let opened = parts.and_then(|(connection, idle_text, saved)| {
+            self.open_tab(connection, idle_text, saved.as_ref(), place, window, cx)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = opened {
+            let name = view.read(cx).name();
+            saved::show_problem(format!("Could not open \"{name}\" again. {error}"), cx);
+        }
+    }
+
+    /// Moves a tab into a new group beside its own. The only tab of a group stays, and a second
+    /// one to the same device is opened.
+    fn split(
+        &mut self,
+        view: &Entity<SessionView>,
+        axis: Axis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.group_of(Some(view), cx) else {
+            return;
+        };
+        if group.tabs.len() == 1 {
+            self.clone_tab(view, Place::Beside(view.clone(), axis), window, cx);
+            return;
+        }
+        self.dock.update(cx, |dock, cx| {
+            dock.split_at(group.node, panel_id(view), placement(axis), window, cx);
+        });
+        self.select(view, window, cx);
+    }
+
+    /// Tabs were added, moved, closed or selected.
+    fn layout_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.groups(cx);
+        for group in &groups {
+            for (place, tab) in group.tabs.iter().enumerate() {
+                let on_screen = place == group.shown;
+                tab.update(cx, |view, cx| view.set_on_screen(on_screen, window, cx));
+            }
+        }
+        (self.tab_scrolls).retain(|node, _| groups.iter().any(|group| group.node == *node));
+        cx.notify();
     }
 
     fn open_saved(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,7 +391,7 @@ impl Workspace {
             return;
         };
         let opened = Connection::from_saved(session).and_then(|(connection, idle_text)| {
-            self.open_tab(connection, idle_text, Some(session), window, cx)
+            self.open_tab(connection, idle_text, Some(session), Place::End, window, cx)
                 .map_err(|error| error.to_string())
         });
         match opened {
@@ -312,8 +418,7 @@ impl Workspace {
             TreeEvent::Edit { session, is_new } => {
                 self.edit_session((**session).clone(), *is_new, window, cx);
             }
-            TreeEvent::Leave if self.quick_connect.is_some() || self.settings.is_some() => {}
-            TreeEvent::Leave => self.show_active(window, cx),
+            TreeEvent::Leave => self.enter_current(window, cx),
         }
     }
 
@@ -322,90 +427,290 @@ impl Workspace {
         let state = window_state::get(cx);
         let room = f32::from(window.viewport_size().width - STRIP_WIDTH) - NARROWEST_TERMINALS;
         let widest = room.clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
-        (state.sidebar).then(|| px(state.sidebar_width.clamp(NARROWEST_SIDEBAR, widest)))
+        self.shows_sidebar(cx).then(|| px(state.sidebar_width.clamp(NARROWEST_SIDEBAR, widest)))
+    }
+
+    fn shows_sidebar(&self, cx: &App) -> bool {
+        window_state::get(cx).sidebar && !self.only_terminals
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window_state::change(|state| state.sidebar ^= true, cx);
-        // What had the keyboard may be gone.
-        if !window_state::get(cx).sidebar && self.quick_connect.is_none() && self.settings.is_none()
-        {
-            self.show_active(window, cx);
+        let show = !self.shows_sidebar(cx);
+        if show {
+            self.only_terminals = false;
         }
+        window_state::change(|state| state.sidebar = show, cx);
+        // What had the keyboard may be gone.
+        if !show {
+            self.enter_current(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_only_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.only_terminals ^= true;
+        if self.only_terminals {
+            self.enter_current(window, cx);
+        }
+        cx.notify();
     }
 
     pub fn find_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.quick_connect.take().is_some() | self.settings.take().is_some();
-        if covered {
-            self.show_active(window, cx);
-        }
+        self.uncover();
+        self.leave_current(window, cx);
+        self.only_terminals = false;
         window_state::change(|state| state.sidebar = true, cx);
         sidebar::set_open(SessionTree::NAME, true, cx);
         (self.sessions).update(cx, |sessions, cx| sessions.focus_filter(window, cx));
         cx.notify();
     }
 
-    fn hide_active(&self, window: &Window, cx: &mut App) {
-        if let Some(view) = self.active_view() {
-            let in_sidebar = self.sessions.read(cx).has_keyboard(window, cx);
-            view.update(cx, |view, cx| view.hide(in_sidebar, window, cx));
+    /// Whether something in front of the terminals has the keyboard.
+    fn is_covered(&self) -> bool {
+        self.quick_connect.is_some() || self.settings.is_some() || self.question.is_some()
+    }
+
+    fn uncover(&mut self) {
+        self.quick_connect = None;
+        self.settings = None;
+        self.question = None;
+    }
+
+    /// Something else gets the keyboard.
+    fn leave_current(&self, window: &Window, cx: &mut App) {
+        if let Some(view) = &self.current {
+            view.update(cx, |view, cx| view.leave(window, cx));
         }
     }
 
-    /// Shows the active tab and gives it the keyboard.
-    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_view() {
-            Some(view) => view.clone().update(cx, |view, cx| view.show(window, cx)),
+    /// Gives the keyboard to the tab in use, unless something covers it.
+    fn enter_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_covered() {
+            return;
+        }
+        match self.current.clone() {
+            Some(view) => {
+                self.scroll_to(&view, cx);
+                view.update(cx, |view, cx| view.enter(window, cx));
+            }
             None => self.focus.focus(window, cx),
         }
-        self.tab_scroll.scroll_to_item(self.active);
         cx.notify();
     }
 
-    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index != self.active && index < self.tabs.len() {
-            self.quick_connect = None;
-            self.settings = None;
-            self.hide_active(window, cx);
-            self.active = index;
-            self.show_active(window, cx);
-        }
-    }
-
-    fn select_next(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tabs.is_empty() {
-            self.select((self.active + step) % self.tabs.len(), window, cx);
-        }
-    }
-
-    /// The session ends with its tab.
-    fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
+    /// The user did something in this tab, which its group shows.
+    fn use_tab(
+        &mut self,
+        view: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // It can have been closed since.
+        if !self.tabs.iter().any(|tab| tab.view == *view) {
             return;
         }
-        self.tabs.remove(index);
-        if index == self.active {
-            self.active = index.min(self.tabs.len().saturating_sub(1));
-            self.show_active(window, cx);
-        } else if index < self.active {
-            self.active -= 1;
+        if self.current.as_ref() != Some(view) {
+            self.leave_current(window, cx);
+            self.current = Some(view.clone());
+            cx.notify();
+        }
+        view.update(cx, |view, cx| view.enter(window, cx));
+    }
+
+    /// Shows a tab and gives it the keyboard.
+    fn select(
+        &mut self,
+        view: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current.as_ref() != Some(view) {
+            self.leave_current(window, cx);
+            self.current = Some(view.clone());
+            self.uncover();
+        }
+        (self.dock).update(cx, |dock, cx| {
+            dock.select_panel(panel_id(view), window, cx);
+        });
+        self.enter_current(window, cx);
+    }
+
+    /// Goes to a tab this far to the right in the group in use, or to the left.
+    fn select_next(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(group) = self.group_of(self.current.as_ref(), cx) {
+            let next = (group.shown as isize + step).rem_euclid(group.tabs.len() as isize);
+            self.select(&group.tabs[next as usize], window, cx);
+        }
+    }
+
+    fn next_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.groups(cx);
+        let uses = |group: &Group| (self.current.as_ref()).is_some_and(|tab| group.tabs.contains(tab));
+        if let Some(place) = groups.iter().position(uses) {
+            let next = &groups[(place + 1) % groups.len()];
+            self.select(&next.tabs[next.shown], window, cx);
+        }
+    }
+
+    /// The sessions end with their tabs.
+    fn close(
+        &mut self,
+        tabs: &[Entity<SessionView>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.groups(cx);
+        let home = (before.iter())
+            .position(|group| (self.current.as_ref()).is_some_and(|tab| group.tabs.contains(tab)));
+        self.tabs.retain(|tab| !tabs.contains(&tab.view));
+        self.dock.update(cx, |dock, cx| {
+            for tab in tabs {
+                dock.remove_panel(tab.clone(), window, cx);
+            }
+        });
+        let gone = |tab: &Entity<SessionView>| tabs.contains(tab);
+        if self.current.as_ref().is_some_and(gone) {
+            // The group stays in use if it has a tab left, then the nearest one before it.
+            let home = home.unwrap_or_default();
+            let after = self.groups(cx);
+            let near = before[..=home].iter().rev().chain(&before[home + 1..]);
+            let next = (near.filter_map(|group| after.iter().find(|left| left.node == group.node)))
+                .next()
+                .map(|group| group.tabs[group.shown].clone());
+            self.current = next;
+            self.enter_current(window, cx);
         }
         cx.notify();
     }
 
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from >= self.tabs.len() || to >= self.tabs.len() {
-            return;
+    fn scroll_to(&mut self, view: &Entity<SessionView>, cx: &App) {
+        if let Some(group) = self.group_of(Some(view), cx)
+            && let Some(place) = group.tabs.iter().position(|tab| tab == view)
+        {
+            let scroll = self.tab_scrolls.entry(group.node).or_default();
+            scroll.scroll_to_item(place);
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.active = match self.active {
-            active if active == from => to,
-            active if from < active && active <= to => active - 1,
-            active if to <= active && active < from => active + 1,
-            active => active,
+    }
+
+    /// Lets the user type another name in the tab.
+    fn rename_tab(
+        &mut self,
+        tab: Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(&tab, window, cx);
+        self.leave_current(window, cx);
+        let name = tab.read(cx).name().to_owned();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                this.finish_renaming(cx);
+                this.enter_current(window, cx);
+            }
+            InputEvent::Blur => this.finish_renaming(cx),
+            _ => {}
+        });
+        self.renaming = Some(Renaming {
+            tab,
+            input,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn finish_renaming(&mut self, cx: &mut Context<Self>) {
+        if let Some(Renaming { tab, input, .. }) = self.renaming.take() {
+            let name = input.read(cx).value().trim().to_owned();
+            if !name.is_empty() && name != tab.read(cx).name() {
+                tab.update(cx, |view, cx| view.rename(name, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// Asks before an action on several tabs, of which some are live.
+    fn ask(
+        &mut self,
+        action: AppAction,
+        tabs: Vec<Entity<SessionView>>,
+        live: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, button) = match action {
+            AppAction::Disconnect(_) => (
+                format!("Disconnect {live} sessions? Their tabs stay open."),
+                "Disconnect",
+            ),
+            _ => {
+                let ends = match live {
+                    1 => "1 session that is still connected ends".to_owned(),
+                    live => format!("{live} sessions that are still connected end"),
+                };
+                (format!("Close {} tabs? {ends} with them.", tabs.len()), "Close")
+            }
         };
+        self.leave_current(window, cx);
+        self.uncover();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        self.question = Some(Question {
+            action,
+            tabs,
+            text,
+            button,
+            focus,
+        });
         cx.notify();
+    }
+
+    fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut question) = self.question.take() else {
+            return;
+        };
+        if yes {
+            let is_open = |view: &Entity<SessionView>| self.tabs.iter().any(|tab| tab.view == *view);
+            question.tabs.retain(is_open);
+            self.run_on(question.action, &question.tabs, window, cx);
+        }
+        self.enter_current(window, cx);
+    }
+
+    fn question(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let question = self.question.as_ref()?;
+        let yes = small_button("yes", question.button)
+            .danger()
+            .on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx)));
+        let no = small_button("no", "Cancel")
+            .on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx)));
+        let theme = cx.theme();
+        let question = div()
+            .track_focus(&question.focus)
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.input)
+            .child(question.text.clone())
+            .child(div().flex().justify_end().gap_2().child(yes).child(no))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let yes = match event.keystroke.key.as_str() {
+                    "enter" => true,
+                    "escape" => false,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.answer(yes, window, cx);
+            }));
+        Some(question)
     }
 
     pub fn toggle_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -413,8 +718,8 @@ impl Workspace {
             self.close_quick_connect(window, cx);
             return;
         }
-        self.settings = None;
-        self.hide_active(window, cx);
+        self.leave_current(window, cx);
+        self.uncover();
         let form = cx.new(|cx| QuickConnect::new(window, cx));
         self.show_form(form, window, cx);
     }
@@ -426,10 +731,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings = None;
-        if self.quick_connect.is_none() {
-            self.hide_active(window, cx);
-        }
+        self.leave_current(window, cx);
+        self.uncover();
         let form = cx.new(|cx| QuickConnect::edit(session, is_new, window, cx));
         self.show_form(form, window, cx);
     }
@@ -466,7 +769,7 @@ impl Workspace {
 
     fn close_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_connect = None;
-        self.show_active(window, cx);
+        self.enter_current(window, cx);
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,8 +777,8 @@ impl Workspace {
             self.close_settings(window, cx);
             return;
         }
-        self.quick_connect = None;
-        self.hide_active(window, cx);
+        self.leave_current(window, cx);
+        self.uncover();
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
         let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
             this.close_settings(window, cx);
@@ -486,52 +789,17 @@ impl Workspace {
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
-        self.show_active(window, cx);
-    }
-
-    fn zoom(&self, steps: Option<i32>, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_view() {
-            view.clone().update(cx, |view, cx| view.zoom(steps, cx));
-        }
+        self.enter_current(window, cx);
     }
 
     fn find(&self, window: &mut Window, cx: &mut Context<Self>) {
-        // Quick Connect and the settings cover the terminal, and have the keyboard.
-        if self.quick_connect.is_none()
-            && self.settings.is_none()
+        // What covers the terminal has the keyboard.
+        if !self.is_covered()
             && let Some(view) = self.active_view()
         {
             view.clone()
                 .update(cx, |view, cx| view.open_find(window, cx));
         }
-    }
-
-    fn clear(&self, what: Clear, cx: &App) {
-        if let Some(view) = self.active_view() {
-            view.read(cx).clear(what);
-        }
-    }
-
-    /// What can be done with the terminal in use.
-    fn terminal_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let workspace = cx.weak_entity();
-        Button::new("terminal-menu")
-            .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
-            .ghost()
-            .size(px(22.))
-            .tab_stop(false)
-            .tooltip("Find and clear")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let can_clear = workspace.upgrade().is_some_and(|workspace| {
-                    let view = workspace.read(cx).active_view();
-                    view.is_some_and(|view| view.read(cx).can_clear())
-                });
-                menu.menu("Find", Box::new(Find))
-                    .separator()
-                    .menu_with_disabled("Clear screen", Box::new(ClearScreen), !can_clear)
-                    .menu_with_disabled("Clear scrollback", Box::new(ClearScrollback), !can_clear)
-                    .menu_with_disabled("Clear both", Box::new(ClearBoth), !can_clear)
-            })
     }
 
     /// Something is wrong with the settings or the saved sessions.
@@ -556,7 +824,7 @@ impl Workspace {
 
     /// The narrow strip at the left edge.
     fn icon_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let shown = window_state::get(cx).sidebar;
+        let shown = self.shows_sidebar(cx);
         let theme = cx.theme();
         let (quiet, text) = (theme.muted_foreground, theme.foreground);
         let button = |id, icon, color| {
@@ -569,11 +837,11 @@ impl Workspace {
         let color = if shown { text } else { quiet };
         let sessions = button("sessions-icon", IconName::SquareTerminal, color)
             .when(shown, |button| button.bg(gpui::white().opacity(0.07)))
-            .tooltip(format!("Sessions ({FIND_SESSION_LABEL} to find one)"))
+            .tooltip(with_keys("Sessions", AppAction::FindSession, " to find one"))
             .accessibility_label("Sessions")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
         let settings = button("settings", IconName::Settings, quiet)
-            .tooltip(format!("Settings ({SETTINGS_LABEL})"))
+            .tooltip(with_keys("Settings", AppAction::Settings, ""))
             .accessibility_label("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         keeps_the_keyboard(div())
@@ -657,185 +925,44 @@ impl Workspace {
             .cursor(CursorStyle::PointingHand)
             .child(Icon::new(IconName::Search).xsmall())
             .child(div().flex_1().child("Connect to an address or shell"))
-            .child(div().text_size(px(10.5)).child(QUICK_CONNECT_LABEL))
+            .child(div().text_size(px(10.5)).children(shortcut(AppAction::QuickConnect)))
             // The title bar must not take the press for moving the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
+        let menus = match cfg!(target_os = "macos") {
+            // The system shows them at the top of the screen.
+            true => div().text_color(quiet).child("Sabot"),
+            false => div().child(self.menu_bar.clone()),
+        };
+        let button = |id, icon, action: AppAction| {
+            let keys = shortcut(action).map_or(String::new(), |keys| format!(" ({keys})"));
+            Button::new(id)
+                .icon(Icon::new(icon).size(px(14.)))
+                .ghost()
+                .size(px(22.))
+                .tab_stop(false)
+                .tooltip(format!("{}{keys}", action.name()))
+                .accessibility_label(action.name())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(action, this.current.clone(), window, cx);
+                }))
+        };
+        let layout = div()
+            .flex()
+            .flex_none()
+            .gap_1()
+            .px_1()
+            .occlude()
+            .child(button("toggle-sidebar", IconName::PanelLeft, AppAction::ToggleSidebar))
+            .child(button("only-terminals", IconName::Maximize, AppAction::OnlyTerminals));
         let bar = TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
             .bg(cx.theme().background)
             .text_size(TEXT_SIZE)
-            .child(div().flex_1().text_color(quiet).child("Sabot"))
+            .child(div().flex().flex_1().child(menus))
             .child(search)
-            .child(div().flex_1());
+            .child(div().flex().flex_1().justify_end().child(layout));
         keeps_the_keyboard(div().flex_none().child(bar))
-    }
-
-    fn tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.tabs[index].view.read(cx);
-        let status = view.tab_status();
-        let active = index == self.active;
-        let name = SharedString::from(view.name().to_owned());
-        let place = view.connection().address().unwrap_or(name.to_string());
-        let log = view.log_path().map(|path| path.display().to_string());
-        let mut tooltip = format!("{place}: {}", describe(status));
-        if let Some(path) = &log {
-            tooltip = format!("{tooltip}, logging to {path}");
-        }
-        let logging = log.map(|_| {
-            Icon::new(IconName::FileText)
-                .size(px(12.))
-                .text_color(theme::YELLOW)
-        });
-        let menu_view = self.tabs[index].view.downgrade();
-        let theme = cx.theme();
-        let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
-        let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
-        let dragged = DraggedTab {
-            index,
-            name: name.clone(),
-        };
-        let close = Button::new(("close-tab", index))
-            .icon(
-                Icon::new(IconName::Close)
-                    .size(px(12.))
-                    .when(active, |icon| icon.text_color(theme::text_on_terminal(cx))),
-            )
-            .ghost()
-            .size(px(18.))
-            .tab_stop(false)
-            .accessibility_label(format!("Close {name}"))
-            .when(!active, |button| {
-                button
-                    .invisible()
-                    .group_hover("tab", |style| style.visible())
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.close(index, window, cx);
-            }));
-        div()
-            .id(("tab", index))
-            .group("tab")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1p5()
-            .h_full()
-            .max_w(MAX_TAB_WIDTH)
-            .pl_2p5()
-            .pr_1()
-            .border_r_1()
-            .border_color(cx.theme().border)
-            .text_color(match (active, stands_out) {
-                (true, _) => theme::text_on_terminal(cx),
-                (false, true) => text,
-                (false, false) => quiet,
-            })
-            .map(|tab| {
-                if active {
-                    tab.bg(theme::terminal_background(cx)).child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(px(1.))
-                            .bg(accent),
-                    )
-                } else {
-                    tab.hover(|style| style.bg(gpui::white().opacity(0.05)))
-                }
-            })
-            .child(status_mark(status, cx))
-            .child(div().min_w_0().truncate().child(name))
-            .children(logging)
-            .child(close)
-            .when(self.menu_tab != Some(index), |tab| {
-                tab.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            })
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.menu_tab.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
-                    this.menu_tab = Some(index);
-                    cx.notify();
-                }),
-            )
-            // On the press, like other apps, so that switching feels instant.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    // Otherwise the press would take the keyboard away again.
-                    window.prevent_default();
-                    this.select(index, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close(index, window, cx)),
-            )
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .drag_over::<DraggedTab>(move |style, _, _, _| style.border_color(accent))
-            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                this.move_tab(dragged.index, index, cx);
-            }))
-            .context_menu(move |menu, _, cx| {
-                let Some(view) = menu_view.upgrade() else {
-                    return menu;
-                };
-                let (logs, can_log) =
-                    view.read_with(cx, |view, _| (view.log_path().is_some(), view.can_log()));
-                let label = if logs {
-                    "Stop logging"
-                } else {
-                    "Start logging"
-                };
-                let toggle = PopupMenuItem::new(label)
-                    .disabled(!can_log)
-                    .on_click(move |_, _, cx| view.update(cx, |view, cx| view.toggle_log(cx)));
-                let open = PopupMenuItem::new("Open log folder")
-                    .on_click(|_, _, cx| session_log::open_folder(cx));
-                menu.item(toggle).item(open)
-            })
-    }
-
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.tab(index, cx).into_any_element())
-            .collect();
-        let add = Button::new("new-tab")
-            .icon(Icon::new(IconName::Plus).size(px(14.)))
-            .ghost()
-            .size(px(22.))
-            .tab_stop(false)
-            .tooltip(format!("Quick Connect ({QUICK_CONNECT_LABEL})"))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
-        keeps_the_keyboard(div())
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(TAB_BAR_HEIGHT)
-            .w_full()
-            .bg(cx.theme().background)
-            .child(
-                div()
-                    .id("tabs")
-                    .flex()
-                    .h_full()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
-                    .children(tabs),
-            )
-            .child(div().flex_none().px_1().child(add))
-            .child(div().flex_1())
-            .child(div().flex_none().px_1().child(self.terminal_menu(cx)))
     }
 
     fn nothing_open(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -848,9 +975,26 @@ impl Workspace {
             .gap_2()
             .text_color(theme::text_on_terminal(cx).opacity(0.7))
             .child("Nothing is open")
-            .child(format!("{QUICK_CONNECT_LABEL} opens Quick Connect"))
+            .children(shortcut(AppAction::QuickConnect).map(|keys| format!("{keys} opens Quick Connect")))
             .into_any_element()
     }
+}
+
+fn panel_id(view: &Entity<SessionView>) -> PanelId {
+    PanelId::from(view.entity_id())
+}
+
+fn placement(axis: Axis) -> Placement {
+    match axis {
+        Axis::Horizontal => Placement::Right,
+        Axis::Vertical => Placement::Bottom,
+    }
+}
+
+/// A tooltip with an action's shortcut.
+fn with_keys(text: &str, action: AppAction, after: &str) -> String {
+    let keys = shortcut(action).unwrap_or_default();
+    format!("{text} ({keys}{after})")
 }
 
 fn problem_strip(problem: SharedString, open: Button, dismiss: Button, cx: &App) -> Div {
@@ -864,45 +1008,6 @@ fn keeps_the_keyboard(bar: Div) -> Div {
     bar.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
-fn describe(status: TabStatus) -> &'static str {
-    match status {
-        TabStatus::Connecting => "connecting",
-        TabStatus::NeedsAnswer => "needs an answer",
-        TabStatus::Connected => "connected",
-        TabStatus::NewOutput => "new output",
-        TabStatus::Closed => "closed",
-    }
-}
-
-/// Filled while the device can be used and hollow otherwise, so that color isn't the only
-/// difference.
-fn status_mark(status: TabStatus, cx: &App) -> Div {
-    let theme = cx.theme();
-    let mark = div().flex_none().size(px(7.)).rounded_full();
-    let hollow = |color: Hsla| mark_ring(color);
-    match status {
-        TabStatus::Connecting => hollow(theme::YELLOW.into()),
-        TabStatus::NeedsAnswer => div()
-            .flex_none()
-            .w(px(7.))
-            .font_weight(gpui::FontWeight::BOLD)
-            .text_color(theme::YELLOW)
-            .child("?"),
-        TabStatus::Connected => mark.bg(theme::GREEN),
-        TabStatus::NewOutput => mark.bg(theme.ring),
-        TabStatus::Closed => hollow(theme.danger),
-    }
-}
-
-fn mark_ring(color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .size(px(7.))
-        .rounded_full()
-        .border_1()
-        .border_color(color)
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match self.active_view() {
@@ -914,14 +1019,23 @@ impl Render for Workspace {
             self.window_title = title;
         }
 
+        if cfg!(target_os = "macos") && window.is_window_active() {
+            let menus = SystemMenus::new(self, window, cx);
+            if self.system_menus.as_ref() != Some(&menus) {
+                menus.show(cx);
+                self.system_menus = Some(menus);
+            }
+        }
+
         let content = match self.active_view() {
-            Some(view) => view.clone().into_any_element(),
+            Some(_) => self.dock.clone().into_any_element(),
             None if self.quick_connect.is_some() => div().into_any_element(),
             None => self.nothing_open(cx),
         };
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let panel = (self.settings.as_ref()).map(|(panel, _)| panel.clone().into_any_element());
-        let overlay = form.or(panel).map(|overlay| {
+        let question = self.question(cx).map(IntoElement::into_any_element);
+        let overlay = form.or(panel).or(question).map(|overlay| {
             div()
                 .absolute()
                 .top_0()
@@ -940,49 +1054,24 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_size(TEXT_SIZE)
             .text_color(cx.theme().foreground)
-            .on_action(cx.listener(|this, _: &OpenQuickConnect, window, cx| {
-                this.toggle_quick_connect(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.toggle_settings(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FindSession, window, cx| {
-                this.find_session(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                this.toggle_sidebar(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1), cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1), cx)))
-            .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.zoom(None, cx)))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
-            .on_action(cx.listener(|this, _: &ClearScreen, _, cx| this.clear(Clear::Screen, cx)))
-            .on_action(
-                cx.listener(|this, _: &ClearScrollback, _, cx| this.clear(Clear::History, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ClearBoth, _, cx| this.clear(Clear::Both, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close(this.active, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                this.select_next(1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.select_next(this.tabs.len().saturating_sub(1), window, cx);
+            .on_action(cx.listener(|this, Run(action): &Run, window, cx| {
+                this.run(*action, this.current.clone(), window, cx);
             }))
             .on_drag_move(cx.listener(|_, event: &DragMoveEvent<DraggedEdge>, _, cx| {
                 let width = event.event.position.x - STRIP_WIDTH;
                 let width = f32::from(width).clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
                 window_state::change(|state| state.sidebar_width = width.round(), cx);
             }))
-            .child(self.title_bar(cx))
+            .when(!self.only_terminals || !window.is_fullscreen(), |body| {
+                body.child(self.title_bar(cx))
+            })
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .flex()
-                    .child(self.icon_strip(cx))
+                    .when(!self.only_terminals, |body| body.child(self.icon_strip(cx)))
                     .children(self.sidebar(window, cx))
                     .child(
                         div()
@@ -990,7 +1079,6 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
                             .child(
                                 div()
                                     .flex_1()
@@ -1002,6 +1090,7 @@ impl Render for Workspace {
                     .children(overlay),
             )
             .children(self.problems(cx))
+            .when(!self.only_terminals, |body| body.child(self.status_bar(cx)))
     }
 }
 
@@ -1011,13 +1100,19 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
 
+    use engine::Clear;
     use gpui::{
         ClipboardItem, Modifiers, MouseDownEvent, MouseUpEvent, Point, TestAppContext,
         VisualTestContext, point,
     };
 
+    use super::actions::{
+        CLEAR_SCREEN_KEYS, FIND_KEYS, FIND_SESSION_KEYS, QUICK_CONNECT_KEYS, Tabs, main_key,
+    };
+    use super::tab_groups::BAR_HEIGHT;
     use super::*;
     use crate::connection::{Protocol, Settings};
+    use crate::session_view::TabStatus;
 
     fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
         cx.executor().allow_parking();
@@ -1048,6 +1143,36 @@ mod tests {
             workspace.open(connection, None, window, cx).unwrap();
         });
         listener.accept().unwrap().0
+    }
+
+    fn tab(workspace: &Entity<Workspace>, index: usize, cx: &VisualTestContext) -> Entity<SessionView> {
+        workspace.read_with(cx, |workspace, _| workspace.tabs[index].view.clone())
+    }
+
+    /// Runs an action on the tab in use, like a shortcut.
+    fn run(action: AppAction, cx: &mut VisualTestContext) {
+        cx.dispatch_action(Run(action));
+        cx.run_until_parked();
+    }
+
+    /// Runs an action on one of the tabs, like its menu.
+    fn run_on(
+        workspace: &Entity<Workspace>,
+        action: AppAction,
+        index: usize,
+        cx: &mut VisualTestContext,
+    ) {
+        let from = tab(workspace, index, cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.run(action, Some(from), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
+        let view = tab(workspace, index, cx);
+        workspace.update_in(cx, |workspace, window, cx| workspace.select(&view, window, cx));
+        cx.run_until_parked();
     }
 
     fn statuses(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<TabStatus> {
@@ -1098,7 +1223,7 @@ mod tests {
         expected[5] = Closed;
         wait_for(&workspace, &expected, cx);
 
-        workspace.update_in(cx, |workspace, window, cx| workspace.select(2, window, cx));
+        select(&workspace, 2, cx);
         expected[2] = Connected;
         wait_for(&workspace, &expected, cx);
 
@@ -1109,7 +1234,7 @@ mod tests {
         assert_eq!(&typed, b"hi");
 
         // Closing a tab hangs up.
-        cx.dispatch_action(CloseTab);
+        run(AppAction::Close(Tabs::This), cx);
         assert_eq!(devices[2].read(&mut typed).unwrap(), 0);
         assert_eq!(statuses(&workspace, cx).len(), 9);
     }
@@ -1287,7 +1412,7 @@ mod tests {
             })
         };
         let normal = columns(cx);
-        cx.dispatch_action(ToggleSidebar);
+        run(AppAction::ToggleSidebar, cx);
         let wide = columns(cx);
         assert!(wide > normal + 20, "{normal} to {wide}");
         // Finding a session shows it again, and closes what covers the terminal.
@@ -1393,26 +1518,30 @@ mod tests {
     fn the_same_tab_stays_on_screen_when_others_move(cx: &mut TestAppContext) {
         let (workspace, cx) = open_window(cx);
         let _devices: Vec<_> = (0..5).map(|_| connect(&workspace, cx)).collect();
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.select(2, window, cx);
-            let shown = workspace.active_view().unwrap().clone();
-            for (from, to) in [(0, 4), (4, 0), (2, 3), (3, 1), (1, 1), (0, 9)] {
-                workspace.move_tab(from, to, cx);
-                assert_eq!(workspace.active_view(), Some(&shown), "{from} to {to}");
-            }
-            workspace.close(0, window, cx);
-            assert_eq!(workspace.active_view(), Some(&shown));
-            workspace.close(3, window, cx);
-            assert_eq!(workspace.active_view(), Some(&shown));
-        });
+        select(&workspace, 2, cx);
+        let shown = tab(&workspace, 2, cx);
+        let in_use = |cx: &VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.active_view().cloned())
+        };
+        for (from, to) in [(0, 4), (4, 0), (2, 3), (3, 1), (1, 1)] {
+            let (from, to) = (tab_at(&workspace, from, cx), tab_at(&workspace, to, cx));
+            drag(from, to, cx);
+            // A press on a tab shows it.
+            select(&workspace, 2, cx);
+            assert_eq!(in_use(cx).as_ref(), Some(&shown));
+        }
+        for other in [0, 2] {
+            run_on(&workspace, AppAction::Close(Tabs::This), other, cx);
+            assert_eq!(in_use(cx).as_ref(), Some(&shown));
+        }
         for left in (0..3).rev() {
-            cx.dispatch_action(CloseTab);
+            run(AppAction::Close(Tabs::This), cx);
             let tabs = workspace.read_with(cx, |workspace, _| workspace.tabs.len());
             assert_eq!(tabs, left);
         }
         // Shortcuts still work with nothing open.
-        cx.dispatch_action(CloseTab);
-        cx.dispatch_action(OpenQuickConnect);
+        run(AppAction::Close(Tabs::This), cx);
+        run(AppAction::QuickConnect, cx);
         assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some()));
     }
 
@@ -1421,10 +1550,7 @@ mod tests {
         let (workspace, cx) = open_window(cx);
         let _devices: Vec<_> = (0..2).map(|_| connect(&workspace, cx)).collect();
         let rows = |tab: usize, cx: &mut VisualTestContext| {
-            workspace.update_in(cx, |workspace, window, cx| {
-                workspace.select(tab, window, cx)
-            });
-            cx.run_until_parked();
+            select(&workspace, tab, cx);
             workspace.read_with(cx, |workspace, cx| {
                 workspace.tabs[tab].view.read(cx).rows(cx)
             })
@@ -1475,7 +1601,7 @@ mod tests {
     fn first_cell() -> Point<Pixels> {
         point(
             STRIP_WIDTH + px(190. + 10.),
-            TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT + px(16.),
+            TITLE_BAR_HEIGHT + BAR_HEIGHT + px(16.),
         )
     }
 
@@ -1694,20 +1820,23 @@ mod tests {
             s.lines[0] == "$" && s.history_lines >= 2
         });
 
-        // The third item is "Clear scrollback".
-        let width = cx.update(|window, _| window.viewport_size().width);
-        let menu = point(width - px(15.), TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT / 2.);
-        cx.simulate_click(menu, Modifiers::none());
-        cx.simulate_keystrokes("down down down enter");
+        run(AppAction::Clear(Clear::History), cx);
         wait_for_screen(&workspace, cx, |s| {
             s.lines[0] == "$" && s.history_lines == 0
         });
         cx.simulate_input("k");
         expect(&mut device, "k");
 
-        // Finding from the menu leaves the keyboard in the box.
-        cx.simulate_click(menu, Modifiers::none());
-        cx.simulate_keystrokes("down enter");
+        // Finding from the menu leaves the keyboard in the box. macOS has its own menus.
+        match cfg!(target_os = "macos") {
+            true => run(AppAction::Find, cx),
+            false => {
+                let file = point(px(20.), TITLE_BAR_HEIGHT / 2.);
+                cx.simulate_click(file, Modifiers::none());
+                cx.simulate_keystrokes("right up up up up enter");
+                cx.run_until_parked();
+            }
+        }
         cx.simulate_input("$");
         wait_for_screen(&workspace, cx, |s| s.matches.iter().flatten().count() == 1);
     }

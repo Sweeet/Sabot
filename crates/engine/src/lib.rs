@@ -294,6 +294,11 @@ impl Session {
         self.command(Command::ExtendSelection(to));
     }
 
+    /// Selects the screen and the whole history.
+    pub fn select_all(&self) {
+        self.command(Command::SelectAll);
+    }
+
     pub fn clear_selection(&self) {
         self.command(Command::ClearSelection);
     }
@@ -327,6 +332,13 @@ impl Session {
     /// Clears what is shown here. The device isn't told.
     pub fn clear(&self, what: Clear) {
         self.command(Command::Clear(what));
+    }
+
+    /// Undoes what programs on the device switched on, such as the alternate screen, mouse reports
+    /// and line-drawing characters, and starts a new line. The text and the history stay, and the
+    /// device isn't told.
+    pub fn reset(&self) {
+        self.command(Command::Reset);
     }
 
     /// Connects again after the session has closed. The screen and the history stay, and the new

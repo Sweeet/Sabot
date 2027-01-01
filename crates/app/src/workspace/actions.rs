@@ -1,0 +1,505 @@
+//! Everything the app can do from a menu, a shortcut or a button, in one list, so that each is
+//! built once. See "App actions" in docs/DESIGN.md.
+
+use engine::Clear;
+use gpui::{Action, App, AppContext as _, Axis, Context, Entity, KeyBinding, Keystroke, Window};
+use gpui_kit::component::kbd::Kbd;
+
+use super::{CONTEXT, Place, Workspace};
+use crate::session_log;
+use crate::session_view::{SessionView, TabStatus};
+
+/// Which tabs an action works on, as seen from one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tabs {
+    This,
+    /// The others in its group, and the ones there to its left and right.
+    Others,
+    Left,
+    Right,
+    Group,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppAction {
+    Reconnect(Tabs),
+    Disconnect(Tabs),
+    Close(Tabs),
+    CloseDisconnected(Tabs),
+    CloneTab,
+    RenameTab,
+    ToggleLog,
+    OpenLogFolder,
+    /// Horizontal puts the new group on the right, and vertical below.
+    Split(Axis),
+
+    Copy,
+    Paste,
+    SelectAll,
+    CopyAll,
+    Find,
+    Clear(Clear),
+    Reset,
+    SendBreak,
+    OpenWebPage,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+
+    QuickConnect,
+    FindSession,
+    Settings,
+    NewWindow,
+    CloseWindow,
+    /// Only in the menu bar of macOS. Elsewhere, the app ends with its last window.
+    Quit,
+    ToggleSidebar,
+    OnlyTerminals,
+    FullScreen,
+    NextTab,
+    PreviousTab,
+    /// Counted from 1, in the group in use.
+    Tab(usize),
+    NextGroup,
+}
+
+/// Runs an action on the tab in use. Shortcuts send it, and so does the menu bar of macOS.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = sabot, no_json)]
+pub struct Run(pub AppAction);
+
+/// An action as a menu shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub name: &'static str,
+    /// On the right: how many it affects, why it can't be used, or its shortcut.
+    pub hint: Option<String>,
+    pub enabled: bool,
+    pub checked: bool,
+}
+
+/// Cmd on macOS and Ctrl elsewhere, with a key such as `-0`.
+macro_rules! main_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd", $key)
+        } else {
+            concat!("ctrl", $key)
+        }
+    };
+}
+#[cfg(test)]
+pub(super) use main_key;
+
+/// Ctrl and Shift, or only Cmd on macOS. Shift is there because devices use Ctrl+K, Ctrl+W, Ctrl+F
+/// and Ctrl+L themselves.
+macro_rules! shift_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-shift-", $key)
+        }
+    };
+}
+
+pub const QUICK_CONNECT_KEYS: &str = shift_key!("k");
+pub const FIND_KEYS: &str = shift_key!("f");
+pub const CLEAR_SCREEN_KEYS: &str = shift_key!("l");
+/// Devices get Ctrl+E without Shift.
+pub const FIND_SESSION_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-e"
+} else {
+    "ctrl-shift-e"
+};
+const FULL_SCREEN_KEYS: &str = if cfg!(target_os = "macos") {
+    "ctrl-cmd-f"
+} else {
+    "f11"
+};
+
+/// The first one of an action is the one that menus show.
+const KEYS: &[(&str, AppAction)] = &[
+    (QUICK_CONNECT_KEYS, AppAction::QuickConnect),
+    (FIND_SESSION_KEYS, AppAction::FindSession),
+    (shift_key!("n"), AppAction::NewWindow),
+    (shift_key!("w"), AppAction::Close(Tabs::This)),
+    (main_key!("-,"), AppAction::Settings),
+    // Plus is on the same key as = on many keyboards. Ctrl+Shift+Minus stays with the device,
+    // where it often means undo.
+    (main_key!("-="), AppAction::ZoomIn),
+    (main_key!("-+"), AppAction::ZoomIn),
+    (main_key!("--"), AppAction::ZoomOut),
+    (main_key!("-0"), AppAction::ResetZoom),
+    (FIND_KEYS, AppAction::Find),
+    (CLEAR_SCREEN_KEYS, AppAction::Clear(Clear::Screen)),
+    (FULL_SCREEN_KEYS, AppAction::FullScreen),
+    // Nothing on a device uses Ctrl+Tab.
+    ("ctrl-tab", AppAction::NextTab),
+    ("ctrl-shift-tab", AppAction::PreviousTab),
+    ("ctrl-f6", AppAction::NextGroup),
+];
+
+/// Alt and a number, because devices use Ctrl+Shift+6, and Ctrl+Alt types characters on many
+/// keyboards.
+const NUMBER_KEYS: [&str; 9] = if cfg!(target_os = "macos") {
+    [
+        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    ]
+} else {
+    [
+        "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+    ]
+};
+
+pub fn init(cx: &mut App) {
+    let bind = |keys, action| KeyBinding::new(keys, Run(action), Some(CONTEXT));
+    cx.bind_keys(KEYS.iter().map(|(keys, action)| bind(keys, *action)));
+    let numbers = NUMBER_KEYS.into_iter().enumerate();
+    cx.bind_keys(numbers.map(|(index, keys)| bind(keys, AppAction::Tab(index + 1))));
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([bind("cmd-q", AppAction::Quit)]);
+    }
+}
+
+/// An action's shortcut, as people read it.
+pub fn shortcut(action: AppAction) -> Option<String> {
+    // The terminal handles these keys itself.
+    let in_terminal = match action {
+        AppAction::Copy => Some(shift_key!("c")),
+        AppAction::Paste => Some(shift_key!("v")),
+        AppAction::SendBreak => Some(shift_key!("b")),
+        _ => None,
+    };
+    let bound = || KEYS.iter().find(|(_, bound)| *bound == action);
+    let keys = in_terminal.or_else(|| bound().map(|(keys, _)| *keys))?;
+    Some(Kbd::format(&Keystroke::parse(keys).ok()?))
+}
+
+impl AppAction {
+    /// Which tabs it works on, if it is one for tabs.
+    fn tabs(self) -> Option<Tabs> {
+        match self {
+            Self::Reconnect(tabs)
+            | Self::Disconnect(tabs)
+            | Self::Close(tabs)
+            | Self::CloseDisconnected(tabs) => Some(tabs),
+            _ => None,
+        }
+    }
+
+    /// Ends in "…" when it asks something first.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reconnect(Tabs::This) => "Reconnect",
+            Self::Reconnect(_) => "Reconnect all disconnected",
+            Self::Disconnect(Tabs::This) => "Disconnect",
+            Self::Disconnect(Tabs::Group | Tabs::All) => "Disconnect all connected…",
+            Self::Close(Tabs::This) => "Close tab",
+            Self::Close(Tabs::Group) => "Close tab group…",
+            Self::Close(Tabs::All) => "Close all tabs…",
+            Self::Disconnect(Tabs::Others) | Self::Close(Tabs::Others) => "All but this tab…",
+            Self::Disconnect(Tabs::Left) | Self::Close(Tabs::Left) => "Tabs to the left…",
+            Self::Disconnect(Tabs::Right) | Self::Close(Tabs::Right) => "Tabs to the right…",
+            Self::CloseDisconnected(Tabs::All) => "Close all disconnected tabs",
+            Self::CloseDisconnected(_) => "Close disconnected tabs",
+            Self::CloneTab => "Clone tab",
+            Self::RenameTab => "Rename…",
+            Self::ToggleLog => "Start logging",
+            Self::OpenLogFolder => "Open log folder",
+            Self::Split(Axis::Horizontal) => "Split right",
+            Self::Split(Axis::Vertical) => "Split down",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::SelectAll => "Select all",
+            Self::CopyAll => "Select all and copy",
+            Self::Find => "Find",
+            Self::Clear(Clear::Screen) => "Clear screen",
+            Self::Clear(Clear::History) => "Clear scrollback",
+            Self::Clear(Clear::Both) => "Clear both",
+            Self::Reset => "Reset terminal",
+            Self::SendBreak => "Send break",
+            Self::OpenWebPage => "Open web page of this device",
+            Self::ZoomIn => "Larger text",
+            Self::ZoomOut => "Smaller text",
+            Self::ResetZoom => "Normal text size",
+            Self::QuickConnect => "Quick Connect",
+            Self::FindSession => "Find a session",
+            Self::Settings => "Settings",
+            Self::NewWindow => "New window",
+            Self::CloseWindow => "Close window",
+            Self::Quit => "Quit Sabot",
+            Self::ToggleSidebar => "Sidebar",
+            Self::OnlyTerminals => "Only the terminals",
+            Self::FullScreen => "Full screen",
+            Self::NextTab => "Next tab",
+            Self::PreviousTab => "Previous tab",
+            Self::Tab(_) => "Go to tab",
+            Self::NextGroup => "Next tab group",
+        }
+    }
+}
+
+fn count(number: usize, what: &str) -> String {
+    match number {
+        0 => "none".into(),
+        1 => format!("1 {what}"),
+        number => format!("{number} {what}s"),
+    }
+}
+
+impl Workspace {
+    /// The tabs that an action would change, seen from one tab.
+    pub(super) fn affected(
+        &self,
+        action: AppAction,
+        from: Option<&Entity<SessionView>>,
+        cx: &App,
+    ) -> Vec<Entity<SessionView>> {
+        let Some(tabs) = action.tabs() else {
+            return vec![];
+        };
+        let group = || {
+            let groups = self.groups(cx).into_iter();
+            let mut groups = groups.filter_map(|group| {
+                let place = group.tabs.iter().position(|tab| Some(tab) == from)?;
+                Some((group.tabs, place))
+            });
+            groups.next().unwrap_or_default()
+        };
+        let mut tabs = match tabs {
+            Tabs::This => from.cloned().into_iter().collect(),
+            Tabs::All => (self.groups(cx).into_iter())
+                .flat_map(|group| group.tabs)
+                .collect(),
+            Tabs::Group => group().0,
+            Tabs::Others => {
+                let (mut tabs, place) = group();
+                if place < tabs.len() {
+                    tabs.remove(place);
+                }
+                tabs
+            }
+            Tabs::Left => {
+                let (mut tabs, place) = group();
+                tabs.truncate(place);
+                tabs
+            }
+            Tabs::Right => {
+                let (tabs, place) = group();
+                tabs.into_iter().skip(place + 1).collect()
+            }
+        };
+        tabs.retain(|tab| {
+            let closed = tab.read(cx).tab_status() == TabStatus::Closed;
+            match action {
+                AppAction::Reconnect(_) | AppAction::CloseDisconnected(_) => closed,
+                AppAction::Disconnect(_) => !closed,
+                _ => true,
+            }
+        });
+        tabs
+    }
+
+    /// What a menu or a button shows for an action, seen from one tab.
+    pub fn choice(
+        &self,
+        action: AppAction,
+        from: Option<&Entity<SessionView>>,
+        window: &Window,
+        cx: &App,
+    ) -> Choice {
+        let mut choice = Choice {
+            name: action.name(),
+            hint: shortcut(action),
+            enabled: true,
+            checked: false,
+        };
+        let view = from.map(|view| view.read(cx));
+        if let Some(tabs) = action.tabs() {
+            let number = self.affected(action, from, cx).len();
+            choice.enabled = number > 0;
+            if tabs != Tabs::This {
+                let what = match action {
+                    AppAction::Reconnect(_) | AppAction::Disconnect(_) => "session",
+                    _ => "tab",
+                };
+                choice.hint = Some(count(number, what));
+            } else if number == 0 && view.is_some() {
+                choice.hint = Some(match action {
+                    AppAction::Reconnect(_) => "already connected".into(),
+                    _ => "not connected".into(),
+                });
+            }
+            return choice;
+        }
+        match action {
+            AppAction::CloneTab
+            | AppAction::RenameTab
+            | AppAction::Find
+            | AppAction::SelectAll
+            | AppAction::CopyAll
+            | AppAction::Reset
+            | AppAction::ZoomIn
+            | AppAction::ZoomOut
+            | AppAction::ResetZoom => choice.enabled = view.is_some(),
+            AppAction::ToggleLog => {
+                choice.enabled = view.is_some_and(SessionView::can_log);
+                if view.is_some_and(|view| view.log_path().is_some()) {
+                    choice.name = "Stop logging";
+                }
+            }
+            AppAction::Split(_) => {
+                let alone = self.group_of(from, cx).is_some_and(|g| g.tabs.len() == 1);
+                choice.enabled = view.is_some();
+                if alone {
+                    choice.hint = Some("connects again".into());
+                }
+            }
+            AppAction::Copy => choice.enabled = view.is_some_and(SessionView::has_selection),
+            AppAction::Paste | AppAction::SendBreak => {
+                choice.enabled = view.is_some_and(SessionView::is_open);
+            }
+            AppAction::Clear(_) => choice.enabled = view.is_some_and(SessionView::can_clear),
+            AppAction::OpenWebPage => {
+                choice.enabled = view.is_some_and(|view| view.connection().web_page().is_some());
+            }
+            AppAction::NextTab | AppAction::PreviousTab => {
+                choice.enabled = self
+                    .group_of(from, cx)
+                    .is_some_and(|group| group.tabs.len() > 1);
+            }
+            AppAction::NextGroup => choice.enabled = self.groups(cx).len() > 1,
+            AppAction::ToggleSidebar => choice.checked = self.shows_sidebar(cx),
+            AppAction::OnlyTerminals => choice.checked = self.only_terminals,
+            AppAction::FullScreen => choice.checked = window.is_fullscreen(),
+            _ => {}
+        }
+        // A second connection to a serial port is always refused.
+        let connects = matches!(action, AppAction::CloneTab)
+            || matches!(action, AppAction::Split(_))
+                && self.group_of(from, cx).is_some_and(|g| g.tabs.len() == 1);
+        if connects && view.is_some_and(|view| view.connection().is_serial()) {
+            choice.enabled = false;
+            choice.hint = Some("the port is in use".into());
+        }
+        choice
+    }
+
+    /// Runs an action from one tab, unless it can't be used. One that could do harm on several
+    /// tabs asks first.
+    pub fn run(
+        &mut self,
+        action: AppAction,
+        from: Option<Entity<SessionView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.choice(action, from.as_ref(), window, cx).enabled {
+            return;
+        }
+        let tabs = self.affected(action, from.as_ref(), cx);
+        let live = |tab: &&Entity<SessionView>| tab.read(cx).tab_status() != TabStatus::Closed;
+        let live = tabs.iter().filter(live).count();
+        let asks = match action {
+            AppAction::Disconnect(_) => tabs.len() > 1,
+            AppAction::Close(_) => tabs.len() > 1 && live > 0,
+            _ => false,
+        };
+        if asks {
+            self.ask(action, tabs, live, window, cx);
+        } else if action.tabs().is_some() {
+            self.run_on(action, &tabs, window, cx);
+        } else {
+            self.run_one(action, from, window, cx);
+        }
+    }
+
+    /// Runs an action for tabs on these ones, without asking.
+    pub(super) fn run_on(
+        &mut self,
+        action: AppAction,
+        tabs: &[Entity<SessionView>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            AppAction::Reconnect(_) => {
+                for tab in tabs {
+                    tab.update(cx, |view, cx| view.connect_again(window, cx));
+                }
+            }
+            AppAction::Disconnect(_) => {
+                for tab in tabs {
+                    tab.read(cx).disconnect();
+                }
+            }
+            _ => self.close(tabs, window, cx),
+        }
+    }
+
+    fn run_one(
+        &mut self,
+        action: AppAction,
+        from: Option<Entity<SessionView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            AppAction::OpenLogFolder => session_log::open_folder(cx),
+            AppAction::QuickConnect => self.toggle_quick_connect(window, cx),
+            AppAction::FindSession => self.find_session(window, cx),
+            AppAction::Settings => self.toggle_settings(window, cx),
+            AppAction::NewWindow => crate::open_window(None, false, cx),
+            AppAction::CloseWindow => window.remove_window(),
+            AppAction::Quit => cx.quit(),
+            AppAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+            AppAction::OnlyTerminals => self.toggle_only_terminals(window, cx),
+            AppAction::FullScreen => window.toggle_fullscreen(),
+            AppAction::NextTab => self.select_next(1, window, cx),
+            AppAction::PreviousTab => self.select_next(-1, window, cx),
+            AppAction::Tab(number) => {
+                let group = self.group_of(self.current.as_ref(), cx);
+                let tab = group.and_then(|group| group.tabs.get(number - 1).cloned());
+                if let Some(tab) = tab {
+                    self.select(&tab, window, cx);
+                }
+            }
+            AppAction::NextGroup => self.next_group(window, cx),
+            _ => {}
+        }
+        // The others need a tab.
+        let Some(view) = from else {
+            return;
+        };
+        match action {
+            AppAction::CloneTab => {
+                self.clone_tab(&view, Place::After(view.clone()), window, cx);
+            }
+            AppAction::RenameTab => self.rename_tab(view, window, cx),
+            AppAction::Split(axis) => self.split(&view, axis, window, cx),
+            AppAction::Find => self.find(window, cx),
+            AppAction::ToggleLog => cx.update_entity(&view, |view, cx| view.toggle_log(cx)),
+            AppAction::Copy => view.read(cx).copy(cx),
+            AppAction::Paste => view.update(cx, |view, cx| view.paste_clipboard(window, cx)),
+            AppAction::SelectAll => view.read(cx).select_all(),
+            AppAction::CopyAll => {
+                view.read(cx).select_all();
+                view.read(cx).copy(cx);
+            }
+            AppAction::Clear(what) => view.read(cx).clear(what),
+            AppAction::Reset => view.read(cx).reset(),
+            AppAction::SendBreak => view.read(cx).send_break(),
+            AppAction::OpenWebPage => {
+                if let Some(page) = view.read(cx).connection().web_page() {
+                    cx.open_url(&page);
+                }
+            }
+            AppAction::ZoomIn => view.update(cx, |view, cx| view.zoom(Some(1), cx)),
+            AppAction::ZoomOut => view.update(cx, |view, cx| view.zoom(Some(-1), cx)),
+            AppAction::ResetZoom => view.update(cx, |view, cx| view.zoom(None, cx)),
+            _ => {}
+        }
+    }
+}

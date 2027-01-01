@@ -4,16 +4,18 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use engine::{
     Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress, Pattern,
     Session, Size, Status,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
     div, prelude::FluentBuilder as _, px, relative,
 };
+use gpui_kit::base::dock::{Panel, PanelEvent};
 use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
@@ -25,7 +27,7 @@ use crate::connection_log;
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
-use crate::paste::{self, PasteForm, PasteFormEvent};
+use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent};
 use crate::preferences::Preferences;
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
 use crate::saved::{self, Saved};
@@ -34,10 +36,15 @@ use crate::terminal_view::{PasteRequested, TerminalView};
 use crate::theme::FONT;
 
 pub struct SessionView {
+    /// Around everything in here.
+    focus: FocusHandle,
     connection: Connection,
+    idle_text: Option<IdleText>,
     /// The ID of the saved session that it was opened from.
     saved: Option<String>,
     name: String,
+    /// The user gave this tab another name.
+    renamed: bool,
     session: Session,
     terminal: Entity<TerminalView>,
     status: Arc<Status>,
@@ -53,11 +60,15 @@ pub struct SessionView {
     /// Each connection gets a log.
     logs: bool,
     log_status: Option<Arc<LogStatus>>,
-    /// Its tab is the one on screen.
-    active: bool,
+    /// When the connection was ready.
+    opened_at: Option<Instant>,
+    /// Its tab is the one that its tab group shows.
+    on_screen: bool,
+    /// It is the tab in use, and nothing covers it. Otherwise it must not take the keyboard.
+    in_use: bool,
     /// How much output there was when it was last on screen.
     seen: u64,
-    /// The last thing in here that had the keyboard before another tab was shown.
+    /// The last thing in here that had the keyboard before something else got it.
     focused: Option<FocusHandle>,
     tab_status: TabStatus,
     /// What a program in the terminal calls itself.
@@ -65,6 +76,25 @@ pub struct SessionView {
     forgetting: Forgetting,
     show_log: bool,
     _follow: Task<()>,
+}
+
+/// The user did something in here, so it is the tab in use.
+pub struct Used;
+
+impl EventEmitter<Used> for SessionView {}
+impl EventEmitter<PanelEvent> for SessionView {}
+
+impl Focusable for SessionView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// For the dock, which holds the tab groups.
+impl Panel for SessionView {
+    fn panel_name(&self) -> &'static str {
+        "Session"
+    }
 }
 
 /// What the dot on a tab says.
@@ -87,7 +117,7 @@ enum Forgetting {
 }
 
 impl SessionView {
-    /// Starts a session that is on screen from the start and has the keyboard.
+    /// Starts a session that is the tab in use from the start, with the keyboard.
     pub fn open(
         mut connection: Connection,
         idle_text: Option<IdleText>,
@@ -98,8 +128,11 @@ impl SessionView {
     ) -> io::Result<Entity<Self>> {
         connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
         let session = connection.open(size)?;
-        session.set_idle_text(idle_text);
-        Ok(cx.new(|cx| Self::new(connection, session, saved, size, window, cx)))
+        session.set_idle_text(idle_text.clone());
+        Ok(cx.new(|cx| Self {
+            idle_text,
+            ..Self::new(connection, session, saved, size, window, cx)
+        }))
     }
 
     fn new(
@@ -117,6 +150,7 @@ impl SessionView {
                 // A session that was deleted keeps its last name here.
                 if let Some(name) = this.saved_session(cx).map(|saved| saved.name.clone())
                     && name != this.name
+                    && !this.renamed
                 {
                     this.name = name;
                     cx.notify();
@@ -124,6 +158,11 @@ impl SessionView {
             })
             .detach();
         }
+        let focus = cx.focus_handle();
+        cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(Used))
+            .detach();
+        // The dock knows only this one.
+        cx.on_focus(&focus, window, Self::focus_terminal).detach();
         let terminal = cx.new(|cx| TerminalView::new(session.clone(), size, window, cx));
         cx.subscribe_in(&terminal, window, |this, _, event, window, cx| {
             let PasteRequested(text) = event;
@@ -135,9 +174,13 @@ impl SessionView {
         if logs {
             start_log(&session, &name, cx);
         }
+        let opened_at = (*session.status() == Status::Open).then(Instant::now);
         Self {
+            focus,
+            idle_text: None,
             saved,
             name,
+            renamed: false,
             logs,
             log_status: None,
             status: session.status(),
@@ -152,7 +195,9 @@ impl SessionView {
             session,
             terminal,
             form: None,
-            active: true,
+            opened_at,
+            on_screen: true,
+            in_use: true,
             seen: 0,
             focused: None,
             tab_status: TabStatus::Connecting,
@@ -180,6 +225,12 @@ impl SessionView {
         &self.name
     }
 
+    pub fn rename(&mut self, name: String, cx: &mut Context<Self>) {
+        self.renamed = true;
+        self.name = name;
+        cx.notify();
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
@@ -196,9 +247,72 @@ impl SessionView {
         }
     }
 
+    /// What another tab to the same device needs.
+    pub fn parts(
+        &self,
+        cx: &App,
+    ) -> Result<(Connection, Option<IdleText>, Option<SavedSession>), String> {
+        // It may have been edited.
+        match self.saved_session(cx) {
+            Some(saved) => {
+                let (connection, idle_text) = Connection::from_saved(saved)?;
+                Ok((connection, idle_text, Some(saved.clone())))
+            }
+            None => Ok((self.connection.clone(), self.idle_text.clone(), None)),
+        }
+    }
+
+    /// Whether the device can be used.
+    pub fn is_open(&self) -> bool {
+        *self.status == Status::Open
+    }
+
+    /// For how long the device can be used already.
+    pub fn open_for(&self) -> Option<Duration> {
+        self.is_open().then_some(self.opened_at?.elapsed())
+    }
+
+    pub fn grid_now(&self) -> Size {
+        self.session.screen().size
+    }
+
     /// Whether there is anything to log.
     pub fn can_log(&self) -> bool {
-        *self.status == Status::Open
+        self.is_open()
+    }
+
+    /// Hangs up. The tab stays.
+    pub fn disconnect(&self) {
+        self.session.close();
+    }
+
+    pub fn send_break(&self) {
+        // This fails only when the session has closed, and then the window says so.
+        let _ = self.session.send_break();
+    }
+
+    /// Undoes what programs on the device switched on in this terminal.
+    pub fn reset(&self) {
+        self.session.reset();
+    }
+
+    pub fn has_selection(&self) -> bool {
+        let screen = self.session.screen();
+        screen.selection.iter().any(|columns| !columns.is_empty())
+    }
+
+    pub fn select_all(&self) {
+        self.session.select_all();
+    }
+
+    pub fn copy(&self, cx: &App) {
+        paste::copy(&self.session, &[Clipboard::Usual], cx);
+    }
+
+    pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = Clipboard::Usual.read(cx) {
+            self.paste(&text, window, cx);
+        }
     }
 
     /// Reconnecting starts another log if there was one.
@@ -249,31 +363,51 @@ impl SessionView {
         (self.terminal).update(cx, |terminal, cx| terminal.zoom(steps, cx));
     }
 
-    /// Its tab was shown.
-    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = true;
-        match self.focused.take() {
-            Some(focused) => focused.focus(window, cx),
-            None => {
-                // A form that is made again takes the keyboard.
-                self.form = None;
-                self.focus_terminal(window, cx);
+    /// Its tab group shows its tab, or another one.
+    pub fn set_on_screen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_screen != on {
+            self.on_screen = on;
+            self.update(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// It is the tab in use now, and gets the keyboard.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_use = true;
+        let focused = self.focused.take();
+        // A click has already put the keyboard where it belongs.
+        if !self.focus.contains_focused(window, cx) {
+            match focused {
+                Some(focused) => focused.focus(window, cx),
+                None => {
+                    // A form that is made again takes the keyboard.
+                    self.form = None;
+                    self.focus_terminal(window, cx);
+                }
             }
         }
         self.update(window, cx);
         cx.notify();
     }
 
-    /// Another tab was shown. `elsewhere` means that something outside this tab had the keyboard.
-    pub fn hide(&mut self, elsewhere: bool, window: &Window, cx: &App) {
-        // Quick Connect hides it before the next tab does, and then has the keyboard.
-        if self.active {
-            self.active = false;
-            self.focused = window.focused(cx).filter(|_| !elsewhere);
+    /// Another tab is in use now, or something covers this one.
+    pub fn leave(&mut self, window: &Window, cx: &App) {
+        if std::mem::take(&mut self.in_use) {
+            let focused = window.focused(cx);
+            self.focused = focused.filter(|focused| self.focus.contains(focused, window));
         }
     }
 
-    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// For when what had the keyboard in here is gone.
+    fn give_to_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.in_use {
+            true => self.focus_terminal(window, cx),
+            false => self.focused = None,
+        }
+    }
+
+    fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.terminal).update(cx, |terminal, cx| terminal.focus(window, cx));
     }
 
@@ -376,6 +510,9 @@ impl SessionView {
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (status, log) = (self.session.status(), self.session.connection_log());
         if !Arc::ptr_eq(&status, &self.status) || !Arc::ptr_eq(&log, &self.log) {
+            if *status == Status::Open && *self.status != Status::Open {
+                self.opened_at = Some(Instant::now());
+            }
             (self.status, self.log) = (status, log);
             cx.notify();
         }
@@ -392,14 +529,10 @@ impl SessionView {
         // Its text has nowhere to go.
         let closed = matches!(*self.status, Status::Closed(_));
         if closed && self.paste_form.take().is_some() {
-            if self.active {
-                self.focus_terminal(window, cx);
-            } else {
-                self.focused = None;
-            }
+            self.give_to_terminal(window, cx);
             cx.notify();
         }
-        if self.active {
+        if self.on_screen {
             self.seen = self.session.received();
         }
         let tab_status = self.current_tab_status();
@@ -409,8 +542,7 @@ impl SessionView {
             self.title = screen.title.clone();
             cx.notify();
         }
-        // A new form takes the keyboard, so it waits until its tab is shown.
-        if !self.active {
+        if !self.on_screen {
             return;
         }
 
@@ -419,6 +551,7 @@ impl SessionView {
         if asked.as_ref().map(|asked| asked.id) == shown {
             return;
         }
+        let before = window.focused(cx);
         self.form = asked.map(|asked| {
             let session = self.session.clone();
             let is_saved = self.saved_session(cx).is_some();
@@ -440,7 +573,14 @@ impl SessionView {
             form
         });
         if self.form.is_none() {
-            self.focus_terminal(window, cx);
+            self.give_to_terminal(window, cx);
+        } else if !self.in_use {
+            // A new form takes the keyboard, which belongs to the tab in use.
+            self.focused = window.focused(cx);
+            match before {
+                Some(before) => before.focus(window, cx),
+                None => window.blur(cx),
+            }
         }
         cx.notify();
     }
@@ -452,7 +592,8 @@ impl SessionView {
             self.saved_session(cx).map(Connection::from_saved)
         {
             self.connection = connection;
-            self.session.set_idle_text(idle_text);
+            self.session.set_idle_text(idle_text.clone());
+            self.idle_text = idle_text;
         }
         if self.logs {
             start_log(&self.session, &self.name, cx);
@@ -462,7 +603,7 @@ impl SessionView {
         self.connection.set_terminal_name(name);
         Self::choose_keys(&self.connection, &self.terminal, cx);
         self.connection.open_again(&self.session);
-        self.focus_terminal(window, cx);
+        self.give_to_terminal(window, cx);
         cx.notify();
     }
 
@@ -671,6 +812,11 @@ impl SessionView {
     }
 }
 
+/// Any press on it makes this the tab in use, also where nothing takes the keyboard.
+fn uses(element: Div, cx: &Context<SessionView>) -> Div {
+    element.capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(Used)))
+}
+
 fn start_log(session: &Session, name: &str, cx: &App) {
     let (folder, device) = (session_log::folder(cx), name.to_owned());
     session.start_log(move || session_log::create(folder, &device));
@@ -691,7 +837,7 @@ impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = self
             .strip(cx)
-            .map(|strip| div().w_full().occlude().child(strip));
+            .map(|strip| uses(div().w_full().occlude(), cx).child(strip));
         let closed = matches!(*self.status, Status::Closed(_));
         // At the top, because the newest lines are at the bottom.
         let pasting = (self.pasting.as_ref())
@@ -709,11 +855,11 @@ impl Render for SessionView {
                 .flex_col()
                 .items_end()
                 .gap_1()
-                .children(notes.into_iter().map(|note| div().occlude().child(note)))
+                .children(notes.into_iter().map(|note| uses(div().occlude(), cx).child(note)))
         });
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
-        div()
+        uses(div(), cx)
             .size_full()
             .relative()
             .flex()
