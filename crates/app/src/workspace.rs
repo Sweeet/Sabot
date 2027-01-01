@@ -20,6 +20,7 @@ use settings::SavedSession;
 
 use crate::connection::Connection;
 use crate::credentials_panel::CredentialsPanel;
+use crate::form_values::Editing;
 use crate::logins::{self, Logins};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
@@ -190,12 +191,13 @@ struct DraggedTab {
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = cx.global::<Preferences>().terminal();
         div()
             .px_3()
             .py_1()
             .text_size(TEXT_SIZE)
-            .text_color(theme::text_on_terminal(cx))
-            .bg(theme::terminal_background(cx))
+            .text_color(theme::text_on_terminal(terminal, cx))
+            .bg(theme::terminal_background(terminal))
             .border_1()
             .border_color(cx.theme().border)
             .child(self.name.clone())
@@ -269,15 +271,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let grid = match self.active_view() {
-            Some(view) => view.read(cx).grid(window, cx),
-            None => {
-                let mut area = window.viewport_size();
-                area.width -= STRIP_WIDTH + self.shown_sidebar(window, cx).unwrap_or_default();
-                area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
-                grid_size(area, window, cx)
-            }
-        };
+        let own = saved.map(|saved| cx.global::<Saved>().sessions().settings_of(saved));
+        let settings = (cx.global::<Preferences>()).for_session(&own.unwrap_or_default());
+        let area = self.active_view().and_then(|view| view.read(cx).area(cx));
+        let area = area.unwrap_or_else(|| {
+            let mut area = window.viewport_size();
+            area.width -= STRIP_WIDTH + self.shown_sidebar(window, cx).unwrap_or_default();
+            area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
+            area
+        });
+        let grid = grid_size(area, &settings, window, cx);
         self.hide_active(window, cx);
         let view = SessionView::open(connection, idle_text, saved, grid, window, cx)?;
         let changes = cx.observe(&view, |_, _, cx| cx.notify());
@@ -296,10 +299,11 @@ impl Workspace {
         let Some(session) = sessions.session(id) else {
             return;
         };
-        let opened = Connection::from_saved(session).and_then(|(connection, idle_text)| {
-            self.open_tab(connection, idle_text, Some(session), window, cx)
-                .map_err(|error| error.to_string())
-        });
+        let opened =
+            Connection::from_saved(session, &sessions).and_then(|(connection, idle_text)| {
+                self.open_tab(connection, idle_text, Some(session), window, cx)
+                    .map_err(|error| error.to_string())
+            });
         match opened {
             Ok(()) => {
                 self.quick_connect = None;
@@ -321,9 +325,7 @@ impl Workspace {
     ) {
         match event {
             TreeEvent::Open(id) => self.open_saved(id, window, cx),
-            TreeEvent::Edit { session, is_new } => {
-                self.edit_session((**session).clone(), *is_new, window, cx);
-            }
+            TreeEvent::Edit(what) => self.edit(what.clone(), window, cx),
             TreeEvent::Leave if self.quick_connect.is_some() || self.settings.is_some() => {}
             TreeEvent::Leave => self.show_active(window, cx),
         }
@@ -431,18 +433,12 @@ impl Workspace {
         self.show_form(form, window, cx);
     }
 
-    fn edit_session(
-        &mut self,
-        session: SavedSession,
-        is_new: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn edit(&mut self, what: Editing, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         if self.quick_connect.is_none() {
             self.hide_active(window, cx);
         }
-        let form = cx.new(|cx| QuickConnect::edit(session, is_new, window, cx));
+        let form = cx.new(|cx| QuickConnect::edit(what, window, cx));
         self.show_form(form, window, cx);
     }
 
@@ -461,15 +457,17 @@ impl Workspace {
                 }
             }
             QuickConnectEvent::SaveAs(session) => {
-                this.edit_session(session.clone(), true, window, cx);
+                let (session, is_new) = (session.clone(), true);
+                this.edit(Editing::Session { session, is_new }, window, cx);
             }
-            QuickConnectEvent::Save(session) => {
-                let id = session.id.clone();
-                let session = session.clone();
-                saved::change(move |all| all.put_session(session.clone()), cx);
+            QuickConnectEvent::Save(edit) => {
+                let change = edit.clone();
+                saved::change(move |all| change.apply(all), cx);
                 this.close_quick_connect(window, cx);
                 window_state::change(|state| state.sidebar = true, cx);
-                (this.sessions).update(cx, |sessions, cx| sessions.reveal(&id, cx));
+                if let Some(id) = edit.id() {
+                    (this.sessions).update(cx, |sessions, cx| sessions.reveal(id, cx));
+                }
             }
         });
         self.quick_connect = Some((form, events));
@@ -738,6 +736,9 @@ impl Workspace {
                 .text_color(theme::YELLOW)
         });
         let menu_view = self.tabs[index].view.downgrade();
+        let terminal = &view.settings(cx).terminal;
+        let on_terminal = theme::text_on_terminal(terminal, cx);
+        let background = theme::terminal_background(terminal);
         let theme = cx.theme();
         let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
         let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
@@ -749,7 +750,7 @@ impl Workspace {
             .icon(
                 Icon::new(IconName::Close)
                     .size(px(12.))
-                    .when(active, |icon| icon.text_color(theme::text_on_terminal(cx))),
+                    .when(active, |icon| icon.text_color(on_terminal)),
             )
             .ghost()
             .size(px(18.))
@@ -779,13 +780,13 @@ impl Workspace {
             .border_r_1()
             .border_color(cx.theme().border)
             .text_color(match (active, stands_out) {
-                (true, _) => theme::text_on_terminal(cx),
+                (true, _) => on_terminal,
                 (false, true) => text,
                 (false, false) => quiet,
             })
             .map(|tab| {
                 if active {
-                    tab.bg(theme::terminal_background(cx)).child(
+                    tab.bg(background).child(
                         div()
                             .absolute()
                             .top_0()
@@ -889,6 +890,7 @@ impl Workspace {
     }
 
     fn nothing_open(&self, cx: &mut Context<Self>) -> AnyElement {
+        let terminal = cx.global::<Preferences>().terminal();
         div()
             .size_full()
             .flex()
@@ -896,7 +898,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_color(theme::text_on_terminal(cx).opacity(0.7))
+            .text_color(theme::text_on_terminal(terminal, cx).opacity(0.7))
             .child("Nothing is open")
             .child(format!("{QUICK_CONNECT_LABEL} opens Quick Connect"))
             .into_any_element()
@@ -969,6 +971,11 @@ impl Render for Workspace {
             None if self.quick_connect.is_some() => div().into_any_element(),
             None => self.nothing_open(cx),
         };
+        // The app's own, with nothing open.
+        let background = theme::terminal_background(match self.active_view() {
+            Some(view) => &view.read(cx).settings(cx).terminal,
+            None => cx.global::<Preferences>().terminal(),
+        });
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let panel = (self.settings.as_ref()).map(|(panel, _)| match panel.clone() {
             Panel::Settings(panel) => panel.into_any_element(),
@@ -1047,13 +1054,7 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .bg(theme::terminal_background(cx))
-                                    .child(content),
-                            ),
+                            .child(div().flex_1().min_h_0().bg(background).child(content)),
                     )
                     .children(overlay),
             )
@@ -1259,7 +1260,8 @@ mod tests {
                 ..SavedSession::default()
             };
             workspace.update_in(cx, |workspace, window, cx| {
-                workspace.edit_session(session, true, window, cx);
+                let (session, is_new) = (Box::new(session), true);
+                workspace.edit(Editing::Session { session, is_new }, window, cx);
             });
             cx.simulate_input("rtr");
             cx.simulate_keystrokes("enter");
@@ -1331,6 +1333,121 @@ mod tests {
         assert_eq!(sessions(cx), settings::Sessions::default());
     }
 
+    /// The middle of a row in the tree.
+    fn tree_row(place: usize) -> Point<Pixels> {
+        let top = TITLE_BAR_HEIGHT + px(24. + 20. + 4.);
+        point(STRIP_WIDTH + px(60.), top + px(20. * place as f32 + 10.))
+    }
+
+    fn save_folder(id: &str, settings: settings::SessionSettings, cx: &mut VisualTestContext) {
+        let folder = settings::Folder {
+            id: id.into(),
+            name: id.into(),
+            settings,
+            ..settings::Folder::default()
+        };
+        let change = move |all: &mut settings::Sessions| {
+            all.put_folder(folder.clone());
+        };
+        cx.update(|_, cx| saved::change(change, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_folder_changes_its_sessions(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let settings = settings::SessionSettings {
+            protocol: Some(settings::Protocol::Telnet),
+            port: Some(port),
+            backspace: Some(settings::Backspace::CtrlH),
+            font_size: Some(26.),
+            ..Default::default()
+        };
+        save_folder("Lab", settings.clone(), cx);
+        save_device("a", "rtr", "127.0.0.1", cx);
+        cx.update(|_, cx| {
+            saved::change(
+                |all| {
+                    all.move_to("a", Some("Lab"));
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        cx.simulate_input("rtr");
+        cx.simulate_keystrokes("enter");
+        let mut device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        cx.simulate_keystrokes("backspace");
+        expect(&mut device, "\x08");
+
+        // What doesn't need a new connection changes at once.
+        let rows = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_view().unwrap().read(cx).rows(cx)
+            })
+        };
+        let few = rows(cx);
+        let settings = settings::SessionSettings {
+            backspace: None,
+            font_size: Some(13.),
+            ..settings
+        };
+        save_folder("Lab", settings, cx);
+        assert!(rows(cx) > few + 5);
+        cx.simulate_keystrokes("backspace");
+        expect(&mut device, "\x7f");
+    }
+
+    #[gpui::test]
+    fn several_sessions_are_edited_together(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        for name in ["a", "b", "c", "d"] {
+            save_device(name, name, "192.0.2.1", cx);
+        }
+        let before = sessions(cx);
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.simulate_click(tree_row(0), Modifiers::none());
+        cx.simulate_click(tree_row(2), Modifiers::shift());
+        cx.simulate_click(tree_row(1), secondary);
+        cx.simulate_click(tree_row(3), secondary);
+        // A right click keeps the selection: a, c and d.
+        cx.simulate_mouse_down(tree_row(3), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(tree_row(3), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let form = workspace.read_with(cx, |workspace, _| {
+            workspace.quick_connect.as_ref().unwrap().0.clone()
+        });
+        form.update_in(cx, |form, window, cx| {
+            form.type_into(settings::Setting::Port, "99999", window, cx);
+            form.type_into(settings::Setting::FontSize, "15", window, cx);
+        });
+        let accept = |cx: &mut VisualTestContext| {
+            form.update(cx, |form, cx| form.accept(cx));
+            cx.run_until_parked();
+        };
+        // A mistake keeps the form open and changes nothing.
+        accept(cx);
+        assert_eq!(sessions(cx), before);
+        form.update_in(cx, |form, window, cx| {
+            form.type_into(settings::Setting::Port, "3083", window, cx);
+        });
+        accept(cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_none()));
+        let mut expected = before;
+        for index in [0, 2, 3] {
+            let settings = &mut expected.sessions[index].settings;
+            (settings.port, settings.font_size) = (Some(3083), Some(15.));
+        }
+        assert_eq!(sessions(cx), expected);
+    }
+
     #[gpui::test]
     fn the_sidebar_hides_and_gives_its_room_away(cx: &mut TestAppContext) {
         let (workspace, cx) = open_window(cx);
@@ -1339,8 +1456,8 @@ mod tests {
         let columns = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             workspace.update_in(cx, |workspace, window, cx| {
-                let view = workspace.active_view().unwrap().read(cx);
-                view.grid(window, cx).columns
+                let area = workspace.active_view().unwrap().read(cx).area(cx);
+                grid_size(area.unwrap(), &Default::default(), window, cx).columns
             })
         };
         let normal = columns(cx);

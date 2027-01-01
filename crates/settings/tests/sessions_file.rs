@@ -64,7 +64,7 @@ fn starts_empty_and_keeps_what_is_saved() {
     let folder = Folder {
         id: "f".into(),
         name: "Lab".into(),
-        parent: None,
+        ..Folder::default()
     };
     let add = |sessions: &mut Sessions| {
         assert!(sessions.put_folder(folder.clone()));
@@ -121,6 +121,11 @@ fn a_file_with_a_mistake_is_left_alone() {
         (edit("name = \"Lab\"", "name = Lab"), "line 4"),
         (edit("115200", "1"), "baud_rate must be a number"),
         (edit("baud_rate", "baud"), "unknown setting, \"baud\""),
+        (edit("parent", "color"), "\"Rack 2\" has an unknown setting"),
+        (
+            edit("parent = \"lab\"", "font_size = 1"),
+            "font_size must be",
+        ),
         (edit("\"serial\"", "\"modem\""), "modem"),
         (
             edit("id = \"b\"", "id = \"rack\""),

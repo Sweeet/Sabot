@@ -7,8 +7,6 @@ use gpui::{App, Hsla, Pixels, Rgba, px, rgb};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use settings::{Color, CursorStyle, Terminal};
 
-use crate::preferences::Preferences;
-
 pub const TEXT_SIZE: Pixels = px(12.);
 
 /// For keys, commands and logs outside the terminal.
@@ -52,17 +50,14 @@ const fn hex(value: u32) -> Rgba {
     }
 }
 
-/// What the current tab and an empty window are drawn on.
-pub fn terminal_background(cx: &App) -> Hsla {
-    let Rgb { r, g, b } = appearance(cx.global::<Preferences>().terminal())
-        .palette
-        .background;
+/// What the current tab and its terminal are drawn on.
+pub fn terminal_background(terminal: &Terminal) -> Hsla {
+    let Rgb { r, g, b } = appearance(terminal).palette.background;
     rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
 /// For text on [`terminal_background`]. The app's own color, unless it might not be readable there.
-pub fn text_on_terminal(cx: &App) -> Hsla {
-    let terminal = cx.global::<Preferences>().terminal();
+pub fn text_on_terminal(terminal: &Terminal, cx: &App) -> Hsla {
     if terminal.colors.background.is_none() {
         return cx.theme().foreground;
     }

@@ -7,9 +7,9 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder as _, px, uniform_list,
+    MouseDownEvent, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
@@ -21,6 +21,7 @@ use gpui_kit::component::{
 };
 use settings::{Folder, SavedSession, new_id};
 
+use crate::form_values::Editing;
 use crate::panel::small_button;
 use crate::saved::{self, Saved};
 use crate::sidebar::header_button;
@@ -35,10 +36,7 @@ pub enum TreeEvent {
     /// Connect to the session with this ID.
     Open(SharedString),
     /// Show the editor.
-    Edit {
-        session: Box<SavedSession>,
-        is_new: bool,
-    },
+    Edit(Editing),
     /// Give the keyboard back to the terminal.
     Leave,
 }
@@ -54,19 +52,27 @@ pub struct SessionTree {
     filter: Entity<InputState>,
     /// What the rows were filtered by.
     filtered: SharedString,
+    /// The row that the keys work on.
     selected: Option<SharedString>,
+    /// All rows that are selected, with that one.
+    selection: HashSet<SharedString>,
+    /// Where a range that is made with Shift starts.
+    anchor: Option<SharedString>,
     /// The folder or session whose name is being typed.
     renaming: Option<(SharedString, Entity<InputState>, Subscription)>,
-    /// Waits for the user to confirm.
-    deleting: Option<Row>,
+    /// The row whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
+    /// the menu.
+    menu_row: Option<SharedString>,
+    /// Waits for the user to confirm. Empty while nothing is deleted.
+    deleting: Vec<Row>,
     scroll: UniformListScrollHandle,
     _changes: [Subscription; 2],
 }
 
-/// A row on its way to another folder.
+/// One or more rows on their way to another folder.
 #[derive(Clone)]
 struct DraggedRow {
-    id: SharedString,
+    ids: Vec<SharedString>,
     name: SharedString,
 }
 
@@ -113,8 +119,11 @@ impl SessionTree {
             filter,
             filtered: SharedString::default(),
             selected: None,
+            selection: HashSet::new(),
+            anchor: None,
             renaming: None,
-            deleting: None,
+            menu_row: None,
+            deleting: vec![],
             scroll: UniformListScrollHandle::new(),
             _changes: [typed, changed],
         };
@@ -207,7 +216,55 @@ impl SessionTree {
         Some(self.rows[self.selected_place()?].clone())
     }
 
+    /// Selects one row, and nothing else.
     fn select(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        self.selection = HashSet::from([id.clone()]);
+        self.anchor = Some(id.clone());
+        self.go_to(id, cx);
+    }
+
+    /// Adds a row to the selection, or takes it out.
+    fn toggle(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        if !self.selection.remove(&id) {
+            self.selection.insert(id.clone());
+        }
+        self.anchor = Some(id.clone());
+        self.go_to(id, cx);
+    }
+
+    /// Selects everything between this row and where the selection started.
+    fn select_up_to(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        let place = |id: &SharedString| self.rows.iter().position(|row| row.id == *id);
+        let anchor = self.anchor.as_ref().and_then(place);
+        let (Some(from), Some(to)) = (anchor, place(&id)) else {
+            return self.select(id, cx);
+        };
+        let range = &self.rows[from.min(to)..=from.max(to)];
+        self.selection = range.iter().map(|row| row.id.clone()).collect();
+        self.go_to(id, cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection = self.rows.iter().map(|row| row.id.clone()).collect();
+        cx.notify();
+    }
+
+    /// The selected rows that are in view. What the filter or a closed folder hides doesn't count,
+    /// so that nobody changes what they can't see.
+    fn selected_rows(&self) -> Vec<Row> {
+        let selected = |row: &&Row| self.selection.contains(&row.id);
+        self.rows.iter().filter(selected).cloned().collect()
+    }
+
+    fn selected_sessions(&self) -> Vec<String> {
+        let rows = self.selected_rows();
+        let sessions = rows
+            .iter()
+            .filter(|row| matches!(row.kind, Kind::Session { .. }));
+        sessions.map(|row| row.id.to_string()).collect()
+    }
+
+    fn go_to(&mut self, id: SharedString, cx: &mut Context<Self>) {
         self.selected = Some(id);
         if let Some(place) = self.selected_place() {
             self.scroll.scroll_to_item(place, ScrollStrategy::Nearest);
@@ -249,10 +306,16 @@ impl SessionTree {
 
     fn edit(&mut self, row: &Row, cx: &mut Context<Self>) {
         let sessions = cx.global::<Saved>().sessions();
-        if let Some(session) = sessions.session(&row.id).cloned() {
+        if let Some(folder) = sessions.folder(&row.id).cloned() {
+            cx.emit(TreeEvent::Edit(Editing::Folder(Box::new(folder))));
+        } else if let Some(session) = sessions.session(&row.id).cloned() {
             let (session, is_new) = (Box::new(session), false);
-            cx.emit(TreeEvent::Edit { session, is_new });
+            cx.emit(TreeEvent::Edit(Editing::Session { session, is_new }));
         }
+    }
+
+    fn edit_selected(&mut self, cx: &mut Context<Self>) {
+        cx.emit(TreeEvent::Edit(Editing::Sessions(self.selected_sessions())));
     }
 
     /// Opens the editor with a copy, which is only saved from there.
@@ -271,7 +334,7 @@ impl SessionTree {
             ..original.clone()
         };
         let (session, is_new) = (Box::new(session), true);
-        cx.emit(TreeEvent::Edit { session, is_new });
+        cx.emit(TreeEvent::Edit(Editing::Session { session, is_new }));
     }
 
     /// In the selected folder, or beside the selected session.
@@ -282,7 +345,7 @@ impl SessionTree {
             ..SavedSession::default()
         };
         let (session, is_new) = (Box::new(session), true);
-        cx.emit(TreeEvent::Edit { session, is_new });
+        cx.emit(TreeEvent::Edit(Editing::Session { session, is_new }));
     }
 
     fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,6 +353,7 @@ impl SessionTree {
             id: new_id(),
             name: "New folder".into(),
             parent: self.chosen_folder().map(Into::into),
+            ..Folder::default()
         };
         let id = folder.id.clone();
         saved::change(
@@ -364,18 +428,23 @@ impl SessionTree {
         saved::change(change, cx);
     }
 
-    fn ask_to_delete(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        self.deleting = Some(row);
+    /// Everything that is selected.
+    fn ask_to_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.deleting = self.selected_rows();
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.deleting.take() else {
+        let rows = std::mem::take(&mut self.deleting);
+        let Some(first) = rows.first() else {
             return;
         };
-        let place = self.rows.iter().position(|other| other.id == row.id);
-        saved::change(move |sessions| sessions.remove(&row.id), cx);
+        let place = self.rows.iter().position(|other| other.id == first.id);
+        let change = move |sessions: &mut settings::Sessions| {
+            rows.iter().for_each(|row| sessions.remove(&row.id));
+        };
+        saved::change(change, cx);
         self.read_sessions(cx);
         // So that the arrow keys go on from here.
         if let Some(place) = place {
@@ -383,14 +452,25 @@ impl SessionTree {
         }
     }
 
-    fn move_to(&mut self, id: SharedString, folder: Option<SharedString>, cx: &mut Context<Self>) {
-        let moved = id.clone();
+    fn move_to(
+        &mut self,
+        ids: Vec<SharedString>,
+        folder: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = ids.clone();
         let change = move |sessions: &mut settings::Sessions| {
-            sessions.move_to(&moved, folder.as_deref());
+            for id in &moved {
+                sessions.move_to(id, folder.as_deref());
+            }
         };
         saved::change(change, cx);
         self.read_sessions(cx);
-        self.select(id, cx);
+        if let Some(last) = ids.last().cloned() {
+            self.anchor = Some(last.clone());
+            self.selection = ids.into_iter().collect();
+            self.go_to(last, cx);
+        }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -409,9 +489,9 @@ impl SessionTree {
             }
             return;
         }
-        if self.deleting.is_some() {
+        if !self.deleting.is_empty() {
             match key {
-                "escape" => self.deleting = None,
+                "escape" => self.deleting.clear(),
                 "enter" => self.delete(cx),
                 _ => return,
             }
@@ -435,7 +515,24 @@ impl SessionTree {
             return;
         }
         let held = event.keystroke.modifiers;
+        if held.secondary(cx) && !held.alt && !held.shift && key == "a" {
+            self.select_all(cx);
+            cx.stop_propagation();
+            return;
+        }
         if held.control || held.alt || held.platform {
+            return;
+        }
+        if held.shift && ["down", "up"].contains(&key) {
+            let place = self.selected_place().unwrap_or(0);
+            let next = match key {
+                "down" => place + 1,
+                _ => place.saturating_sub(1),
+            };
+            if let Some(row) = self.rows.get(next) {
+                self.select_up_to(row.id.clone(), cx);
+            }
+            cx.stop_propagation();
             return;
         }
         let row = self.selected_row();
@@ -468,11 +565,7 @@ impl SessionTree {
                     self.rename(row.id, window, cx);
                 }
             }
-            "delete" => {
-                if let Some(row) = row {
-                    self.ask_to_delete(row, window, cx);
-                }
-            }
+            "delete" => self.ask_to_delete(window, cx),
             // Typing anything else starts a new filter.
             _ => {
                 let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
@@ -509,7 +602,7 @@ impl SessionTree {
         let row = self.rows[place].clone();
         let theme = cx.theme();
         let (quiet, accent) = (theme.muted_foreground, theme.ring);
-        let selected = self.selected.as_ref() == Some(&row.id);
+        let selected = self.selection.contains(&row.id);
         let renaming = (self.renaming.as_ref())
             .filter(|(id, ..)| *id == row.id)
             .map(|(_, input, _)| input);
@@ -550,9 +643,20 @@ impl SessionTree {
             ),
             _ => None,
         };
-        let dragged = DraggedRow {
-            id: row.id.clone(),
-            name: row.name.clone(),
+        // A row that is selected takes the others along.
+        let several = selected && self.selection.len() > 1;
+        let dragged = match several {
+            true => {
+                let rows = self.selected_rows();
+                DraggedRow {
+                    name: format!("{} selected", rows.len()).into(),
+                    ids: rows.into_iter().map(|row| row.id).collect(),
+                }
+            }
+            false => DraggedRow {
+                ids: vec![row.id.clone()],
+                name: row.name.clone(),
+            },
         };
         let menu_row = row.clone();
         let this = cx.weak_entity();
@@ -581,8 +685,10 @@ impl SessionTree {
             return element.into_any_element();
         }
         let tooltip = match &row.kind {
-            Kind::Session { details, .. } => Some(details.clone()),
-            Kind::Folder { .. } => None,
+            Kind::Session { details, .. } if self.menu_row.as_ref() != Some(&row.id) => {
+                Some(details.clone())
+            }
+            _ => None,
         };
         let pressed = row.id.clone();
         let pressed_right = row.id.clone();
@@ -590,15 +696,43 @@ impl SessionTree {
             .when_some(tooltip, |element, tooltip| {
                 element.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             })
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered && this.menu_row.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.select(pressed.clone(), cx)),
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let id = pressed.clone();
+                    if event.modifiers.shift {
+                        this.select_up_to(id, cx);
+                    } else if event.modifiers.secondary(cx) {
+                        this.toggle(id, cx);
+                    } else if !several {
+                        this.select(id, cx);
+                    }
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.select(pressed_right.clone(), cx)),
+                cx.listener(move |this, _, _, cx| {
+                    this.menu_row = Some(pressed_right.clone());
+                    if !several {
+                        this.select(pressed_right.clone(), cx);
+                    }
+                    cx.notify();
+                }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let held = event.modifiers();
+                if held.shift || held.secondary(cx) {
+                    return;
+                }
+                // Not at the press, which could also start dragging all of them.
+                if several {
+                    this.select(row.id.clone(), cx);
+                }
                 // A folder opens at the first click, and a second one doesn't close it again.
                 let wanted = if is_folder { 1 } else { 2 };
                 if event.click_count() == wanted {
@@ -609,9 +743,19 @@ impl SessionTree {
             .drag_over::<DraggedRow>(move |style, _, _, _| style.bg(accent.opacity(0.3)))
             .on_drop(cx.listener(move |this, dragged: &DraggedRow, _, cx| {
                 cx.stop_propagation();
-                this.move_to(dragged.id.clone(), target.clone(), cx);
+                this.move_to(dragged.ids.clone(), target.clone(), cx);
             }))
-            .context_menu(move |menu, _, _| row_menu(menu, &menu_row, &this))
+            .context_menu(move |menu, _, cx| {
+                // The press has already selected the row.
+                let (rows, sessions) = this.upgrade().map_or((0, 0), |tree| {
+                    let tree = tree.read(cx);
+                    (tree.selected_rows().len(), tree.selected_sessions().len())
+                });
+                match rows {
+                    0 | 1 => row_menu(menu, &menu_row, &this),
+                    rows => selection_menu(menu, rows, sessions, &this),
+                }
+            })
             .into_any_element()
     }
 
@@ -630,23 +774,39 @@ impl SessionTree {
     }
 
     fn confirmation(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let row = self.deleting.as_ref()?;
         let sessions = cx.global::<Saved>().sessions();
-        let count = sessions.count_in(&row.id);
-        let what = match (&row.kind, count) {
-            (Kind::Session { .. }, _) => format!("Delete \"{}\"?", row.name),
-            (_, 0) => format!("Delete the folder \"{}\"?", row.name),
-            (_, 1) => format!("Delete the folder \"{}\" and its session?", row.name),
-            (_, count) => format!(
-                "Delete the folder \"{}\" and its {count} sessions?",
-                row.name
-            ),
+        let what = match &self.deleting[..] {
+            [] => return None,
+            [row] => match (&row.kind, sessions.count_in(&row.id)) {
+                (Kind::Session { .. }, _) => format!("Delete \"{}\"?", row.name),
+                (_, 0) => format!("Delete the folder \"{}\"?", row.name),
+                (_, 1) => format!("Delete the folder \"{}\" and its session?", row.name),
+                (_, count) => format!(
+                    "Delete the folder \"{}\" and its {count} sessions?",
+                    row.name
+                ),
+            },
+            rows => {
+                // A session can be selected together with a folder around it.
+                let mut left = (**sessions).clone();
+                rows.iter().for_each(|row| left.remove(&row.id));
+                let folders = sessions.folders.len() - left.folders.len();
+                let sessions = sessions.sessions.len() - left.sessions.len();
+                match folders {
+                    0 => format!("Delete {sessions} sessions?"),
+                    _ => format!(
+                        "Delete {} and {}?",
+                        count(folders, "folder"),
+                        count(sessions, "session")
+                    ),
+                }
+            }
         };
         let delete = small_button("delete", "Delete")
             .danger()
             .on_click(cx.listener(|this, _, _, cx| this.delete(cx)));
         let cancel = small_button("keep", "Cancel").on_click(cx.listener(|this, _, _, cx| {
-            this.deleting = None;
+            this.deleting.clear();
             cx.notify();
         }));
         Some(
@@ -664,30 +824,71 @@ impl SessionTree {
     }
 }
 
-fn row_menu(menu: PopupMenu, row: &Row, tree: &gpui::WeakEntity<SessionTree>) -> PopupMenu {
+fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        number => format!("{number} {what}s"),
+    }
+}
+
+/// An item of a menu that does something with the tree.
+fn item(
+    label: impl Into<SharedString>,
+    tree: &WeakEntity<SessionTree>,
+    act: impl Fn(&mut SessionTree, &mut Window, &mut Context<SessionTree>) + Clone + 'static,
+) -> PopupMenuItem {
+    let tree = tree.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let (tree, act) = (tree.clone(), act.clone());
+        // After the menu has closed, which gives the keyboard back to where it was.
+        window.defer(cx, move |window, cx| {
+            // This fails when the window is closing.
+            let _ = tree.update(cx, |tree, cx| act(tree, window, cx));
+        });
+    })
+}
+
+/// For several rows, of which some are sessions.
+fn selection_menu(
+    menu: PopupMenu,
+    rows: usize,
+    sessions: usize,
+    tree: &WeakEntity<SessionTree>,
+) -> PopupMenu {
+    let edit = format!("Edit {}", count(sessions, "session"));
+    let edit = item(edit, tree, |tree, _, cx| tree.edit_selected(cx));
+    let delete = item(
+        format!("Delete {rows} selected"),
+        tree,
+        |tree, window, cx| {
+            tree.ask_to_delete(window, cx);
+        },
+    );
+    menu.item(edit.disabled(sessions == 0))
+        .separator()
+        .item(delete)
+}
+
+fn row_menu(menu: PopupMenu, row: &Row, tree: &WeakEntity<SessionTree>) -> PopupMenu {
     type Act = fn(&mut SessionTree, Row, &mut Window, &mut Context<SessionTree>);
     let item = |label: &'static str, act: Act| {
-        let (tree, row) = (tree.clone(), row.clone());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            let (tree, row) = (tree.clone(), row.clone());
-            // After the menu has closed, which gives the keyboard back to where it was.
-            window.defer(cx, move |window, cx| {
-                // This fails when the window is closing.
-                let _ = tree.update(cx, |tree, cx| act(tree, row, window, cx));
-            });
+        let row = row.clone();
+        item(label, tree, move |tree, window, cx| {
+            act(tree, row.clone(), window, cx)
         })
     };
+    let edit = item("Edit", |tree, row, _, cx| tree.edit(&row, cx));
     let menu = match row.kind {
-        Kind::Folder { .. } => menu,
+        Kind::Folder { .. } => menu.item(edit),
         Kind::Session { .. } => menu
             .item(item("Open", |tree, row, _, cx| tree.open_row(&row, cx)))
-            .item(item("Edit", |tree, row, _, cx| tree.edit(&row, cx)))
+            .item(edit)
             .item(item("Clone", |tree, row, _, cx| {
                 tree.clone_session(&row, cx)
-            }))
-            .separator(),
+            })),
     };
-    menu.item(item("New session", |tree, _, _, cx| tree.add_session(cx)))
+    menu.separator()
+        .item(item("New session", |tree, _, _, cx| tree.add_session(cx)))
         .item(item("New folder", |tree, _, window, cx| {
             tree.add_folder(window, cx);
         }))
@@ -695,8 +896,8 @@ fn row_menu(menu: PopupMenu, row: &Row, tree: &gpui::WeakEntity<SessionTree>) ->
         .item(item("Rename", |tree, row, window, cx| {
             tree.rename(row.id, window, cx);
         }))
-        .item(item("Delete", |tree, row, window, cx| {
-            tree.ask_to_delete(row, window, cx);
+        .item(item("Delete", |tree, _, window, cx| {
+            tree.ask_to_delete(window, cx);
         }))
 }
 
@@ -740,7 +941,7 @@ impl Render for SessionTree {
                     .drag_over::<DraggedRow>(move |style, _, _, _| style.bg(accent.opacity(0.07)))
                     // Below the rows is the top level.
                     .on_drop(cx.listener(|this, dragged: &DraggedRow, _, cx| {
-                        this.move_to(dragged.id.clone(), None, cx);
+                        this.move_to(dragged.ids.clone(), None, cx);
                     }))
                     .children(empty)
                     .child(list)

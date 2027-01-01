@@ -194,3 +194,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A typed password is kept only if the device accepted it.** It goes before the saved one, because it is newer.
 - **Deleting a credential leaves its sessions pointing at nothing,** and they ask. They must not silently take another one from their folder.
 - **A password that was sent is hidden everywhere in the log.** This adds to 30, which hides the answer to a prompt only by its place. If a password is also a common word, that word is hidden too. We accept that for passwords the app sends, because a device may repeat them anywhere.
+
+**35. How settings from folders work (2027-01-01).** Choices made while building task 2.3, beyond the M2 spec:
+
+- **A folder's port only counts for sessions with the folder's protocol.** Otherwise a Telnet session would try the SSH port of its folder.
+- **Each color comes from wherever it is set first,** so a folder can change only the background. The form has background, text and cursor. The 16 named colors can be set in `sessions.toml`.
+- **A paste delay for a folder or session replaces both delays in the settings,** the one for serial connections too.
+- **An empty text turns off what a folder has,** for the user name, credential and idle text. In the form, that works for the last two.
+- **Saving from Quick Connect always keeps the protocol.** It was used to reach the device, so the folder chosen for it must not change it. Other values are kept only if they were chosen.
+- **Only what was touched is written,** so a change that was made in the file meanwhile isn't lost.
+- **Bulk edit changes the selected sessions, not selected folders,** and ignores what the filter or a closed folder hides. Nobody should change what they can't see.
+- **A session's own font that isn't installed is drawn as JetBrains Mono,** without a message, because the file may come from another computer.

@@ -76,11 +76,24 @@ impl Tree {
                 details: SharedString::default(),
             });
         }
+        let mut inherited = HashMap::new();
         for session in &saved.sessions {
-            let user = session.settings.user.as_deref().unwrap_or_default();
             let folder = session.folder.as_deref();
+            // The folders' settings are put together once, not for each session in them.
+            let inherited = inherited
+                .entry(folder)
+                .or_insert_with(|| saved.inherited(folder, None).settings);
+            let own = &session.settings;
+            let user = own.user.as_deref().or(inherited.user.as_deref());
+            let protocol = own.protocol.or(inherited.protocol).unwrap_or_default();
             let path = folder.and_then(|folder| paths.get(folder));
-            let words = [&*session.name, &session.address, user, &session.notes].join("\n");
+            let words = [
+                &*session.name,
+                &session.address,
+                user.unwrap_or_default(),
+                &session.notes,
+            ]
+            .join("\n");
             let mut details = session.address.clone();
             if !session.notes.is_empty() {
                 details = format!("{details}\n{}", session.notes);
@@ -90,7 +103,7 @@ impl Tree {
                 name: session.name.clone().into(),
                 parent: session.folder.clone().map(Into::into),
                 words: words.to_lowercase() + "\n" + path.map_or("", |path| path),
-                label: label(session.settings.protocol.unwrap_or_default()),
+                label: label(protocol),
                 details: details.into(),
             });
         }
@@ -215,6 +228,7 @@ mod tests {
             id: id.into(),
             name: id.to_uppercase(),
             parent: parent.map(Into::into),
+            ..Folder::default()
         }
     }
 
@@ -235,12 +249,11 @@ mod tests {
             user: Some("ops".into()),
             ..SessionSettings::default()
         };
+        let mut rack = folder("rack", Some("lab"));
+        rack.settings.user = Some("NOC".into());
+        rack.settings.protocol = Some(Protocol::Telnet);
         Sessions {
-            folders: vec![
-                folder("lab", None),
-                folder("rack", Some("lab")),
-                folder("core", None),
-            ],
+            folders: vec![folder("lab", None), rack, folder("core", None)],
             sessions: vec![
                 session("rtr-10", Some("rack"), "192.0.2.10"),
                 session("Rtr-2", Some("rack"), "192.0.2.2"),
@@ -289,10 +302,26 @@ mod tests {
             // A folder without any session in it can be found too.
             ("core", &["CORE"]),
             ("switch rack", &[]),
+            // The folder has the user name.
+            ("noc", &everything),
             ("  ", &["CORE", "LAB", "server"]),
         ] {
             assert_eq!(shown(&tree, &[], filter), expected, "{filter:?}");
         }
+    }
+
+    #[test]
+    fn rows_show_the_protocol_that_the_folder_has() {
+        let mut saved = example();
+        saved.sessions[1].settings.protocol = Some(Protocol::Ssh);
+        let rows = Tree::new(&saved).rows(&HashSet::new(), "rtr");
+        let labels: Vec<_> = (rows.iter())
+            .filter_map(|row| match row.kind {
+                Kind::Session { label, .. } => Some(label),
+                Kind::Folder { .. } => None,
+            })
+            .collect();
+        assert_eq!(labels, ["SSH", "Telnet"]);
     }
 
     /// Fast enough to do it again for each key, which leaves no gap while typing.

@@ -124,6 +124,8 @@ Joe tests on Windows. These fill the biggest gaps:
 | 713 | Save a few devices, from + and from Save in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
 | 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |
 | 715 | Save an old device as a session without allowing old algorithms, and connect twice | You are asked only the first time | 2.2 |
+| 740 | Put a few devices in a folder. Right-click the folder, choose Edit, and set a user name and a background color. Then give one device its own user name | All of them use the folder's values, open tabs change color at once, and the one device keeps its own. Its editor says where each value comes from | 2.3 |
+| 741 | Select several sessions with Ctrl and Shift, right-click and choose Edit. Change one thing and look at the sessions again | The number in the form is right, and nothing else has changed | 2.3 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
 | 716 | Save a credential, use it in two sessions, then change its password once. Delete it at the end | Both sessions log in with the new password. Deleting says that two sessions use it, and they ask for a password afterwards | 2.4 |
 | 717 | Save a wrong password and connect. Use a lab device that doesn't lock accounts | It is tried once. You are asked, and the message names the credential | 2.4 |
