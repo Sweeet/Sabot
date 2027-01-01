@@ -211,6 +211,22 @@ impl SettingsPanel {
         div().flex().gap_1().children(buttons)
     }
 
+    fn highlights(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lists = cx.global::<Preferences>().highlight_lists();
+        let lists: Vec<_> = (lists.names().into_iter())
+            .map(|name| (name.clone(), lists.is_on(name)))
+            .collect();
+        let buttons: Vec<_> = (lists.into_iter())
+            .map(|(name, on)| {
+                let label = SharedString::from(&name);
+                choice_button(label.clone(), label, on, cx).on_click(move |_, _, cx| {
+                    preferences::toggle_highlights(name.clone(), cx);
+                })
+            })
+            .collect();
+        div().min_w_0().flex().flex_wrap().gap_1().children(buttons)
+    }
+
     fn logs(&self, every_connection: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let choices = [("When I start one", false), ("Every connection", true)];
         let set = |settings: &mut Settings, every| settings.log.every_connection = every;
@@ -255,6 +271,7 @@ impl Render for SettingsPanel {
         let set_times = |settings: &mut Settings, on| settings.log.timestamps = on;
         let times = cx.global::<Preferences>().log().timestamps;
         let times = self.choices(&[("No", false), ("Yes", true)], times, set_times, cx);
+        let highlights = self.highlights(cx);
         let theme = cx.theme();
         let log_hint = match &self.log_name_error {
             Some(error) => div().text_color(theme.danger).child(error.clone()),
@@ -293,6 +310,7 @@ impl Render for SettingsPanel {
             .child(row("Cursor", cx).child(cursors))
             .child(row("Bell", cx).child(bells))
             .child(row("Backspace", cx).child(backspace))
+            .child(row("Highlights", cx).child(highlights))
             .child(row("Session log", cx).child(logs))
             .child(row("Log name", cx).child(small_input(&self.log_name, "Log name")))
             .child(row("", cx).child(log_hint))
@@ -306,7 +324,10 @@ impl Render for SettingsPanel {
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.window_border)
-                    .child(hint("Colors, paste and more are in the file.", cx))
+                    .child(hint(
+                        "Colors, your own highlights and more are in the file.",
+                        cx,
+                    ))
                     .child(
                         small_button("open-settings-file", "Open settings file")
                             .on_click(|_, _, cx| preferences::open_file(cx)),

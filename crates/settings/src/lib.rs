@@ -4,6 +4,7 @@
 
 mod color;
 mod file;
+mod highlights;
 mod sessions;
 mod state;
 mod text_file;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use color::{Color, Colors};
 pub use file::{SettingsFile, TEMPLATE};
+pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
 pub use sessions::{
     Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
     Sessions, SessionsFile, new_id,
@@ -50,6 +52,8 @@ pub struct Settings {
     pub keys: Keys,
     pub paste: Paste,
     pub log: Log,
+    pub highlights: Highlights,
+    pub web: Web,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +131,22 @@ impl Default for Paste {
             serial_character_delay_ms: 0,
             // Many consoles have no flow control and stop listening while they store a line.
             serial_line_delay_ms: 50,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    /// The address that the text to search for is added to.
+    #[serde(deserialize_with = "web_address")]
+    pub search: String,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self {
+            search: "https://www.google.com/search?q=".into(),
         }
     }
 }
@@ -228,6 +248,15 @@ fn log_file_name<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error
     let name = String::deserialize(value)?;
     Log::check_file_name(&name).map_err(|error| de::Error::custom(format!("file_name {error}")))?;
     Ok(name)
+}
+
+fn web_address<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    let address = String::deserialize(value)?;
+    if address.starts_with("https://") || address.starts_with("http://") {
+        return Ok(address);
+    }
+    let message = "search must be a web address that starts with \"https://\"";
+    Err(de::Error::custom(message))
 }
 
 fn font_size<'de, D: Deserializer<'de>>(value: D) -> Result<f32, D::Error> {

@@ -4,6 +4,7 @@ mod alacritty;
 mod emulation;
 mod find;
 mod history;
+mod marks;
 mod palette;
 mod plain_text;
 
@@ -13,6 +14,7 @@ use std::time::Instant;
 
 pub use find::{Direction, Found, InvalidPattern, Pattern};
 pub use history::HistoryPart;
+pub use marks::{Highlight, HighlightColor, Highlights, InvalidHighlight, WebLink};
 pub use palette::{Appearance, Palette};
 pub use plain_text::{MASK, PlainText};
 
@@ -114,12 +116,21 @@ pub struct Screen {
     /// The columns of each visible row that match what is being looked for. No rows at all if
     /// nothing is.
     pub matches: Vec<Vec<Range<u16>>>,
+    /// Web addresses in view. Where two overlap, the first one counts.
+    pub links: Vec<WebLink>,
 }
 
 impl Screen {
     /// For [`Place::line`].
     pub fn line_at(&self, row: u16) -> usize {
         self.history_lines - self.scroll_offset.min(self.history_lines) + usize::from(row)
+    }
+
+    pub fn link_at(&self, column: u16, row: u16) -> Option<&WebLink> {
+        self.links.iter().find(|link| {
+            let mut cells = link.cells.iter();
+            cells.any(|(at, columns)| *at == row && columns.contains(&column))
+        })
     }
 }
 
@@ -245,6 +256,15 @@ pub trait Terminal {
     /// Changes how the terminal looks, including what is already on the screen and in the history.
     /// What the device asked for stays.
     fn set_appearance(&mut self, _appearance: Appearance) {}
+
+    /// What to make stand out on the screen, where the device doesn't ask for colors itself.
+    fn set_highlights(&mut self, _highlights: Highlights) {}
+
+    /// The last [`Terminal::screen`] has lines whose highlights and links are missing, because
+    /// finding them took too long. They come with the next ones.
+    fn is_highlighting(&self) -> bool {
+        false
+    }
 
     /// What to reply when the device asks who the terminal is (ENQ). Nothing at first.
     fn set_answerback(&mut self, _answer: Vec<u8>) {}

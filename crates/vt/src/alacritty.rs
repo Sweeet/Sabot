@@ -11,7 +11,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{self, Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Processor};
@@ -19,10 +19,12 @@ use alacritty_terminal::vte::ansi::{self, Color, Handler as _, NamedColor, Proce
 use crate::emulation::Emulation;
 use crate::find::Finder;
 use crate::history::{EXTRA_LINES, Reader};
+use crate::marks::{Marker, Marks, is_web_address};
 use crate::{
-    Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, HistoryPart,
-    InvalidPattern, Modes, MouseEncoding, MouseEvents, Palette, Pattern, Place, Rgb, Run, Screen,
-    Scroll, SelectionKind, Size, Style, Terminal, Underline,
+    Appearance, BaseColors, Clear, Cursor, CursorShape, Direction, Found, Highlight,
+    HighlightColor, Highlights, HistoryPart, InvalidPattern, Modes, MouseEncoding, MouseEvents,
+    Palette, Pattern, Place, Rgb, Run, Screen, Scroll, SelectionKind, Size, Style, Terminal,
+    Underline, WebLink,
 };
 
 /// Asks who the terminal is.
@@ -45,6 +47,8 @@ pub(crate) struct Alacritty {
     /// While the history is being read.
     reader: Option<Reader>,
     cursor_shape: CursorShape,
+    /// Remembers lines from one screen to the next.
+    marker: RefCell<Marker>,
     answerback: Vec<u8>,
 }
 
@@ -91,6 +95,7 @@ impl Alacritty {
             finder: None,
             reader: None,
             cursor_shape: CursorShape::default(),
+            marker: RefCell::default(),
             answerback: Vec::new(),
         }
     }
@@ -306,6 +311,14 @@ impl Terminal for Alacritty {
         }
     }
 
+    fn set_highlights(&mut self, highlights: Highlights) {
+        self.marker.get_mut().set_highlights(highlights);
+    }
+
+    fn is_highlighting(&self) -> bool {
+        self.marker.borrow().is_unfinished()
+    }
+
     fn set_answerback(&mut self, answer: Vec<u8>) {
         self.answerback = answer;
     }
@@ -346,6 +359,14 @@ impl Terminal for Alacritty {
         // Most cells look like the one before them, so the last answer is kept.
         let mut look = Look::of(&Cell::default());
         let mut style = look.style(&colors, &base);
+        let mut marker = self.marker.borrow_mut();
+        let Marks {
+            rows: marked,
+            links: found_links,
+        } = marker.marks_in_view(&self.emulation.term);
+        let mut marked: Vec<_> = (marked.iter()).map(|row| row.iter().peekable()).collect();
+        let mut mark = None;
+        let mut links = SetLinks::default();
         for cell in grid.display_iter() {
             let Some(point) = point_to_viewport(offset, cell.point) else {
                 continue;
@@ -355,10 +376,22 @@ impl Terminal for Alacritty {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
+            let column = point.column.0 as u16;
+            let cell_mark = marked.get_mut(point.line).and_then(|row| {
+                while row.next_if(|(columns, _)| columns.end <= column).is_some() {}
+                let (columns, index) = row.peek()?;
+                columns.contains(&column).then_some(*index)
+            });
             let cell_look = Look::of(&cell);
-            if cell_look != look {
+            if cell_look != look || cell_mark != mark {
                 look = cell_look;
+                mark = cell_mark;
                 style = look.style(&colors, &base);
+                if let Some(highlight) = mark.and_then(|index| marker.highlight(index))
+                    && look.is_plain()
+                {
+                    style.highlight(highlight, &colors, &base);
+                }
             }
 
             let line = &mut lines[point.line];
@@ -369,6 +402,11 @@ impl Terminal for Alacritty {
 
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let cluster = wide || cell.zerowidth().is_some();
+            if cell.extra.is_some()
+                && let Some(link) = cell.hyperlink()
+            {
+                links.add(link, point.line as u16, column, 1 + u16::from(wide));
+            }
             let row: &mut Vec<Run> = &mut runs[point.line];
             match row.last_mut() {
                 Some(run) if !cluster && !run.cluster && run.style == style => {
@@ -376,7 +414,7 @@ impl Terminal for Alacritty {
                     run.text.end = line.len();
                 }
                 _ => row.push(Run {
-                    column: point.column.0 as u16,
+                    column,
                     columns: 1 + u16::from(wide),
                     text: start..line.len(),
                     cluster,
@@ -413,6 +451,7 @@ impl Terminal for Alacritty {
             matches: (self.finder.as_ref())
                 .map(|finder| finder.in_view(&self.emulation.term))
                 .unwrap_or_default(),
+            links: links.finish().chain(found_links).collect(),
         }
     }
 
@@ -635,6 +674,36 @@ impl Terminal for Alacritty {
     }
 }
 
+/// The links that programs set themselves (OSC 8), which can be on any text.
+#[derive(Default)]
+struct SetLinks(Vec<(Hyperlink, WebLink)>);
+
+impl SetLinks {
+    fn add(&mut self, link: Hyperlink, row: u16, column: u16, columns: u16) {
+        // Nearly always the last one. A link can also go on after something else, such as the
+        // border of a window.
+        let known = self.0.iter_mut().rev().find(|(known, _)| *known == link);
+        let Some((_, known)) = known else {
+            if is_web_address(link.uri()) {
+                let address = link.uri().into();
+                let cells = vec![(row, column..column + columns)];
+                self.0.push((link, WebLink { address, cells }));
+            }
+            return;
+        };
+        match known.cells.last_mut() {
+            Some((last, covered)) if *last == row && covered.end == column => {
+                covered.end += columns;
+            }
+            _ => known.cells.push((row, column..column + columns)),
+        }
+    }
+
+    fn finish(self) -> impl Iterator<Item = WebLink> {
+        self.0.into_iter().map(|(_, link)| link)
+    }
+}
+
 /// The parts of a cell that decide how it looks.
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
@@ -656,6 +725,13 @@ impl Look {
             underline: cell.underline_color(),
             flags: cell.flags.difference(layout),
         }
+    }
+
+    /// The device asked for no color here.
+    fn is_plain(&self) -> bool {
+        self.foreground == Color::Named(NamedColor::Foreground)
+            && self.background == Color::Named(NamedColor::Background)
+            && !self.flags.contains(Flags::INVERSE)
     }
 
     fn style(self, colors: &ScreenColors, base: &BaseColors) -> Style {
@@ -719,6 +795,25 @@ impl Look {
 }
 
 impl Style {
+    fn highlight(&mut self, highlight: &Highlight, colors: &ScreenColors, base: &BaseColors) {
+        let color = match highlight.color {
+            Some(HighlightColor::Named(index)) => colors.at(usize::from(index.min(15))),
+            Some(HighlightColor::Exact(color)) => color,
+            None => self.foreground,
+        };
+        self.bold |= highlight.bold;
+        self.foreground = color;
+        if highlight.reverse {
+            self.background = Some(color);
+            let (dark, light) = (base.background, base.foreground);
+            self.foreground = if contrast(dark, color) > contrast(light, color) {
+                dark
+            } else {
+                light
+            };
+        }
+    }
+
     fn blank_is_invisible(&self) -> bool {
         self.background.is_none() && self.underline.is_none() && !self.strikethrough
     }

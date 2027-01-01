@@ -11,8 +11,8 @@ use engine::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
-    div, prelude::FluentBuilder as _, px, relative,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -26,12 +26,13 @@ use crate::file_names::Labels;
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
-use crate::paste::{self, PasteForm, PasteFormEvent};
+use crate::paste::{self, PasteForm, PasteFormEvent, Source};
 use crate::preferences::Preferences;
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
 use crate::saved::{self, Saved};
 use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
+use crate::text_file::{self, TextFile};
 use crate::theme::FONT;
 
 pub struct SessionView {
@@ -51,6 +52,8 @@ pub struct SessionView {
     /// Chosen in the preview for this tab. Otherwise the settings have them.
     paste_delays: Option<PasteDelays>,
     pasting: Option<Arc<PasteProgress>>,
+    /// Why a text file wasn't sent.
+    file_problem: Option<String>,
     /// Each connection gets a log.
     logs: bool,
     log_status: Option<Arc<LogStatus>>,
@@ -153,6 +156,7 @@ impl SessionView {
             find: None,
             pattern: Pattern::default(),
             pasting: None,
+            file_problem: None,
             connection,
             session,
             terminal,
@@ -211,8 +215,7 @@ impl SessionView {
         }
     }
 
-    /// Whether there is anything to log.
-    pub fn can_log(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         *self.status == Status::Open
     }
 
@@ -313,6 +316,22 @@ impl SessionView {
         cx.notify();
     }
 
+    pub fn has_selection(&self) -> bool {
+        !self.session.screen().selection.is_empty()
+    }
+
+    /// Looks up the selected text in the browser.
+    pub fn search_web(&self, cx: &mut Context<Self>) {
+        let selected = self.session.copy();
+        let search = cx.global::<Preferences>().web().search.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(text) = selected.await.as_deref().and_then(search_text) {
+                cx.update(|cx| cx.open_url(&format!("{search}{text}")));
+            }
+        })
+        .detach();
+    }
+
     pub fn clear(&self, what: Clear) {
         self.session.clear(what);
     }
@@ -333,15 +352,73 @@ impl SessionView {
             self.send_paste(text, cx);
             return;
         }
+        self.preview(Source::Clipboard, text, window, cx);
+    }
+
+    /// Lets the user pick a text file, and shows it before it is typed.
+    pub fn choose_text_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_problem = None;
+        cx.notify();
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let file = match chosen.await {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let reading = async move { text_file::read(&path) };
+                    cx.background_executor().spawn(reading).await
+                }
+                // Some Linux desktops have none.
+                Ok(Err(_)) => Err("No file picker opened. Paste the text instead.".into()),
+                // Nothing was chosen, or the window is closing.
+                Ok(Ok(None)) | Err(_) => return,
+            };
+            // This fails when the tab has closed.
+            let _ = this.update_in(cx, |this, window, cx| match file {
+                // Its text has nowhere to go if the session closed meanwhile.
+                Ok(_) if *this.session.status() != Status::Open => {}
+                Ok(TextFile { name, text }) => {
+                    this.preview(Source::File(name), &text, window, cx);
+                }
+                Err(problem) => {
+                    this.file_problem = Some(problem);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows text that is sent when the user says so.
+    fn preview(&mut self, source: Source, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = matches!(source, Source::File(_));
         let shown = self.paste_delays(cx);
-        let form = cx.new(|cx| PasteForm::new(text, shown, window, cx));
+        let form = cx.new(|cx| PasteForm::new(source, text, shown, window, cx));
+        let focus = form.read(cx).focus_handle().clone();
+        match self.active {
+            true => focus.focus(window, cx),
+            // It gets the keyboard when its tab is shown.
+            false => self.focused = Some(focus),
+        }
         // It lives as long as the form.
         cx.subscribe_in(&form, window, move |this, _, event, window, cx| {
             if let PasteFormEvent::Paste { text, delays } = event {
                 if *delays != shown {
                     this.paste_delays = Some(*delays);
                 }
-                this.send_paste(text, cx);
+                if typed {
+                    this.terminal.read(cx).show_newest();
+                    // This fails only when the session has closed, and then the window says so.
+                    let _ = this.session.type_text(text, *delays);
+                } else {
+                    this.send_paste(text, cx);
+                }
             }
             this.paste_form = None;
             this.focus_terminal(window, cx);
@@ -606,27 +683,20 @@ impl SessionView {
             return None;
         };
         let session = self.session.clone();
-        let dismiss = small_button("dismiss-log", "Dismiss")
-            .tab_stop(false)
-            .on_click(move |_, _, _| session.stop_log());
-        let theme = cx.theme();
+        let dismiss =
+            small_button("dismiss-log", "Dismiss").on_click(move |_, _, _| session.stop_log());
         let text = format!("This session is not being logged. {why}");
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .max_w(px(560.))
-                .pl_3()
-                .pr_1()
-                .py_1()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.danger)
-                .text_color(theme.foreground)
-                .child(div().min_w_0().child(text))
-                .child(dismiss),
-        )
+        Some(problem_box(text, dismiss, cx))
+    }
+
+    fn file_failed(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let problem = self.file_problem.clone()?;
+        let dismiss =
+            small_button("dismiss-file", "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                this.file_problem = None;
+                cx.notify();
+            }));
+        Some(problem_box(problem, dismiss, cx))
     }
 
     fn key_changed(&self, change: &HostKeyChange, cx: &mut Context<Self>) -> impl IntoElement {
@@ -686,6 +756,44 @@ impl SessionView {
     }
 }
 
+/// A problem that leaves the session usable.
+fn problem_box(text: String, dismiss: Button, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .max_w(px(560.))
+        .pl_3()
+        .pr_1()
+        .py_1()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.danger)
+        .text_color(theme.foreground)
+        .child(div().min_w_0().child(text))
+        .child(dismiss.tab_stop(false))
+}
+
+/// Text as it goes at the end of a web address, on one line. `None` if there is nothing to look
+/// for.
+fn search_text(text: &str) -> Option<String> {
+    // Search engines ignore what comes after this, and so much was hardly selected on purpose.
+    const LONGEST: usize = 300;
+    let words: Vec<_> = text.split_whitespace().collect();
+    let text: String = words.join(" ").chars().take(LONGEST).collect();
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte.into());
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    (!encoded.is_empty()).then_some(encoded)
+}
+
 /// For the names of files. `saved` is the ID of the saved session, if it is one.
 fn labels(connection: &Connection, name: &str, saved: Option<&str>, cx: &App) -> Labels {
     let sessions = cx.global::<Saved>().sessions();
@@ -728,7 +836,9 @@ impl Render for SessionView {
             .map(IntoElement::into_any_element);
         let log_failed = self.log_failed(cx).map(IntoElement::into_any_element);
         let find = (self.find.clone()).map(IntoElement::into_any_element);
-        let notes: Vec<_> = find.into_iter().chain(pasting).chain(log_failed).collect();
+        let file_failed = self.file_failed(cx).map(IntoElement::into_any_element);
+        let problems = log_failed.into_iter().chain(file_failed);
+        let notes: Vec<_> = find.into_iter().chain(pasting).chain(problems).collect();
         let notes = (!notes.is_empty()).then(|| {
             div()
                 .absolute()
