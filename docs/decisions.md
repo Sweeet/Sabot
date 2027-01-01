@@ -184,7 +184,14 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
 - **An open tab keeps the name of a session that is deleted,** and can still reconnect.
 
-**34. How waiting for output works (2027-01-01).** Choices made while building task 2.1, beyond the M2 spec:
+**34. How text files are sent (2027-01-01).** Choices made while building task 3.7, which the [M3 spec](specs/M3.md) describes:
+
+- **A file is typed, not pasted.** A shell that asks for bracketed paste would otherwise hold the whole file as one command until Enter is pressed. The cost is that an editor such as vim may indent the lines again.
+- **The preview always shows,** because a file is picked by its name and the wrong one could change a device.
+- **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
+- **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
+
+**35. How waiting for output works (2027-01-01).** Choices made while building task 2.1, beyond the M2 spec:
 
 - **Everything waits through one object, `Expect`,** made before the command is sent. It remembers where the last match ended, so there are no separate marks to handle.
 - **Text and regexes match within one line.** Searching across lines would mean searching all the output again for every new piece. The text before a match still has all the lines.

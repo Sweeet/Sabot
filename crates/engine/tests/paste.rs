@@ -163,6 +163,18 @@ async fn typing_goes_out_during_a_paste_and_cancel_stops_it() {
 }
 
 #[tokio::test]
+async fn typed_text_is_never_marked_as_pasted() {
+    let (session, mut link) = open().await;
+    print(&link, "\x1b[?2004h").await;
+    wait_for_screen(&session, |screen| screen.modes.bracketed_paste).await;
+    session.type_text("one\r\ntwo", line_delay(1)).unwrap();
+    assert_eq!(next_text(&mut link).await, "one\r");
+    assert_eq!(next_text(&mut link).await, "two");
+    session.type_text("short", NONE).unwrap();
+    assert_eq!(next_text(&mut link).await, "short");
+}
+
+#[tokio::test]
 async fn pastes_do_not_mix() {
     let (session, mut link) = open().await;
     let long = "x".repeat(3000);

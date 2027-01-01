@@ -92,8 +92,16 @@ pub enum PasteFormEvent {
 
 impl EventEmitter<PasteFormEvent> for PasteForm {}
 
-/// Shows text that is about to be pasted, so that it can be checked and changed.
+/// Where the text comes from.
+pub enum Source {
+    Clipboard,
+    /// The name of the file.
+    File(String),
+}
+
+/// Shows text that is about to be sent, so that it can be checked and changed.
 pub struct PasteForm {
+    source: Source,
     text: Entity<TextareaState>,
     line_delay: Entity<InputState>,
     character_delay: Entity<InputState>,
@@ -107,6 +115,7 @@ pub struct PasteForm {
 
 impl PasteForm {
     pub fn new(
+        source: Source,
         text: &str,
         delays: PasteDelays,
         window: &mut Window,
@@ -130,17 +139,21 @@ impl PasteForm {
             .into();
         // For the line count.
         events.push(cx.observe(&text, |_, _, cx| cx.notify()));
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
         Self {
+            source,
             text,
             line_delay,
             character_delay,
             prompt: delays.prompt,
             error: None,
-            focus,
+            focus: cx.focus_handle(),
             _events: events,
         }
+    }
+
+    /// What should have the keyboard first.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
@@ -185,9 +198,21 @@ impl PasteForm {
 impl Render for PasteForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = count_lines(&self.text.read(cx).value());
-        let title = match count {
-            1 => "Paste 1 line?".into(),
-            count => format!("Paste {count} lines?"),
+        let lines = match count {
+            1 => "1 line".into(),
+            count => format!("{count} lines"),
+        };
+        let (title, button, hint) = match &self.source {
+            Source::Clipboard => (
+                format!("Paste {lines}?"),
+                "Paste",
+                "Enter pastes, Escape cancels. Click the text to change it.",
+            ),
+            Source::File(name) => (
+                format!("Send {lines} from {name}?"),
+                "Send",
+                "Enter sends, Escape cancels. Click the text to change it.",
+            ),
         };
         let delay = |input, label| {
             let input = Input::new(input).xsmall().h(px(24.)).text_size(TEXT_SIZE);
@@ -213,7 +238,7 @@ impl Render for PasteForm {
                     .h(px(180.))
                     .font_family(FONT)
                     .text_size(TEXT_SIZE)
-                    .aria_label("Text to paste"),
+                    .aria_label("Text to send"),
             )
             .child(
                 div()
@@ -238,7 +263,7 @@ impl Render for PasteForm {
                     .gap_2()
                     .pt_1()
                     .child(
-                        small_button("paste", "Paste")
+                        small_button("paste", button)
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
                     )
@@ -246,11 +271,7 @@ impl Render for PasteForm {
                         small_button("cancel", "Cancel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PasteFormEvent::Cancel))),
                     )
-                    .child(
-                        div()
-                            .text_color(quiet)
-                            .child("Enter pastes, Escape cancels. Click the text to change it."),
-                    ),
+                    .child(div().text_color(quiet).child(hint)),
             )
     }
 }
@@ -272,7 +293,7 @@ pub fn progress(
     let cancel = small_button("cancel-paste", "Cancel")
         .tab_stop(false)
         .on_click(move |_, _, _| session.cancel_paste());
-    let mut text = format!("Pasting: {} of {} lines", paste.lines_sent, paste.lines);
+    let mut text = format!("Sending: {} of {} lines", paste.lines_sent, paste.lines);
     if paste.waits_for_prompt {
         text += ". The next one waits for a prompt.";
     }

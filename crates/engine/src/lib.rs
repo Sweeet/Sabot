@@ -267,6 +267,21 @@ impl Session {
     pub fn paste(&self, text: &str, delays: PasteDelays) -> Result<(), SessionClosed> {
         // Otherwise a shell would wait for the whole text before it shows a prompt.
         let bracketed = self.screen().modes.bracketed_paste && !delays.prompt;
+        self.send_text(text, delays, bracketed)
+    }
+
+    /// Like [`Session::paste`], but the program is never told that the text was pasted, so a shell
+    /// runs each line as it arrives.
+    pub fn type_text(&self, text: &str, delays: PasteDelays) -> Result<(), SessionClosed> {
+        self.send_text(text, delays, false)
+    }
+
+    fn send_text(
+        &self,
+        text: &str,
+        delays: PasteDelays,
+        bracketed: bool,
+    ) -> Result<(), SessionClosed> {
         // A short one goes straight to the writer, so that Enter pressed next can't overtake it.
         if text.len() <= PIECE
             && self.view.pastes.load(Ordering::Relaxed) == 0
