@@ -24,6 +24,7 @@ use settings::{Folder, SavedSession, Sessions, Template, new_id};
 
 use crate::form_values::Editing;
 use crate::logins::Logins;
+use crate::mark;
 use crate::panel::small_button;
 use crate::saved::{self, Saved};
 use crate::sidebar::header_button;
@@ -373,7 +374,7 @@ impl SessionTree {
         }
     }
 
-    fn finish_copy(&mut self, keep_login: bool, cx: &mut Context<Self>) {
+    pub fn finish_copy(&mut self, keep_login: bool, cx: &mut Context<Self>) {
         if let Some(template) = self.copied.take() {
             cx.notify();
             match keep_login {
@@ -751,6 +752,12 @@ impl SessionTree {
             Kind::Folder { open: false } => Some(IconName::ChevronRight),
             Kind::Session { .. } => None,
         };
+        let sign = row.mark.map(|mark| mark::sign(mark, px(11.)));
+        // A session has it where a folder has its arrow.
+        let (sign, folder_sign) = match is_folder {
+            true => (None, sign),
+            false => (sign, None),
+        };
         let name = match renaming {
             Some(input) => div().flex_1().min_w_0().child(
                 Input::new(input)
@@ -811,8 +818,10 @@ impl SessionTree {
                 div()
                     .flex_none()
                     .w(px(12.))
-                    .children(arrow.map(|arrow| Icon::new(arrow).size(px(12.)).text_color(quiet))),
+                    .children(arrow.map(|arrow| Icon::new(arrow).size(px(12.)).text_color(quiet)))
+                    .children(sign),
             )
+            .children(folder_sign)
             .child(name)
             .children(label);
         if renaming.is_some() {
@@ -820,7 +829,10 @@ impl SessionTree {
         }
         let tooltip = match &row.kind {
             Kind::Session { details, .. } if self.menu_row.as_ref() != Some(&row.id) => {
-                Some(details.clone())
+                Some(match row.mark {
+                    Some(mark) => format!("{details}\nMarked {}", mark::name(mark)).into(),
+                    None => details.clone(),
+                })
             }
             _ => None,
         };

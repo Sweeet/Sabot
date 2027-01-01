@@ -97,6 +97,9 @@ pub struct SessionSettings {
     /// Connect again after the connection is lost.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_reconnect: Option<bool>,
+    /// Sets it apart from other sessions, for example because it is in production.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
     /// Each color by itself can come from somewhere else.
     #[serde(skip_serializing_if = "Colors::is_empty")]
     pub colors: Colors,
@@ -133,6 +136,7 @@ pub enum Setting {
     LogonSteps,
     Forwards,
     AutoReconnect,
+    Mark,
     Background,
     Text,
     Cursor,
@@ -141,7 +145,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    const MOST: [Self; 31] = [
+    const MOST: [Self; 32] = [
         Self::Protocol,
         Self::Port,
         Self::User,
@@ -170,6 +174,7 @@ impl Setting {
         Self::LogonSteps,
         Self::Forwards,
         Self::AutoReconnect,
+        Self::Mark,
         Self::Background,
         Self::Text,
         Self::Cursor,
@@ -213,6 +218,7 @@ macro_rules! with_field {
             Setting::LogonSteps => $do!(logon_steps),
             Setting::Forwards => $do!(forwards),
             Setting::AutoReconnect => $do!(auto_reconnect),
+            Setting::Mark => $do!(mark),
             Setting::Background => $do!(colors.background),
             Setting::Text => $do!(colors.text),
             Setting::Cursor => $do!(colors.cursor),
@@ -377,6 +383,36 @@ pub enum Flow {
     None,
     Hardware,
     Software,
+}
+
+/// The color that a session is marked with. The app decides how each one looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// Not marked, where a folder has a color.
+    #[default]
+    None,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+}
+
+impl Mark {
+    pub const COLORS: [Self; 8] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Teal,
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+    ];
 }
 
 fn limited<'de, D, T>(

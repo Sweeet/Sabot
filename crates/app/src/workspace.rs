@@ -1424,6 +1424,8 @@ pub mod tests {
         main_key,
     };
     use super::tab_groups::BAR_HEIGHT;
+    use settings::Mark;
+
     use super::*;
     use crate::connection::{Protocol, Settings};
     use crate::session_view::TabStatus;
@@ -2099,8 +2101,9 @@ pub mod tests {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
         };
-        // Open, Edit, Clone, New session, New folder, Rename, Delete.
-        menu(0., "down down down down down enter", cx);
+        // Open, Edit, Clone, Connect to another address, Save as template, New session, New folder,
+        // Rename, Delete.
+        menu(0., "down down down down down down down enter", cx);
         cx.simulate_input("Lab");
         cx.simulate_keystrokes("enter");
         let all = sessions(cx);
@@ -2210,6 +2213,51 @@ pub mod tests {
         assert!(rows(cx) > few + 5);
         cx.simulate_keystrokes("backspace");
         expect(&mut device, "\x7f");
+    }
+
+    #[gpui::test]
+    fn a_folder_marks_its_open_sessions(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = settings::SessionSettings {
+            protocol: Some(settings::Protocol::Telnet),
+            port: Some(listener.local_addr().unwrap().port()),
+            ..Default::default()
+        };
+        save_folder("Live", settings.clone(), cx);
+        save_device("a", "rtr", "127.0.0.1", cx);
+        cx.update(|_, cx| {
+            saved::change(
+                |all| {
+                    all.move_to("a", Some("Live"));
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        cx.simulate_input("rtr");
+        cx.simulate_keystrokes("enter");
+        let _device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                let view = workspace.active_view().unwrap().read(cx);
+                (view.mark(cx), view.grid_now())
+            })
+        };
+        let (none, size) = state(cx);
+        assert_eq!(none, None);
+        let marked = |mark| settings::SessionSettings {
+            mark: Some(mark),
+            ..settings.clone()
+        };
+        // The line around the terminal takes no room from it.
+        save_folder("Live", marked(Mark::Red), cx);
+        assert_eq!(state(cx), (Some(Mark::Red), size));
+        save_folder("Live", marked(Mark::None), cx);
+        assert_eq!(state(cx), (None, size));
     }
 
     #[gpui::test]
@@ -2336,6 +2384,226 @@ pub mod tests {
         let steps = steps.unwrap();
         assert_eq!((&*steps[0].send, &*steps[1].send), ("{user}\\", "enable\r"));
         assert_eq!(steps.len(), 4);
+    }
+
+    fn save_template(name: &str, settings: settings::SessionSettings, cx: &mut VisualTestContext) {
+        let template = Template {
+            id: name.into(),
+            name: name.into(),
+            settings,
+            ..Template::default()
+        };
+        cx.update(|_, cx| saved::change(move |all| all.put_template(template.clone()), cx));
+        cx.run_until_parked();
+    }
+
+    /// Waits for a question of the tab, and returns what it says about a saved login.
+    fn wait_for_question(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> Option<String> {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if let Some(question) = view.read_with(cx, |view, cx| view.question(cx)) {
+                return question;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn a_template_logs_in_to_any_address(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        // Otherwise no field hears that it has the keyboard.
+        cx.update(|window, _| window.activate_window());
+        let login = settings::Credential {
+            id: "lab".into(),
+            name: "Lab".into(),
+            user: Some("noc".into()),
+            ..settings::Credential::default()
+        };
+        let secret = Some(keychain::Secret::new("s3cret".into()));
+        cx.update(|_, cx| logins::save(login, secret, cx).detach());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let template = settings::SessionSettings {
+            protocol: Some(settings::Protocol::Telnet),
+            port: Some(port),
+            credential: Some("lab".into()),
+            logon_steps: Some(vec![crate::logon::step("", "{user}:{password};")]),
+            ..settings::SessionSettings::default()
+        };
+        save_template("TL1 over Telnet", template, cx);
+        save_template("Router", settings::SessionSettings::default(), cx);
+
+        // Enter goes from the template to the address. Shift+Tab, which goes back, needs the kit's
+        // own window.
+        run(AppAction::QuickConnect, cx);
+        let form = workspace.read_with(cx, |workspace, _| {
+            workspace.quick_connect.as_ref().unwrap().0.clone()
+        });
+        form.update_in(cx, |form, window, cx| form.pick_template(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("tl1");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("127.0.0.1");
+        cx.simulate_keystrokes("enter");
+        let mut device = accept(&listener, &workspace, cx);
+        let note = wait_for_question(&tab(&workspace, 0, cx), cx).unwrap();
+        assert!(
+            note.contains(&format!("never sent to 127.0.0.1:{port}")),
+            "{note}"
+        );
+        tab(&workspace, 0, cx).update_in(cx, |view, window, cx| view.use_saved(window, cx));
+        cx.run_until_parked();
+        expect_logon(&mut device, &workspace, cx);
+
+        // The next time it goes by itself. With "Save session", it is a session from now on.
+        save_folder(
+            "Site",
+            settings::SessionSettings {
+                port: Some(port),
+                ..Default::default()
+            },
+            cx,
+        );
+        cx.update(|_, cx| saved::change(|all| all.use_by_default(Some("TL1 over Telnet")), cx));
+        run(AppAction::QuickConnect, cx);
+        let form = workspace.read_with(cx, |workspace, _| {
+            workspace.quick_connect.as_ref().unwrap().0.clone()
+        });
+        form.update_in(cx, |form, window, cx| {
+            form.set_save(true, window, cx);
+            form.move_to(Some("Site".into()), window, cx);
+        });
+        cx.simulate_input("127.0.0.1");
+        cx.simulate_keystrokes("enter");
+        let mut device = accept(&listener, &workspace, cx);
+        expect_logon(&mut device, &workspace, cx);
+        let all = sessions(cx);
+        let [saved] = &all.sessions[..] else {
+            panic!("{all:?}");
+        };
+        assert_eq!((&*saved.name, &*saved.address), ("127.0.0.1", "127.0.0.1"));
+        assert_eq!(saved.folder.as_deref(), Some("Site"));
+        // The folder's port is for SSH, so this one is still needed.
+        assert_eq!(saved.settings.port, Some(port));
+        assert_eq!(saved.settings.credential.as_deref(), Some("lab"));
+        assert!(tab(&workspace, 1, cx).read_with(cx, |view, cx| view.is_saved(cx)));
+
+        // Somebody else doesn't get this password.
+        run(AppAction::QuickConnect, cx);
+        let form = workspace.read_with(cx, |workspace, _| {
+            workspace.quick_connect.as_ref().unwrap().0.clone()
+        });
+        form.update_in(cx, |form, window, cx| {
+            form.type_into(settings::Setting::User, "admin", window, cx);
+        });
+        cx.simulate_input("127.0.0.1");
+        cx.simulate_keystrokes("enter");
+        let _device = accept(&listener, &workspace, cx);
+        assert_eq!(wait_for_question(&tab(&workspace, 2, cx), cx), None);
+    }
+
+    /// Shows why nothing connects, instead of waiting forever.
+    fn accept(
+        listener: &TcpListener,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if let Ok((device, _)) = listener.accept() {
+                device.set_nonblocking(false).unwrap();
+                return device;
+            }
+            let form = workspace.read_with(cx, |workspace, cx| {
+                let form = workspace.quick_connect.as_ref()?;
+                form.0.read(cx).error()
+            });
+            let status = statuses(workspace, cx);
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{form:?}, {status:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The login goes out by itself. The keychain has a thread of its own, so this keeps the app
+    /// running meanwhile.
+    fn expect_logon(
+        device: &mut TcpStream,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) {
+        device.set_nonblocking(true).unwrap();
+        let (started, mut all) = (Instant::now(), vec![]);
+        while !String::from_utf8_lossy(&all).ends_with("noc:s3cret;") {
+            cx.run_until_parked();
+            let mut some = [0; 200];
+            if let Ok(count) = device.read(&mut some) {
+                all.extend(&some[..count]);
+            }
+            let text = String::from_utf8_lossy(&all);
+            let status = statuses(workspace, cx);
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{text:?}, {status:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn a_session_becomes_a_template(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        save_device("a", "tl1 device", "192.0.2.1", cx);
+        let add_login = |all: &mut settings::Sessions| {
+            let mut session = all.session("a").unwrap().clone();
+            session.settings.credential = Some("lab".into());
+            all.put_session(session);
+        };
+        cx.update(|_, cx| saved::change(add_login, cx));
+        cx.run_until_parked();
+        let before = sessions(cx).sessions;
+        let menu = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(tree_row(0), MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(tree_row(0), MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        let is_open = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.quick_connect.is_some())
+        };
+        // Open, Edit, Clone, Connect to another address, Save as template. It asks about the login.
+        menu("down down down down down enter", cx);
+        assert!(!is_open(cx));
+        (workspace.read_with(cx, |workspace, _| workspace.sessions.clone()))
+            .update(cx, |tree, cx| tree.finish_copy(false, cx));
+        cx.run_until_parked();
+        cx.simulate_input("TL1");
+        cx.simulate_keystrokes("enter");
+        assert!(!is_open(cx));
+        let all = sessions(cx);
+        assert_eq!(all.sessions, before);
+        let [template] = &all.templates[..] else {
+            panic!("{all:?}");
+        };
+        assert_eq!(template.name, "TL1");
+        assert_eq!(template.settings.protocol, Some(settings::Protocol::Telnet));
+        assert_eq!(template.settings.credential, None);
+        cx.update(|_, cx| assert!(sidebar::is_open(TemplateList::NAME, cx)));
+
+        // Another address with the same settings, and nothing is saved.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        menu("down down down down enter", cx);
+        cx.simulate_input(&listener.local_addr().unwrap().to_string());
+        cx.simulate_keystrokes("enter");
+        let _device = listener.accept().unwrap().0;
+        assert_eq!(sessions(cx), all);
     }
 
     #[gpui::test]

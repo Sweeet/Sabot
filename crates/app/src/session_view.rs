@@ -22,7 +22,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::{SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
+use settings::{Mark, SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
 
 use crate::connection::Connection;
 use crate::connection_log;
@@ -34,6 +34,7 @@ use crate::forwards;
 use crate::keys;
 use crate::logins::{self, Asked, Logins};
 use crate::logon;
+use crate::mark;
 use crate::opening::Opening;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent, Source};
@@ -343,6 +344,11 @@ impl SessionView {
     /// The user's settings as they are for this session.
     pub fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
         self.terminal.read(cx).settings()
+    }
+
+    /// The color that it is marked with.
+    pub fn mark(&self, cx: &App) -> Option<Mark> {
+        self.terminal.read(cx).mark()
     }
 
     fn saved_session<'a>(&self, cx: &'a App) -> Option<&'a SavedSession> {
@@ -929,18 +935,7 @@ impl SessionView {
                 QuestionFormEvent::Keep(asked, secret) => {
                     this.login.typed.push((asked.clone(), secret.clone()));
                 }
-                QuestionFormEvent::UseSaved => {
-                    if let Some(pending) = this.session.question()
-                        && let Some(asked) = Asked::of(&pending.question)
-                        && let Some(id) = this.credential_for(&pending, cx)
-                    {
-                        if this.is_new_to(&pending, &asked, &id, cx) {
-                            logins::allow(id.clone(), this.connection.place(), cx);
-                        }
-                        this.read_password(&pending, asked, id, window, cx);
-                        this.update(window, cx);
-                    }
-                }
+                QuestionFormEvent::UseSaved => this.use_saved(window, cx),
             })
             .detach();
             form
@@ -958,6 +953,26 @@ impl SessionView {
             }
         }
         cx.notify();
+    }
+
+    /// Sends the saved password after all.
+    pub fn use_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = self.session.question()
+            && let Some(asked) = Asked::of(&pending.question)
+            && let Some(id) = self.credential_for(&pending, cx)
+        {
+            if self.is_new_to(&pending, &asked, &id, cx) {
+                logins::allow(id.clone(), self.connection.place(), cx);
+            }
+            self.read_password(&pending, asked, id, window, cx);
+            self.update(window, cx);
+        }
+    }
+
+    #[cfg(test)]
+    /// What is said with the question that the user sees, if there is one.
+    pub fn question(&self, _: &App) -> Option<Option<String>> {
+        self.form.as_ref().map(|_| self.login.note.clone())
     }
 
     fn jump_host(&self, id: &str) -> Option<JumpHost> {
@@ -1734,6 +1749,11 @@ impl Render for SessionView {
                 .gap_1()
                 .children(notes.into_iter().map(|note| covers(div(), cx).child(note)))
         });
+        // Only over the empty edge around the text, so that the device sees the same size.
+        let frame = self.mark(cx).map(|mark| {
+            let color = mark::color(mark);
+            div().absolute().inset_0().border_2().border_color(color)
+        });
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
         let id = cx.entity_id();
@@ -1753,6 +1773,7 @@ impl Render for SessionView {
                     strip.absolute().bottom_0()
                 }
             }))
+            .children(frame)
     }
 }
 

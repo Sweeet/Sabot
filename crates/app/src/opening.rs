@@ -52,6 +52,8 @@ impl Opening {
         if parts.user.is_some() {
             log_in_as(&mut settings, parts.user, credentials);
         }
+        // For a session that is saved with them.
+        settings.port = parts.port.or(settings.port);
         let chosen = Settings::from(&settings);
         let mut connection = chosen.connect_to(address)?;
         let jump_host = settings.jump_host.as_deref().filter(|id| !id.is_empty());
@@ -115,6 +117,7 @@ mod tests {
         assert_eq!(address(&other), "admin@192.0.2.1:22022");
         assert_eq!(other.connection.credential(), None);
         assert_eq!(other.settings.user.as_deref(), Some("admin"));
+        assert_eq!(other.settings.port, Some(22022));
         let same = open(&template, "noc@192.0.2.1");
         assert_eq!(same.connection.credential(), Some("lab"));
 

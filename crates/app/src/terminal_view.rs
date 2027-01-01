@@ -21,10 +21,11 @@ use gpui::{
 };
 
 use gpui_kit::component::ActiveTheme as _;
-use settings::{Bell, SessionSettings, Settings};
+use settings::{Bell, Mark, SessionSettings, Settings};
 
 use crate::boxes::{self, Shape};
 use crate::keys::{self, KeyOptions, MouseAction};
+use crate::mark;
 use crate::paste::{self, Clipboard};
 use crate::preferences::{self, Preferences};
 use crate::scrollbar::Scrollbar;
@@ -361,6 +362,11 @@ impl TerminalView {
     /// The user's settings as they are for this terminal.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The color that the session is marked with.
+    pub fn mark(&self) -> Option<Mark> {
+        mark::shown(self.own.mark)
     }
 
     /// Its saved session or a folder around it may have changed.

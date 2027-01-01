@@ -314,3 +314,11 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Credentials of steps need the same permission in an import** as any other. Where it isn't given, the step asks, and doesn't use the session's credential instead.
 - **Deleting a session says how many others go through it.** They keep the setting, and connecting says that their jump host is gone.
 - **`toml` uses its `preserve_order` feature,** so that steps are written in the order they are read, "wait for" first.
+
+**46. How marked sessions work (2027-01-01).** Choices made while building task 2.8, beyond the M2 spec:
+
+- **The setting is called `mark`,** because `colors` are already the terminal's own.
+- **Eight fixed colors and no free choice.** Each one is checked to be readable in tabs and to stand out on the sidebar and the terminal.
+- **The colors that warn have another shape than the others.** With one shape for all, a red production system and a green lab would look the same to many people.
+- **The app gives the colors no meaning of its own.** Nothing is marked until somebody chooses a color, and nothing asks or behaves differently because of it.
+- **The line is drawn over the terminal's empty edge.** If it took room, choosing a color would resize the device's screen.

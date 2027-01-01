@@ -14,6 +14,7 @@ use gpui_kit::component::{
 use settings::{Template, new_id};
 
 use crate::form_values::Editing;
+use crate::mark;
 use crate::panel::small_button;
 use crate::saved::{self, Saved};
 use crate::tree::{label, sort_key};
@@ -182,6 +183,7 @@ impl TemplateList {
                     .truncate()
                     .child(template.name.clone()),
             )
+            .children(mark::shown(template.settings.mark).map(|mark| mark::sign(mark, px(11.))))
             .children(template.default.then(|| small("default")))
             .child(small(label(protocol)))
             .on_mouse_down(

@@ -137,9 +137,10 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use settings::{Settings, SettingsFile, TEMPLATE};
+    use settings::{Mark, Settings, SettingsFile, TEMPLATE};
 
     use super::*;
+    use crate::mark;
 
     /// As WCAG defines it: 1 is no difference and 21 is black on white.
     fn contrast(a: Rgb, b: Rgb) -> f32 {
@@ -171,6 +172,37 @@ mod tests {
             let enough = if index == 8 { 3. } else { 4.5 };
             let contrast = contrast(palette.background, color);
             assert!(contrast > enough, "{index}: {contrast}");
+        }
+    }
+
+    #[test]
+    fn marked_tabs_are_readable_and_stand_out() {
+        let rgb = |color: Hsla| {
+            let color = Rgba::from(color);
+            let [r, g, b] = [color.r, color.g, color.b].map(|part| (part * 255.).round() as u8);
+            Rgb { r, g, b }
+        };
+        let hsla = |color: u32| Hsla::from(hex(color));
+        let light = Hsla::from(hex(0xf5f5f5));
+        let dark = terminal_background(&Terminal::default());
+        for mark in Mark::COLORS {
+            let current = |background| rgb(mark::tint(mark, background, mark::CURRENT_TAB));
+            let other = |amount| rgb(mark::tint(mark, hsla(BARS), amount));
+            for (what, text, background, enough) in [
+                ("current", TEXT, current(dark), 4.5),
+                ("current in a light terminal", 0x1a1b26, current(light), 4.5),
+                ("other", QUIET, other(mark::OTHER_TAB), 3.),
+                ("other with new output", TEXT, other(mark::OTHER_TAB), 4.5),
+                ("hovered", QUIET, other(mark::HOVERED_TAB), 3.),
+            ] {
+                let contrast = contrast(Rgb::hex(text), background);
+                assert!(contrast > enough, "{mark:?} {what}: {contrast}");
+            }
+            let color = rgb(mark::color(mark).into());
+            for background in [dark, SIDEBAR.into(), hsla(MENU)] {
+                let contrast = contrast(color, rgb(background));
+                assert!(contrast > 3., "{mark:?} on {background}: {contrast}");
+            }
         }
     }
 

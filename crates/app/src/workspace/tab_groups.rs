@@ -22,6 +22,7 @@ use gpui_kit::component::{
 use super::actions::{AppAction, shortcut};
 use super::{Workspace, keeps_the_keyboard, menus};
 use crate::findable::Findable as _;
+use crate::mark;
 use crate::preferences::Preferences;
 use crate::quick_connect::small_input;
 use crate::session_view::{SessionView, TabStatus};
@@ -154,6 +155,10 @@ impl Workspace {
         if let Some(path) = &log {
             tooltip = format!("{tooltip}, logging to {path}");
         }
+        let marked = view.mark(cx);
+        if let Some(mark) = marked {
+            tooltip = format!("{tooltip}, marked {}", mark::name(mark));
+        }
         let logging = log.map(|_| {
             Icon::new(IconName::FileText)
                 .size(px(12.))
@@ -163,6 +168,14 @@ impl Workspace {
         let on_terminal = theme::text_on_terminal(terminal, cx);
         let background = theme::terminal_background(terminal);
         let theme = cx.theme();
+        let (background, behind, hover) = match marked {
+            Some(mark) => (
+                mark::tint(mark, background, mark::CURRENT_TAB),
+                Some(mark::tint(mark, theme.background, mark::OTHER_TAB)),
+                mark::tint(mark, theme.background, mark::HOVERED_TAB),
+            ),
+            None => (background, None, gpui::white().opacity(0.05)),
+        };
         let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
         let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
         let dragged = group.drag_panel(index, cx).filter(|_| group.is_draggable());
@@ -236,10 +249,12 @@ impl Workspace {
                         // Marks the tab that the user is typing in.
                         .when(in_use, |tab| tab.child(line))
                 } else {
-                    tab.hover(|style| style.bg(gpui::white().opacity(0.05)))
+                    tab.when_some(behind, |tab, behind| tab.bg(behind))
+                        .hover(move |style| style.bg(hover))
                 }
             })
             .child(status_mark(status, cx))
+            .children(marked.map(|mark| mark::sign(mark, px(12.))))
             .child(name)
             .children(logging)
             .child(close)

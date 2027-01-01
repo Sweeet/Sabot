@@ -1,5 +1,5 @@
 use settings::{
-    Backspace, Color, Colors, Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol,
+    Backspace, Color, Colors, Echo, EnterKey, Flow, Folder, KeyFrom, Mark, ParityBit, Protocol,
     SavedSession, SavedStep, SessionSettings, Sessions, SessionsFile, Setting, Settings,
 };
 
@@ -55,6 +55,7 @@ fn everything(number: u8) -> SessionSettings {
         }]),
         forwards: Some(vec![format!("{number} to 192.0.2.1:80").parse().unwrap()]),
         auto_reconnect: Some(odd),
+        mark: Some(if odd { Mark::Red } else { Mark::None }),
         colors,
     }
 }

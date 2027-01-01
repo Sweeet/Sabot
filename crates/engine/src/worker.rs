@@ -843,11 +843,12 @@ impl Worker {
         if self.logon.is_none() {
             return;
         }
-        self.log_on(Turn::End(LogonState::Stopped(why)));
-        // While the steps run, the connection itself has no questions.
+        // While the steps run, the connection itself has no questions. This
+        // one goes first, so that it never shows after the steps have stopped.
         if self.asking.take().is_some() {
             self.publisher.question(None);
         }
+        self.log_on(Turn::End(LogonState::Stopped(why)));
     }
 
     fn send_pieces(&mut self, pieces: Vec<Piece>) {

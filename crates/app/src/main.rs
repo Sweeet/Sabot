@@ -22,6 +22,7 @@ mod jump_picker;
 mod keys;
 mod logins;
 mod logon;
+mod mark;
 mod opening;
 mod panel;
 mod paste;

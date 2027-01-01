@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::SharedString;
-use settings::{Protocol, Sessions};
+use settings::{Mark, Protocol, Sessions};
+
+use crate::mark;
 
 /// Prepared once after each change, so that filtering only compares text.
 #[derive(Default)]
@@ -46,6 +48,7 @@ struct Node {
     details: SharedString,
     address: SharedString,
     place: SharedString,
+    mark: Option<Mark>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +58,8 @@ pub struct Row {
     /// The folder that it is in.
     pub parent: Option<SharedString>,
     pub depth: usize,
+    /// Its own color, or the one that it gets from a folder around it.
+    pub mark: Option<Mark>,
     pub kind: Kind,
 }
 
@@ -82,7 +87,9 @@ impl Tree {
             let way_up = std::iter::successors(Some(folder), |folder| {
                 parents.get(folder.parent.as_deref()?).copied()
             });
-            let path = way_up.take(parents.len()).map(|folder| &*folder.name);
+            let way_up = way_up.take(parents.len());
+            let marked = way_up.clone().find_map(|folder| folder.settings.mark);
+            let path = way_up.map(|folder| &*folder.name);
             let mut names = path.collect::<Vec<_>>();
             let path = names.join("\n").to_lowercase();
             names.reverse();
@@ -97,6 +104,7 @@ impl Tree {
                 details: SharedString::default(),
                 address: SharedString::default(),
                 place: SharedString::default(),
+                mark: mark::shown(marked),
             });
         }
         let mut inherited = HashMap::new();
@@ -132,6 +140,7 @@ impl Tree {
                 details: details.into(),
                 address: session.address.clone().into(),
                 place,
+                mark: mark::shown(own.mark.or(inherited.mark)),
             });
         }
         for index in in_order(&tree.folders) {
@@ -212,6 +221,7 @@ impl Tree {
                 name: folder.name.clone(),
                 parent: folder.parent.clone(),
                 depth,
+                mark: folder.mark,
                 kind: Kind::Folder { open: open_now },
             });
             if open_now {
@@ -227,6 +237,7 @@ impl Tree {
             name: node.name.clone(),
             parent: node.parent.clone(),
             depth,
+            mark: node.mark,
             kind: Kind::Session {
                 label: node.label,
                 details: node.details.clone(),
@@ -397,6 +408,24 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, ["SSH", "Telnet"]);
+    }
+
+    #[test]
+    fn rows_have_the_nearest_color() {
+        let mut saved = example();
+        let marks = |saved: &Sessions| -> Vec<_> {
+            let rows = Tree::new(saved).rows(&HashSet::new(), "lab");
+            rows.into_iter().map(|row| row.mark).collect()
+        };
+        // Nothing is marked until somebody chooses a color. The rows are Lab, Rack, two sessions
+        // in it, and one in Lab.
+        assert_eq!(marks(&saved), [None; 5]);
+        saved.folders[0].settings.mark = Some(Mark::Red);
+        assert_eq!(marks(&saved), [Some(Mark::Red); 5]);
+        saved.folders[1].settings.mark = Some(Mark::None);
+        saved.sessions[0].settings.mark = Some(Mark::Green);
+        let (red, green) = (Some(Mark::Red), Some(Mark::Green));
+        assert_eq!(marks(&saved), [red, None, None, green, red]);
     }
 
     /// Fast enough to do it again for each key, which leaves no gap while typing.
