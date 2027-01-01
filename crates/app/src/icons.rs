@@ -7,10 +7,25 @@ use gpui_kit::assets::Assets;
 
 gpui_kit::assets::icon_assets!(Others, [KeyRound]);
 
+/// The signs of marked sessions. They are filled, so that they can be seen when they are small.
+pub const TRIANGLE: &str = "marks/triangle.svg";
+pub const FLAG: &str = "marks/flag.svg";
+
+const OURS: [(&str, &[u8]); 2] = [
+    (
+        TRIANGLE,
+        include_bytes!("../../../assets/marks/triangle.svg"),
+    ),
+    (FLAG, include_bytes!("../../../assets/marks/flag.svg")),
+];
+
 pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, icon)) = OURS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(icon)));
+        }
         match Others.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => Assets.load(path),
@@ -20,6 +35,8 @@ impl AssetSource for Icons {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut icons = Assets.list(path)?;
         icons.extend(Others.list(path)?);
+        let ours = OURS.iter().filter(|(name, _)| name.starts_with(path));
+        icons.extend(ours.map(|(name, _)| SharedString::from(*name)));
         Ok(icons)
     }
 }
@@ -31,7 +48,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_kinds_are_there() {
+    fn all_kinds_are_there() {
+        for path in [TRIANGLE, FLAG] {
+            assert!(Icons.load(path).unwrap().is_some(), "{path}");
+        }
         for icon in [IconName::KeyRound, IconName::Settings] {
             let path = icon.path();
             assert!(Icons.load(&path).unwrap().is_some(), "{path}");

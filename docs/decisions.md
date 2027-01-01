@@ -299,3 +299,11 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **Saved port forwards come from the folder as one list.** A session that adds or removes one gets a list of its own.
 - **An exported folder takes along what it gets from the folders above it,** because those aren't in the file.
 - **A session's own font that isn't installed is drawn as JetBrains Mono,** without a message, because the file may come from another computer.
+
+**46. How marked sessions work (2027-01-01).** Choices made while building task 2.8, beyond the M2 spec:
+
+- **The setting is called `mark`,** because `colors` are already the terminal's own.
+- **Eight fixed colors and no free choice.** Each one is checked to be readable in tabs and to stand out on the sidebar and the terminal.
+- **The colors that warn have another shape than the others.** With one shape for all, a red production system and a green lab would look the same to many people.
+- **The app gives the colors no meaning of its own.** Nothing is marked until somebody chooses a color, and nothing asks or behaves differently because of it.
+- **The line is drawn over the terminal's empty edge.** If it took room, choosing a color would resize the device's screen.

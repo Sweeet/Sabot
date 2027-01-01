@@ -25,7 +25,7 @@ pub use forward::SavedForward;
 pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
 pub use import::{Added, Asked, Column, Columns, Destination, Found, Import, Table};
 pub use session_settings::{
-    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol, SessionSettings, Setting,
+    Echo, EnterKey, Flow, KeyFrom, Mark, ParityBit, Protocol, SessionSettings, Setting,
 };
 pub use sessions::{Folder, Inherited, SavedSession, Sessions, SessionsFile, new_id};
 pub use state::{State, StateFile};

@@ -69,6 +69,17 @@ Built in task 2.3. A session, a folder and several sessions are edited in the sa
 - **The numbers are in words:** "Edit folder with 12 sessions" in the title, and "Change 12 sessions" on the button.
 - **The title and the buttons stay in view** when the rows have to scroll.
 
+## Marked sessions
+
+Built in task 2.8. A color, mostly set on a folder, shows that a session is special, such as a production system.
+
+- **Sign:** a filled triangle for red, orange and yellow, and a filled flag for green, teal, blue, purple and pink. Many people can't tell red from green, so the shape says which ones warn.
+- **Session list:** the sign is before the name, 11 wide. Folders have it after their arrow.
+- **Tab:** the sign is after the connection mark. The color is mixed into the background, 34% in the tab on screen and 20% in the others. The blue line of the tab in use stays.
+- **Terminal:** a 2 px line in the full color, inside the padding. It also goes around strips along the bottom, and around files that fill a tab.
+- **In the editor,** "Mark" is the first row of the Terminal page, with a button for each sign. The name of the chosen color is below.
+- **Colors:** red `#f4515f`, orange `#f58b3c`, yellow `#e6c445`, green `#56c271`, teal `#35c2c2`, blue `#5b93f5`, purple `#a678f0`, pink `#ee7cc4`. A test checks that text on every tint is readable.
+
 ## Credentials
 
 Built in task 2.4. The key in the icon strip opens a panel where the settings open.

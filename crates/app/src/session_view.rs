@@ -21,7 +21,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::{SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
+use settings::{Mark, SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
 
 use crate::connection::Connection;
 use crate::connection_log;
@@ -32,6 +32,7 @@ use crate::findable::Findable as _;
 use crate::forwards;
 use crate::keys;
 use crate::logins::{self, Asked, Logins};
+use crate::mark;
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent, Source};
 use crate::preferences::Preferences;
@@ -301,6 +302,11 @@ impl SessionView {
     /// The user's settings as they are for this session.
     pub fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
         self.terminal.read(cx).settings()
+    }
+
+    /// The color that it is marked with.
+    pub fn mark(&self, cx: &App) -> Option<Mark> {
+        self.terminal.read(cx).mark()
     }
 
     fn saved_session<'a>(&self, cx: &'a App) -> Option<&'a SavedSession> {
@@ -1489,6 +1495,11 @@ impl Render for SessionView {
                 .gap_1()
                 .children(notes.into_iter().map(|note| covers(div(), cx).child(note)))
         });
+        // Only over the empty edge around the text, so that the device sees the same size.
+        let frame = self.mark(cx).map(|mark| {
+            let color = mark::color(mark);
+            div().absolute().inset_0().border_2().border_color(color)
+        });
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
         let id = cx.entity_id();
@@ -1508,6 +1519,7 @@ impl Render for SessionView {
                     strip.absolute().bottom_0()
                 }
             }))
+            .children(frame)
     }
 }
 

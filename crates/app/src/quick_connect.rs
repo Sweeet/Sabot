@@ -19,13 +19,14 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use settings::{
-    Backspace, Color, Credential, Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Paste,
+    Backspace, Color, Credential, Echo, EnterKey, Flow, Folder, KeyFrom, Mark, ParityBit, Paste,
     Protocol, SavedSession, SessionSettings, Sessions, Setting, Terminal, new_id,
 };
 
 use crate::connection::{AddressParts, Connection, Settings};
 use crate::form_values::{Edit, Editing, Source, Values};
 use crate::logins::Logins;
+use crate::mark;
 use crate::panel::small_button;
 use crate::preferences::{self, Preferences};
 use crate::saved::Saved;
@@ -685,6 +686,44 @@ impl QuickConnect {
         self.choice_then(setting, options, chosen, put, |_, _, _, _| {}, cx)
     }
 
+    /// The colors to mark a session with, as their signs. The line below has the name of the chosen
+    /// one.
+    fn mark_rows(&self, cx: &mut Context<Self>) -> [Div; 2] {
+        let marks = [Mark::None].into_iter().chain(Mark::COLORS);
+        let chosen = self.values.shown().mark.unwrap_or_default();
+        let buttons = self.choice_buttons(
+            Setting::Mark,
+            &Vec::from_iter(marks.map(|mark| match mark {
+                Mark::None => (mark::label(mark), mark),
+                mark => ("", mark),
+            })),
+            chosen,
+            |settings, mark| settings.mark = Some(mark),
+            |_, _, _, _| {},
+            cx,
+        );
+        let buttons = (buttons.into_iter()).map(|(button, mark)| match mark {
+            Mark::None => button,
+            mark => button
+                .w(px(22.))
+                .px_0()
+                .tooltip(mark::label(mark))
+                .accessibility_label(mark::label(mark))
+                .child(mark::sign(mark, px(12.))),
+        });
+        let choice = div().flex().flex_wrap().gap_0p5().children(buttons);
+        let where_to = "in the session list, on the tab and around the terminal.";
+        let about = match chosen {
+            _ if self.values.is_several(Setting::Mark) => format!("Shown {where_to}"),
+            Mark::None => format!("A color is shown {where_to}"),
+            mark => format!("{} {where_to}", mark::label(mark)),
+        };
+        [
+            self.setting_row("Mark", Setting::Mark, choice, cx),
+            row("", cx).child(hint(about, cx)),
+        ]
+    }
+
     fn choice_then<T: Copy + PartialEq + 'static>(
         &self,
         setting: Setting,
@@ -694,12 +733,26 @@ impl QuickConnect {
         then: fn(&mut Self, T, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> Div {
+        let buttons = self.choice_buttons(setting, options, chosen, put, then, cx);
+        let buttons = buttons.into_iter().map(|(button, _)| button);
+        div().flex().flex_wrap().gap_1().children(buttons)
+    }
+
+    fn choice_buttons<T: Copy + PartialEq + 'static>(
+        &self,
+        setting: Setting,
+        options: &[(&'static str, T)],
+        chosen: T,
+        put: fn(&mut SessionSettings, T),
+        then: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Vec<(Button, T)> {
         let several = self.values.is_several(setting);
         let quiet = self.is_editing() && !self.values.is_own(setting);
         let buttons = options.iter().enumerate().map(|(index, &(label, value))| {
             let id = SharedString::from(format!("{setting:?}-{index}"));
             let chosen = !several && value == chosen;
-            choice_button(id, label, chosen, cx)
+            let button = choice_button(id, label, chosen, cx)
                 .when(chosen && quiet, |button| {
                     let theme = cx.theme();
                     button
@@ -711,9 +764,10 @@ impl QuickConnect {
                     put(&mut settings, value);
                     this.set(setting, &settings, window, cx);
                     then(this, value, window, cx);
-                }))
+                }));
+            (button, value)
         });
-        div().flex().flex_wrap().gap_1().children(buttons)
+        buttons.collect()
     }
 
     fn field(&self, setting: Setting, label: &'static str) -> Input {
@@ -1089,7 +1143,8 @@ impl QuickConnect {
                 .child(self.field(setting, label).w(px(190.)));
             self.setting_row(label, setting, field, cx)
         };
-        vec![
+        let mut rows = Vec::from(self.mark_rows(cx));
+        rows.extend([
             self.typed_row("Font", Setting::Font, None, cx),
             self.typed_row("Text size", Setting::FontSize, Some(80.), cx),
             color("Background", Setting::Background, cx),
@@ -1106,7 +1161,8 @@ impl QuickConnect {
                 "What SSH and Telnet devices are told, from the next connection on.",
                 cx,
             )),
-        ]
+        ]);
+        rows
     }
 
     /// Everything about the connection, for each protocol that is in use.

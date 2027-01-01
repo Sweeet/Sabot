@@ -1373,6 +1373,8 @@ pub mod tests {
         main_key,
     };
     use super::tab_groups::BAR_HEIGHT;
+    use settings::Mark;
+
     use super::*;
     use crate::connection::{Protocol, Settings};
     use crate::session_view::TabStatus;
@@ -2159,6 +2161,51 @@ pub mod tests {
         assert!(rows(cx) > few + 5);
         cx.simulate_keystrokes("backspace");
         expect(&mut device, "\x7f");
+    }
+
+    #[gpui::test]
+    fn a_folder_marks_its_open_sessions(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = settings::SessionSettings {
+            protocol: Some(settings::Protocol::Telnet),
+            port: Some(listener.local_addr().unwrap().port()),
+            ..Default::default()
+        };
+        save_folder("Live", settings.clone(), cx);
+        save_device("a", "rtr", "127.0.0.1", cx);
+        cx.update(|_, cx| {
+            saved::change(
+                |all| {
+                    all.move_to("a", Some("Live"));
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(FIND_SESSION_KEYS);
+        cx.simulate_input("rtr");
+        cx.simulate_keystrokes("enter");
+        let _device = listener.accept().unwrap().0;
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                let view = workspace.active_view().unwrap().read(cx);
+                (view.mark(cx), view.grid_now())
+            })
+        };
+        let (none, size) = state(cx);
+        assert_eq!(none, None);
+        let marked = |mark| settings::SessionSettings {
+            mark: Some(mark),
+            ..settings.clone()
+        };
+        // The line around the terminal takes no room from it.
+        save_folder("Live", marked(Mark::Red), cx);
+        assert_eq!(state(cx), (Some(Mark::Red), size));
+        save_folder("Live", marked(Mark::None), cx);
+        assert_eq!(state(cx), (None, size));
     }
 
     #[gpui::test]

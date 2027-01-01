@@ -20,6 +20,7 @@ mod icons;
 mod import_panel;
 mod keys;
 mod logins;
+mod mark;
 mod panel;
 mod paste;
 mod preferences;
