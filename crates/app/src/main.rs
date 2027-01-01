@@ -13,6 +13,7 @@ mod file_names;
 mod file_server;
 mod files_panel;
 mod find;
+mod findable;
 mod form_values;
 mod forwards;
 mod icons;
@@ -49,7 +50,7 @@ mod workspace;
 
 use std::process::{ExitCode, exit};
 
-use gpui::{App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowOptions, point, px, size};
 
 use connection::{Connection, USAGE};
 use saved::Saved;
@@ -93,7 +94,7 @@ fn main() -> ExitCode {
                 window_state::load(cx).await;
                 saved::load(cx).await;
                 logins::load(cx).await;
-                cx.update(|cx| open_main_window(connection, smoke_test, cx));
+                cx.update(|cx| open_window(connection, smoke_test, cx));
             })
             .detach();
         });
@@ -105,8 +106,10 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn open_main_window(connection: Option<Connection>, smoke_test: bool, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+pub fn open_window(connection: Option<Connection>, smoke_test: bool, cx: &mut App) {
+    let mut bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+    // Another window must not hide the ones there are.
+    bounds.origin += point(px(30.), px(30.)) * (cx.windows().len() % 8) as f32;
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(560.), px(300.))),

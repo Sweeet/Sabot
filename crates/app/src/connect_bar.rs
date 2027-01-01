@@ -53,13 +53,13 @@ pub struct ConnectBar {
     /// Always one of the choices.
     selected: usize,
     /// The shortcut that goes here, as people read it.
-    shortcut: &'static str,
+    shortcut: String,
 }
 
 impl ConnectBar {
     pub fn new(
         sessions: Entity<SessionTree>,
-        shortcut: &'static str,
+        shortcut: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -296,7 +296,7 @@ impl Render for ConnectBar {
             .child(Icon::new(IconName::Search).xsmall())
             .child(div().flex_1().min_w_0().child(input))
             .when(!active, |bar| {
-                bar.child(div().text_size(px(10.5)).child(self.shortcut))
+                bar.child(div().text_size(px(10.5)).child(self.shortcut.clone()))
             })
             .children(list)
     }

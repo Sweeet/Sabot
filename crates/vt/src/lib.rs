@@ -276,6 +276,8 @@ pub trait Terminal {
 
     fn select(&mut self, _kind: SelectionKind, _at: Place) {}
     fn extend_selection(&mut self, _to: Place) {}
+    /// The screen and the whole history.
+    fn select_all(&mut self) {}
     fn clear_selection(&mut self) {}
 
     /// Without spaces at the ends of lines, and with wrapped lines in one piece.
@@ -318,7 +320,8 @@ pub trait Terminal {
     /// Does nothing on the alternate screen, which has no history and belongs to a program.
     fn clear(&mut self, _what: Clear) {}
 
-    /// Gets ready for another device: undoes what the last one switched on, such as the alternate
+    /// Gets ready for another device, or for the same one after a program has left the terminal in
+    /// disorder: undoes what the last one switched on, such as the alternate
     /// screen and mouse reports, and starts a new line. The text and the history stay.
     fn start_over(&mut self) {}
 
