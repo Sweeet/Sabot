@@ -4,6 +4,7 @@
 
 mod color;
 mod file;
+mod session_settings;
 mod sessions;
 mod state;
 mod text_file;
@@ -15,10 +16,10 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use color::{Color, Colors};
 pub use file::{SettingsFile, TEMPLATE};
-pub use sessions::{
-    Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
-    Sessions, SessionsFile, new_id,
+pub use session_settings::{
+    Echo, EnterKey, Flow, KeyFrom, ParityBit, Protocol, SessionSettings, Setting,
 };
+pub use sessions::{Folder, Inherited, SavedSession, Sessions, SessionsFile, new_id};
 pub use state::{State, StateFile};
 
 const FOLDER: &str = "sabot";

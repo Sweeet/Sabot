@@ -290,6 +290,7 @@ impl SessionTree {
             id: new_id(),
             name: "New folder".into(),
             parent: self.chosen_folder().map(Into::into),
+            ..Folder::default()
         };
         let id = folder.id.clone();
         saved::change(

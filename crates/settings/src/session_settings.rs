@@ -1,0 +1,399 @@
+//! What can be set for one session, or for all sessions in a folder.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+use crate::{Backspace, Colors, Settings};
+
+/// How a session connects, and how its terminal looks and works. What isn't set comes from the
+/// folder, then from the folders above it, then from `settings.toml` or the default.
+///
+/// To add one, add it to [`Setting`] too. The compiler and a test point out the rest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<Protocol>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "port_number"
+    )]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<KeyFrom>,
+    /// For [`KeyFrom::File`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_algorithms: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_echo: Option<Echo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enter: Option<EnterKey>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "speed")]
+    pub baud_rate: Option<u32>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "data_bits"
+    )]
+    pub data_bits: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parity: Option<ParityBit>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stop_bits"
+    )]
+    pub stop_bits: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_control: Option<Flow>,
+    /// Sent when nothing was typed for a while. Without it, nothing is sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_text: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "idle_minutes"
+    )]
+    pub idle_minutes: Option<u32>,
+    /// What SSH and Telnet devices are told.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "terminal_name"
+    )]
+    pub terminal_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backspace: Option<Backspace>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "delay")]
+    pub paste_character_delay_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "delay")]
+    pub paste_line_delay_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_every_connection: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "font_size",
+        serialize_with = "short_number"
+    )]
+    pub font_size: Option<f32>,
+    /// Each color by itself can come from somewhere else.
+    #[serde(skip_serializing_if = "Colors::is_empty")]
+    pub colors: Colors,
+}
+
+/// Names one of the [`SessionSettings`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Setting {
+    Protocol,
+    Port,
+    User,
+    Key,
+    KeyFile,
+    OldAlgorithms,
+    LocalEcho,
+    Enter,
+    BaudRate,
+    DataBits,
+    Parity,
+    StopBits,
+    FlowControl,
+    IdleText,
+    IdleMinutes,
+    TerminalName,
+    Backspace,
+    PasteCharacterDelay,
+    PasteLineDelay,
+    LogEveryConnection,
+    Font,
+    FontSize,
+    Background,
+    Text,
+    Cursor,
+    /// One of [`Colors::named`].
+    Named(usize),
+}
+
+impl Setting {
+    const MOST: [Self; 25] = [
+        Self::Protocol,
+        Self::Port,
+        Self::User,
+        Self::Key,
+        Self::KeyFile,
+        Self::OldAlgorithms,
+        Self::LocalEcho,
+        Self::Enter,
+        Self::BaudRate,
+        Self::DataBits,
+        Self::Parity,
+        Self::StopBits,
+        Self::FlowControl,
+        Self::IdleText,
+        Self::IdleMinutes,
+        Self::TerminalName,
+        Self::Backspace,
+        Self::PasteCharacterDelay,
+        Self::PasteLineDelay,
+        Self::LogEveryConnection,
+        Self::Font,
+        Self::FontSize,
+        Self::Background,
+        Self::Text,
+        Self::Cursor,
+    ];
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        let named = 0..Colors::default().named().len();
+        Self::MOST.into_iter().chain(named.map(Self::Named))
+    }
+}
+
+impl SessionSettings {
+    /// Makes one setting the same as in `other`, also if it isn't set there.
+    pub fn take(&mut self, setting: Setting, other: &Self) {
+        match setting {
+            Setting::Protocol => self.protocol = other.protocol,
+            Setting::Port => self.port = other.port,
+            Setting::User => self.user.clone_from(&other.user),
+            Setting::Key => self.key = other.key,
+            Setting::KeyFile => self.key_file.clone_from(&other.key_file),
+            Setting::OldAlgorithms => self.old_algorithms = other.old_algorithms,
+            Setting::LocalEcho => self.local_echo = other.local_echo,
+            Setting::Enter => self.enter = other.enter,
+            Setting::BaudRate => self.baud_rate = other.baud_rate,
+            Setting::DataBits => self.data_bits = other.data_bits,
+            Setting::Parity => self.parity = other.parity,
+            Setting::StopBits => self.stop_bits = other.stop_bits,
+            Setting::FlowControl => self.flow_control = other.flow_control,
+            Setting::IdleText => self.idle_text.clone_from(&other.idle_text),
+            Setting::IdleMinutes => self.idle_minutes = other.idle_minutes,
+            Setting::TerminalName => self.terminal_name.clone_from(&other.terminal_name),
+            Setting::Backspace => self.backspace = other.backspace,
+            Setting::PasteCharacterDelay => {
+                self.paste_character_delay_ms = other.paste_character_delay_ms
+            }
+            Setting::PasteLineDelay => self.paste_line_delay_ms = other.paste_line_delay_ms,
+            Setting::LogEveryConnection => self.log_every_connection = other.log_every_connection,
+            Setting::Font => self.font.clone_from(&other.font),
+            Setting::FontSize => self.font_size = other.font_size,
+            Setting::Background => self.colors.background = other.colors.background,
+            Setting::Text => self.colors.text = other.colors.text,
+            Setting::Cursor => self.colors.cursor = other.colors.cursor,
+            Setting::Named(index) => {
+                *self.colors.named_mut()[index] = other.colors.named()[index];
+            }
+        }
+    }
+
+    pub fn has(&self, setting: Setting) -> bool {
+        !self.same(setting, &Self::default())
+    }
+
+    /// Whether both have the same value for a setting, or both have none.
+    pub fn same(&self, setting: Setting, other: &Self) -> bool {
+        let only = |settings| {
+            let mut only = Self::default();
+            only.take(setting, settings);
+            only
+        };
+        only(self) == only(other)
+    }
+
+    /// The ones that are set.
+    pub fn chosen(&self) -> impl Iterator<Item = Setting> + use<'_> {
+        Setting::all().filter(|setting| self.has(*setting))
+    }
+
+    /// These settings, with the ones that `other` has in their place.
+    pub fn with(mut self, other: &Self) -> Self {
+        for setting in other.chosen() {
+            self.take(setting, other);
+        }
+        self
+    }
+}
+
+impl Settings {
+    /// What `settings.toml` has for the same things. Serial connections have their own delays there.
+    pub fn for_sessions(&self, serial: bool) -> SessionSettings {
+        let (terminal, paste) = (&self.terminal, &self.paste);
+        let (character, line) = match serial {
+            true => (paste.serial_character_delay_ms, paste.serial_line_delay_ms),
+            false => (paste.character_delay_ms, paste.line_delay_ms),
+        };
+        SessionSettings {
+            terminal_name: Some(terminal.name.clone()),
+            backspace: Some(self.keys.backspace),
+            paste_character_delay_ms: Some(character),
+            paste_line_delay_ms: Some(line),
+            log_every_connection: Some(self.log.every_connection),
+            font: Some(terminal.font.clone()),
+            font_size: Some(terminal.font_size),
+            colors: terminal.colors.clone(),
+            ..SessionSettings::default()
+        }
+    }
+
+    /// The settings for one session: these, with what the session and its folders set in their place.
+    pub fn with(&self, session: &SessionSettings) -> Self {
+        fn put<T: Clone>(place: &mut T, value: &Option<T>) {
+            if let Some(value) = value {
+                *place = value.clone();
+            }
+        }
+        let mut settings = self.clone();
+        let (terminal, paste) = (&mut settings.terminal, &mut settings.paste);
+        put(&mut terminal.name, &session.terminal_name);
+        put(&mut terminal.font, &session.font);
+        put(&mut terminal.font_size, &session.font_size);
+        put(&mut settings.keys.backspace, &session.backspace);
+        put(
+            &mut paste.character_delay_ms,
+            &session.paste_character_delay_ms,
+        );
+        put(
+            &mut paste.serial_character_delay_ms,
+            &session.paste_character_delay_ms,
+        );
+        put(&mut paste.line_delay_ms, &session.paste_line_delay_ms);
+        put(
+            &mut paste.serial_line_delay_ms,
+            &session.paste_line_delay_ms,
+        );
+        put(
+            &mut settings.log.every_connection,
+            &session.log_every_connection,
+        );
+        let colors = SessionSettings {
+            colors: std::mem::take(&mut terminal.colors),
+            ..SessionSettings::default()
+        };
+        terminal.colors = colors.with(session).colors;
+        settings
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    Telnet,
+    Serial,
+}
+
+/// Where the key for an SSH login comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyFrom {
+    #[default]
+    Agent,
+    File,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Echo {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// What the Enter key sends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnterKey {
+    #[default]
+    Cr,
+    Crlf,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParityBit {
+    #[default]
+    None,
+    Even,
+    Odd,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flow {
+    #[default]
+    None,
+    Hardware,
+    Software,
+}
+
+fn limited<'de, D, T>(
+    value: D,
+    fits: impl Fn(&T) -> bool,
+    what: &str,
+) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    (T::deserialize(value).ok().filter(fits))
+        .map(Some)
+        .ok_or_else(|| de::Error::custom(what))
+}
+
+fn port_number<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u16>, D::Error> {
+    limited(
+        value,
+        |port| *port != 0,
+        "port must be a number from 1 to 65535",
+    )
+}
+
+fn speed<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
+    limited(
+        value,
+        |baud| *baud >= 50,
+        "baud_rate must be a number, such as 9600",
+    )
+}
+
+fn data_bits<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u8>, D::Error> {
+    limited(
+        value,
+        |bits| (5..=8).contains(bits),
+        "data_bits must be 5, 6, 7 or 8",
+    )
+}
+
+fn stop_bits<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u8>, D::Error> {
+    limited(
+        value,
+        |bits| (1..=2).contains(bits),
+        "stop_bits must be 1 or 2",
+    )
+}
+
+fn idle_minutes<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
+    let what = "idle_minutes must be a number from 1 to 1440";
+    limited(value, |minutes| (1..=1440).contains(minutes), what)
+}
+
+fn terminal_name<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    crate::terminal_name(value).map(Some)
+}
+
+fn delay<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u64>, D::Error> {
+    crate::delay(value).map(Some)
+}
+
+fn font_size<'de, D: Deserializer<'de>>(value: D) -> Result<Option<f32>, D::Error> {
+    crate::font_size(value).map(Some)
+}
+
+/// Without this, 12.3 is written as 12.300000190734863.
+fn short_number<S: Serializer>(value: &Option<f32>, serializer: S) -> Result<S::Ok, S::Error> {
+    let short = value.and_then(|value| value.to_string().parse::<f64>().ok());
+    short.serialize(serializer)
+}

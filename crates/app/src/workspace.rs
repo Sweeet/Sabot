@@ -180,12 +180,13 @@ struct DraggedTab {
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = cx.global::<Preferences>().terminal();
         div()
             .px_3()
             .py_1()
             .text_size(TEXT_SIZE)
-            .text_color(theme::text_on_terminal(cx))
-            .bg(theme::terminal_background(cx))
+            .text_color(theme::text_on_terminal(terminal, cx))
+            .bg(theme::terminal_background(terminal))
             .border_1()
             .border_color(cx.theme().border)
             .child(self.name.clone())
@@ -257,15 +258,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
-        let grid = match self.active_view() {
-            Some(view) => view.read(cx).grid(window, cx),
-            None => {
-                let mut area = window.viewport_size();
-                area.width -= STRIP_WIDTH + self.shown_sidebar(window, cx).unwrap_or_default();
-                area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
-                grid_size(area, window, cx)
-            }
-        };
+        let own = saved.map(|saved| cx.global::<Saved>().sessions().settings_of(saved));
+        let settings = (cx.global::<Preferences>()).for_session(&own.unwrap_or_default());
+        let area = self.active_view().and_then(|view| view.read(cx).area(cx));
+        let area = area.unwrap_or_else(|| {
+            let mut area = window.viewport_size();
+            area.width -= STRIP_WIDTH + self.shown_sidebar(window, cx).unwrap_or_default();
+            area.height -= TITLE_BAR_HEIGHT + TAB_BAR_HEIGHT;
+            area
+        });
+        let grid = grid_size(area, &settings, window, cx);
         self.hide_active(window, cx);
         let view = SessionView::open(connection, idle_text, saved, grid, window, cx)?;
         let changes = cx.observe(&view, |_, _, cx| cx.notify());
@@ -284,10 +286,11 @@ impl Workspace {
         let Some(session) = sessions.session(id) else {
             return;
         };
-        let opened = Connection::from_saved(session).and_then(|(connection, idle_text)| {
-            self.open_tab(connection, idle_text, Some(session), window, cx)
-                .map_err(|error| error.to_string())
-        });
+        let opened =
+            Connection::from_saved(session, &sessions).and_then(|(connection, idle_text)| {
+                self.open_tab(connection, idle_text, Some(session), window, cx)
+                    .map_err(|error| error.to_string())
+            });
         match opened {
             Ok(()) => {
                 self.quick_connect = None;
@@ -688,6 +691,9 @@ impl Workspace {
                 .text_color(theme::YELLOW)
         });
         let menu_view = self.tabs[index].view.downgrade();
+        let terminal = &view.settings(cx).terminal;
+        let on_terminal = theme::text_on_terminal(terminal, cx);
+        let background = theme::terminal_background(terminal);
         let theme = cx.theme();
         let (text, quiet, accent) = (theme.foreground, theme.muted_foreground, theme.ring);
         let stands_out = active || matches!(status, TabStatus::NewOutput | TabStatus::NeedsAnswer);
@@ -699,7 +705,7 @@ impl Workspace {
             .icon(
                 Icon::new(IconName::Close)
                     .size(px(12.))
-                    .when(active, |icon| icon.text_color(theme::text_on_terminal(cx))),
+                    .when(active, |icon| icon.text_color(on_terminal)),
             )
             .ghost()
             .size(px(18.))
@@ -729,13 +735,13 @@ impl Workspace {
             .border_r_1()
             .border_color(cx.theme().border)
             .text_color(match (active, stands_out) {
-                (true, _) => theme::text_on_terminal(cx),
+                (true, _) => on_terminal,
                 (false, true) => text,
                 (false, false) => quiet,
             })
             .map(|tab| {
                 if active {
-                    tab.bg(theme::terminal_background(cx)).child(
+                    tab.bg(background).child(
                         div()
                             .absolute()
                             .top_0()
@@ -839,6 +845,7 @@ impl Workspace {
     }
 
     fn nothing_open(&self, cx: &mut Context<Self>) -> AnyElement {
+        let terminal = cx.global::<Preferences>().terminal();
         div()
             .size_full()
             .flex()
@@ -846,7 +853,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_color(theme::text_on_terminal(cx).opacity(0.7))
+            .text_color(theme::text_on_terminal(terminal, cx).opacity(0.7))
             .child("Nothing is open")
             .child(format!("{QUICK_CONNECT_LABEL} opens Quick Connect"))
             .into_any_element()
@@ -919,6 +926,11 @@ impl Render for Workspace {
             None if self.quick_connect.is_some() => div().into_any_element(),
             None => self.nothing_open(cx),
         };
+        // The app's own, with nothing open.
+        let background = theme::terminal_background(match self.active_view() {
+            Some(view) => &view.read(cx).settings(cx).terminal,
+            None => cx.global::<Preferences>().terminal(),
+        });
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
         let panel = (self.settings.as_ref()).map(|(panel, _)| panel.clone().into_any_element());
         let overlay = form.or(panel).map(|overlay| {
@@ -991,13 +1003,7 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .when(!self.tabs.is_empty(), |body| body.child(self.tab_bar(cx)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .bg(theme::terminal_background(cx))
-                                    .child(content),
-                            ),
+                            .child(div().flex_1().min_h_0().bg(background).child(content)),
                     )
                     .children(overlay),
             )
@@ -1282,8 +1288,8 @@ mod tests {
         let columns = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             workspace.update_in(cx, |workspace, window, cx| {
-                let view = workspace.active_view().unwrap().read(cx);
-                view.grid(window, cx).columns
+                let area = workspace.active_view().unwrap().read(cx).area(cx);
+                grid_size(area.unwrap(), &Default::default(), window, cx).columns
             })
         };
         let normal = columns(cx);
