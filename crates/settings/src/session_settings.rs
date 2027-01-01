@@ -154,56 +154,68 @@ impl Setting {
     }
 }
 
+/// Runs `$do` with the field that belongs to a setting, or `$named` with the number of a color.
+macro_rules! with_field {
+    ($setting:expr, $do:ident, $named:expr) => {
+        match $setting {
+            Setting::Protocol => $do!(protocol),
+            Setting::Port => $do!(port),
+            Setting::User => $do!(user),
+            Setting::Key => $do!(key),
+            Setting::KeyFile => $do!(key_file),
+            Setting::OldAlgorithms => $do!(old_algorithms),
+            Setting::LocalEcho => $do!(local_echo),
+            Setting::Enter => $do!(enter),
+            Setting::BaudRate => $do!(baud_rate),
+            Setting::DataBits => $do!(data_bits),
+            Setting::Parity => $do!(parity),
+            Setting::StopBits => $do!(stop_bits),
+            Setting::FlowControl => $do!(flow_control),
+            Setting::IdleText => $do!(idle_text),
+            Setting::IdleMinutes => $do!(idle_minutes),
+            Setting::TerminalName => $do!(terminal_name),
+            Setting::Backspace => $do!(backspace),
+            Setting::PasteCharacterDelay => $do!(paste_character_delay_ms),
+            Setting::PasteLineDelay => $do!(paste_line_delay_ms),
+            Setting::LogEveryConnection => $do!(log_every_connection),
+            Setting::Font => $do!(font),
+            Setting::FontSize => $do!(font_size),
+            Setting::Credential => $do!(credential),
+            Setting::Background => $do!(colors.background),
+            Setting::Text => $do!(colors.text),
+            Setting::Cursor => $do!(colors.cursor),
+            Setting::Named(index) => $named(index),
+        }
+    };
+}
+
 impl SessionSettings {
     /// Makes one setting the same as in `other`, also if it isn't set there.
     pub fn take(&mut self, setting: Setting, other: &Self) {
-        match setting {
-            Setting::Protocol => self.protocol = other.protocol,
-            Setting::Port => self.port = other.port,
-            Setting::User => self.user.clone_from(&other.user),
-            Setting::Key => self.key = other.key,
-            Setting::KeyFile => self.key_file.clone_from(&other.key_file),
-            Setting::OldAlgorithms => self.old_algorithms = other.old_algorithms,
-            Setting::LocalEcho => self.local_echo = other.local_echo,
-            Setting::Enter => self.enter = other.enter,
-            Setting::BaudRate => self.baud_rate = other.baud_rate,
-            Setting::DataBits => self.data_bits = other.data_bits,
-            Setting::Parity => self.parity = other.parity,
-            Setting::StopBits => self.stop_bits = other.stop_bits,
-            Setting::FlowControl => self.flow_control = other.flow_control,
-            Setting::IdleText => self.idle_text.clone_from(&other.idle_text),
-            Setting::IdleMinutes => self.idle_minutes = other.idle_minutes,
-            Setting::TerminalName => self.terminal_name.clone_from(&other.terminal_name),
-            Setting::Backspace => self.backspace = other.backspace,
-            Setting::PasteCharacterDelay => {
-                self.paste_character_delay_ms = other.paste_character_delay_ms
-            }
-            Setting::PasteLineDelay => self.paste_line_delay_ms = other.paste_line_delay_ms,
-            Setting::LogEveryConnection => self.log_every_connection = other.log_every_connection,
-            Setting::Font => self.font.clone_from(&other.font),
-            Setting::FontSize => self.font_size = other.font_size,
-            Setting::Credential => self.credential.clone_from(&other.credential),
-            Setting::Background => self.colors.background = other.colors.background,
-            Setting::Text => self.colors.text = other.colors.text,
-            Setting::Cursor => self.colors.cursor = other.colors.cursor,
-            Setting::Named(index) => {
-                *self.colors.named_mut()[index] = other.colors.named()[index];
-            }
+        macro_rules! take {
+            ($($field:ident).+) => { self.$($field).+.clone_from(&other.$($field).+) };
         }
+        with_field!(setting, take, |index: usize| {
+            *self.colors.named_mut()[index] = other.colors.named()[index];
+        })
     }
 
     pub fn has(&self, setting: Setting) -> bool {
-        !self.same(setting, &Self::default())
+        macro_rules! has {
+            ($($field:ident).+) => { self.$($field).+.is_some() };
+        }
+        with_field!(setting, has, |index: usize| self.colors.named()[index]
+            .is_some())
     }
 
     /// Whether both have the same value for a setting, or both have none.
     pub fn same(&self, setting: Setting, other: &Self) -> bool {
-        let only = |settings| {
-            let mut only = Self::default();
-            only.take(setting, settings);
-            only
-        };
-        only(self) == only(other)
+        macro_rules! same {
+            ($($field:ident).+) => { self.$($field).+ == other.$($field).+ };
+        }
+        with_field!(setting, same, |index: usize| {
+            self.colors.named()[index] == other.colors.named()[index]
+        })
     }
 
     /// The ones that are set.

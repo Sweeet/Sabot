@@ -88,7 +88,7 @@ impl Values {
         self.below.clear();
         self.sources.clear();
         self.protocols.clear();
-        let mut effective = vec![];
+        let mut first: Option<SessionSettings> = None;
         for entry in &self.entries {
             let mut own = entry.own.clone();
             for setting in &self.touched {
@@ -104,21 +104,23 @@ impl Values {
             self.own.extend(own.chosen());
             self.below.extend(from.from.keys());
             let usual = &self.usual[usize::from(protocol != Protocol::Serial)];
-            effective.push(usual.clone().with(&from.settings).with(&own));
-        }
-        // The protocols keep one order, whichever session comes first.
-        self.protocols.sort_by_key(|protocol| *protocol as u8);
-        let Some(first) = effective.first() else {
-            return;
-        };
-        self.shown = first.clone();
-        for other in effective.iter().filter(|other| *other != first) {
+            let counts = usual.clone().with(&from.settings).with(&own);
+            let Some(first) = &first else {
+                first = Some(counts);
+                continue;
+            };
             for setting in Setting::all() {
-                if !self.several.contains(&setting) && !other.same(setting, first) {
+                if !counts.same(setting, first) {
                     self.several.insert(setting);
                 }
             }
         }
+        // The protocols keep one order, whichever session comes first.
+        self.protocols.sort_by_key(|protocol| *protocol as u8);
+        let Some(first) = first else {
+            return;
+        };
+        self.shown = first;
         for setting in &self.several {
             self.shown.take(*setting, &SessionSettings::default());
         }
