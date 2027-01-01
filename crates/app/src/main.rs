@@ -21,6 +21,7 @@ mod icons;
 mod import_panel;
 mod jump_picker;
 mod keys;
+mod layouts_panel;
 mod logins;
 mod logon;
 mod mark;
@@ -62,7 +63,8 @@ use gpui::{App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowOptions, 
 
 use connection::{Connection, USAGE};
 use saved::Saved;
-use workspace::Workspace;
+use settings::SavedWindow;
+use workspace::{Workspace, reopen};
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -97,12 +99,32 @@ fn main() -> ExitCode {
             workspace::init(cx);
             // Closing the window ends the sessions, and their logs still need a moment.
             cx.on_app_quit(|_| engine::logs_finished()).detach();
+            cx.on_app_quit(|cx| {
+                workspace::reopen::remember_all(cx);
+                window_state::write_now(cx)
+            })
+            .detach();
             cx.spawn(async move |cx| {
                 preferences::load(cx).await;
                 window_state::load(cx).await;
                 saved::load(cx).await;
                 logins::load(cx).await;
-                cx.update(|cx| open_window(connection, smoke_test, cx));
+                cx.update(|cx| {
+                    // What was open last time stays for a start without a command, and for when a
+                    // mistake in the sessions file is corrected.
+                    let cannot_reopen = cx.global::<Saved>().problem().is_some();
+                    if connection.is_some() || smoke_test || cannot_reopen {
+                        open_window(connection, smoke_test, None, cx);
+                        return;
+                    }
+                    let windows = reopen::windows_to_reopen(cx);
+                    if windows.is_empty() {
+                        open_window(None, false, None, cx);
+                    }
+                    for window in windows {
+                        open_window(None, false, Some(window), cx);
+                    }
+                });
             })
             .detach();
         });
@@ -114,12 +136,24 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-pub fn open_window(connection: Option<Connection>, smoke_test: bool, cx: &mut App) {
+/// `again` is one that was open before.
+pub fn open_window(
+    connection: Option<Connection>,
+    smoke_test: bool,
+    again: Option<SavedWindow>,
+    cx: &mut App,
+) {
     let mut bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
     // Another window must not hide the ones there are.
     bounds.origin += point(px(30.), px(30.)) * (cx.windows().len() % 8) as f32;
+    let bounds = WindowBounds::Windowed(bounds);
+    let bounds = (again.as_ref())
+        .and_then(|again| reopen::window_bounds(again, cx))
+        .unwrap_or(bounds);
+    let tabs = again.map(|again| again.tabs);
+    let tabs = tabs.filter(|tabs| !tabs.all_tabs().is_empty());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
         window_min_size: Some(size(px(560.), px(300.))),
         ..workspace::window_options()
     };
@@ -136,6 +170,7 @@ pub fn open_window(connection: Option<Connection>, smoke_test: bool, cx: &mut Ap
                         exit(1);
                     }
                 }
+                None if let Some(tabs) = &tabs => workspace.arrange(tabs, window, cx),
                 // With sessions to choose from, a form would be in the way.
                 None if cx.global::<Saved>().sessions().sessions.is_empty() => {
                     workspace.toggle_quick_connect(window, cx);

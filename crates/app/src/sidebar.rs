@@ -1,8 +1,9 @@
-//! The sidebar's sections, such as Sessions. Each folds away by a click on its heading.
+//! The panels around the terminals, such as Sessions. Each folds away by a click on its heading.
+//! `workspace/panels.rs` puts them at the edges of the window.
 
 use gpui::{
-    AnyElement, AnyView, App, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, AnyView, App, Div, FontWeight, InteractiveElement as _, MouseButton,
+    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
@@ -10,16 +11,12 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
 };
 
-use crate::theme::{self, TEXT_SIZE};
+use crate::findable::Findable as _;
 use crate::window_state;
 
-const HEADER_HEIGHT: Pixels = px(24.);
-/// Of the open sections that aren't tall, except the first, which takes what is left.
-const OTHER_SECTIONS_HEIGHT: Pixels = px(200.);
-
+pub const HEADER_HEIGHT: Pixels = px(24.);
+/// Its heading is in the list in `workspace/panels.rs`. The window's state knows it by that.
 pub struct Section {
-    /// The heading. The window's state knows the section by it too.
-    pub name: &'static str,
     /// On the right of the heading while the section is open. Make them with [`header_button`].
     pub buttons: Vec<AnyElement>,
     pub body: AnyView,
@@ -27,66 +24,40 @@ pub struct Section {
     pub tall: bool,
 }
 
-/// In the order from top to bottom. The first open one and the tall ones share the free height, so
-/// that folded ones end up below them.
-pub fn sidebar(sections: Vec<Section>, cx: &App) -> Div {
-    let is_open = |section: &Section| is_open(section.name, cx);
-    let first = sections.iter().position(is_open);
-    let sections = sections.into_iter().enumerate().map(|(place, section)| {
-        let (open, tall) = (is_open(&section), section.tall);
-        let body = open.then(|| div().flex_1().min_h_0().child(section.body));
-        let header = header(section.name, open, section.buttons, cx);
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .map(|element| match open {
-                true if tall || Some(place) == first => element.flex_1().min_h_0(),
-                true => element.flex_none().h(OTHER_SECTIONS_HEIGHT),
-                false => element.flex_none(),
-            })
-            .when(place > 0, |element| {
-                element.border_t_1().border_color(cx.theme().border)
-            })
-            .child(header)
-            .children(body)
-            .into_any_element()
-    });
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .justify_end()
-        .bg(theme::SIDEBAR)
-        .text_size(TEXT_SIZE)
-        .children(sections)
-}
-
 pub fn is_open(name: &str, cx: &App) -> bool {
-    let open = &window_state::get(cx).open_sections;
+    let open = &window_state::get(cx).panels.open;
     open.iter().any(|open| open == name)
 }
 
 pub fn set_open(name: &'static str, open: bool, cx: &mut App) {
     window_state::change(
         |state| {
-            state.open_sections.retain(|open| open != name);
+            state.panels.open.retain(|open| open != name);
             if open {
-                state.open_sections.push(name.into());
+                state.panels.open.push(name.into());
             }
         },
         cx,
     );
 }
 
-fn header(name: &'static str, open: bool, buttons: Vec<AnyElement>, cx: &App) -> Div {
+/// `heading` adds to the part that folds the section.
+pub fn header(
+    name: &'static str,
+    open: bool,
+    buttons: Vec<AnyElement>,
+    heading: impl FnOnce(Stateful<Div>) -> AnyElement,
+    cx: &App,
+) -> Div {
     let arrow = match open {
         true => IconName::ChevronDown,
         false => IconName::ChevronRight,
     };
     let quiet = cx.theme().muted_foreground;
-    let heading = div()
+    let folds = div()
         .id(name)
+        .relative()
+        .findable(|| format!("heading {name}"))
         .flex()
         .flex_1()
         .min_w_0()
@@ -107,7 +78,7 @@ fn header(name: &'static str, open: bool, buttons: Vec<AnyElement>, cx: &App) ->
         .text_size(px(11.5))
         // A press would otherwise take the keyboard from the terminal.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(heading)
+        .child(heading(folds))
         .when(open, |header| header.children(buttons))
 }
 

@@ -1,7 +1,7 @@
 //! What a tab is opened with.
 
-use engine::IdleText;
-use settings::{Credentials, SavedSession, SessionSettings, Sessions};
+use engine::{IdleText, LocalShell, ShellNamed};
+use settings::{Credentials, SavedSession, SavedTab, SessionSettings, Sessions};
 
 use crate::connection::{AddressParts, Connection, Settings};
 
@@ -15,6 +15,8 @@ pub struct Opening {
     /// Nobody has chosen the saved login for this address yet, so the user says whether it may go
     /// there.
     pub asks_first: bool,
+    /// Don't connect until the user says so.
+    pub waits: bool,
 }
 
 impl Opening {
@@ -26,6 +28,7 @@ impl Opening {
             settings: SessionSettings::default(),
             saved: None,
             asks_first: false,
+            waits: false,
         }
     }
 
@@ -37,6 +40,7 @@ impl Opening {
             settings: all.settings_of(session),
             saved: Some(session.clone()),
             asks_first: false,
+            waits: false,
         })
     }
 
@@ -66,6 +70,37 @@ impl Opening {
             settings,
             saved: None,
             asks_first: true,
+            waits: false,
+        })
+    }
+}
+
+impl Opening {
+    /// A tab that was open before.
+    pub fn again(
+        tab: &SavedTab,
+        all: &Sessions,
+        credentials: &Credentials,
+    ) -> Result<Self, String> {
+        let opening = if let Some(id) = &tab.session {
+            let session = all.session(id).ok_or("The session was deleted.")?;
+            Self::saved(session, all)?
+        } else if let Some(address) = &tab.address {
+            Self::unsaved(tab.settings.clone(), address, all, credentials)?
+        } else if let Some(name) = &tab.shell {
+            Self::plain(Connection::ShellNamed(ShellNamed(name.clone())), None)
+        } else {
+            let mut program = tab.program.iter().cloned();
+            let shell = LocalShell {
+                program: program.next(),
+                args: program.collect(),
+                login: false,
+            };
+            Self::plain(Connection::LocalShell(shell), None)
+        };
+        Ok(Self {
+            waits: tab.waits,
+            ..opening
         })
     }
 }

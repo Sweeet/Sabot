@@ -98,6 +98,8 @@ pub enum CloseReason {
     HostKeyChanged(Box<HostKeyChange>),
     /// Our side closed it.
     Requested,
+    /// Nobody has asked for a connection yet.
+    NotStarted,
 }
 
 /// What the session sends to the device, in order.
@@ -151,6 +153,16 @@ pub trait Transport: Send + 'static {
     /// Starts connecting and returns at once. Everything after that, including a failure to
     /// connect, is reported through `link.events`.
     fn start(self: Box<Self>, link: Link);
+}
+
+/// Connects to nothing, for a session that waits until somebody wants a connection.
+pub struct Unconnected;
+
+impl Transport for Unconnected {
+    fn start(self: Box<Self>, link: Link) {
+        // The queue is still empty, so there is room.
+        let _ = link.events.try_send(Event::Closed(CloseReason::NotStarted));
+    }
 }
 
 impl Transport for Box<dyn Transport> {

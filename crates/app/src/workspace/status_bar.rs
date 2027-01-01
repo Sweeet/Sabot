@@ -6,12 +6,17 @@ use gpui::{
     Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon,
+    button::{Button, ButtonVariants as _},
+};
 
 use super::actions::{AppAction, Tabs};
 use super::{Workspace, keeps_the_keyboard};
 use crate::findable::Findable as _;
 use crate::session_view::{SessionView, TabStatus};
+use crate::window_state;
 
 pub const HEIGHT: Pixels = px(20.);
 const SECOND: Duration = Duration::from_secs(1);
@@ -92,7 +97,27 @@ impl Workspace {
                 .whitespace_nowrap()
                 .overflow_hidden()
         };
+        let locked = window_state::get(cx).locked;
+        let (icon, tip) = match locked {
+            true => (IconName::Lock, "The layout is locked. Click to unlock it"),
+            false => (
+                IconName::LockOpen,
+                "Lock the layout, so that nothing moves by accident",
+            ),
+        };
+        let lock = Button::new("lock-layout")
+            .icon(Icon::new(icon).size(px(11.)))
+            .ghost()
+            .size(px(18.))
+            .tab_stop(false)
+            .tooltip(tip)
+            .accessibility_label(AppAction::LockLayout.name())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(AppAction::LockLayout, None, window, cx);
+            }));
         let left = side()
+            .items_center()
+            .child(lock)
             .children(state)
             .children(self.dropped(cx))
             .child(self.saver.clone());

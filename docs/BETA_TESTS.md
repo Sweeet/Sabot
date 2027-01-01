@@ -164,7 +164,11 @@ Joe tests on Windows. These fill the biggest gaps:
 | 730 | Drag files and a folder from your desktop onto the file list, onto a folder in it, and right after typing in the terminal | They are uploaded to where you dropped them | 3.5 |
 | 731 | Choose "Files only" in a session or template, connect to a server, and download and upload something | The tab shows the files, and no terminal | 3.5 |
 | 732 | Open the Files section with an old device, and then go on working in its terminal | The section shows its files, or says that there are none. The terminal isn't disturbed | 3.5 |
-| 708 | Arrange panels, lock them and restart the app | The layout and tabs come back | 3.8 |
+| 708 | Drag the headings of some panels to the left, to the right and below the terminals, and split the tabs. Close the app and start it again | The window, panels, splits and tabs come back, and the tabs connect | 3.8 |
+| 755 | With several tabs connected, restart the computer without closing the app first. Then start the app | The same tabs come back. One that you had disconnected yourself stays disconnected | 3.8 |
+| 756 | Put windows on two screens, also with different scaling, and restart the app. Then unplug one screen and restart it again | Each window comes back where it was. Without its screen, it still comes back where you can reach it | 3.8 |
+| 757 | Lock the layout with the padlock at the bottom left, and work for a day. Try to drag tabs, panels and the lines between them | Nothing moves, and selecting text in the terminal still works | 3.8 |
+| 758 | Save two layouts under View > Layouts, and switch between them while devices are connected | Devices that are in both stay connected. You are asked before others are closed | 3.8 |
 | 722 | In the settings, change the log name, for example to `{address}/{date} {time}`, and turn on the time on each line. Log a session | The file is where the name says, and each line starts with the right time | 2.10 |
 | 723 | Save the output of one tab on each system you have, also with vim or a menu open in it | The system's own dialog opens, and the file has everything from before the program was opened | 2.10 |
 | 709 | Do a normal day's work with highlighting and logging on | Report anything that feels slow, and where. Task 3.11 does the measuring | 3.11 |

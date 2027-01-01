@@ -22,7 +22,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::{Mark, SavedForward, SavedSession, SecretKind, SessionSettings, Settings};
+use settings::{Mark, SavedForward, SavedSession, SavedTab, SecretKind, SessionSettings, Settings};
 
 use crate::connection::Connection;
 use crate::connection_log;
@@ -63,6 +63,8 @@ pub struct SessionView {
     name: String,
     /// The user gave this tab another name.
     renamed: bool,
+    /// It was opened without connecting, and nobody has asked for that yet.
+    waits: bool,
     session: Session,
     terminal: Entity<TerminalView>,
     /// The device's files, if it is an SSH connection. Without a terminal, they fill the tab.
@@ -207,7 +209,7 @@ impl SessionView {
         let settings = cx.global::<Preferences>().for_session(own);
         connection.set_terminal_name(&settings.terminal.name);
         use_credential(connection, cx);
-        let session = connection.open(size)?;
+        let session = connection.open(size, opening.waits)?;
         session.set_idle_text(opening.idle_text.clone());
         let id = opening.saved.as_ref().map(|saved| &*saved.id);
         session.set_logon(logon_steps(connection, id, own, cx));
@@ -233,6 +235,7 @@ impl SessionView {
             settings: own,
             saved,
             asks_first,
+            waits,
         } = opening;
         let (saved, name) = match saved {
             Some(saved) => (Some(saved.id), saved.name),
@@ -282,7 +285,7 @@ impl SessionView {
             .detach();
         }
         let logs = terminal.read(cx).settings().log.every_connection && !files_only;
-        if logs {
+        if logs && !waits {
             start_log(
                 &session,
                 labels(&connection, &name, saved.as_deref(), cx),
@@ -299,6 +302,7 @@ impl SessionView {
             asks_first,
             name,
             renamed: false,
+            waits,
             files,
             logs,
             log_status: None,
@@ -415,6 +419,56 @@ impl SessionView {
             asks_first: self.asks_first,
             ..opening
         })
+    }
+
+    /// What opens this tab again later. A connection that was lost is one to make again, and one
+    /// that the user or the device ended, or that was refused, isn't.
+    pub fn to_saved(&self, cx: &App) -> SavedTab {
+        let connects = match &*self.status {
+            _ if self.waits => false,
+            Status::Connecting | Status::Open => true,
+            Status::Closed(CloseReason::Lost(_)) => true,
+            Status::Closed(_) => self.is_waiting(),
+        };
+        let tab = SavedTab {
+            name: self.name.clone(),
+            renamed: self.renamed,
+            waits: !connects,
+            ..SavedTab::default()
+        };
+        if self.is_saved(cx) {
+            return SavedTab {
+                session: self.saved.clone(),
+                ..tab
+            };
+        }
+        match &self.connection {
+            Connection::LocalShell(shell) => SavedTab {
+                program: (shell.program.iter().chain(&shell.args)).cloned().collect(),
+                ..tab
+            },
+            Connection::ShellNamed(shell) => SavedTab {
+                shell: Some(shell.0.clone()),
+                ..tab
+            },
+            connection => {
+                let mut settings = match self.own == SessionSettings::default() {
+                    true => connection.chosen(),
+                    false => self.own.clone(),
+                };
+                let address = connection.address().unwrap_or_default();
+                // The address has these, so that two tabs to one device look the same.
+                settings.port = None;
+                if address.contains('@') {
+                    settings.user = None;
+                }
+                SavedTab {
+                    address: Some(address),
+                    settings,
+                    ..tab
+                }
+            }
+        }
     }
 
     /// Whether it could ever forward a port.
@@ -1324,6 +1378,7 @@ impl SessionView {
 
     fn start_connection(&mut self, by_itself: bool, cx: &mut Context<Self>) {
         self.reconnect.started(by_itself);
+        self.waits = false;
         self.forgetting = Forgetting::NotAsked;
         // It may have been edited. If it can't be used now, the old one still can.
         let all = cx.global::<Saved>().sessions();
@@ -1377,8 +1432,11 @@ impl SessionView {
     }
 
     fn connect_again_button(&self, cx: &mut Context<Self>) -> Button {
-        small_button("reconnect", "Reconnect")
-            .on_click(cx.listener(|this, _, window, cx| this.connect_again(window, cx)))
+        small_button(
+            "reconnect",
+            if self.waits { "Connect" } else { "Reconnect" },
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.connect_again(window, cx)))
     }
 
     fn strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1745,6 +1803,7 @@ fn closed_message(reason: &CloseReason) -> String {
         CloseReason::Ended => "The device closed the connection.".into(),
         CloseReason::Failed(reason) | CloseReason::Lost(reason) => reason.clone(),
         CloseReason::Requested => "The session is closed.".into(),
+        CloseReason::NotStarted => "Not connected yet.".into(),
         CloseReason::HostKeyChanged(_) => "The device's key has changed.".into(),
     }
 }

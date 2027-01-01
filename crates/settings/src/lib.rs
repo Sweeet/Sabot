@@ -8,6 +8,7 @@ mod file;
 mod forward;
 mod highlights;
 mod import;
+mod layout;
 mod logon;
 mod session_settings;
 mod sessions;
@@ -25,6 +26,7 @@ pub use file::{SettingsFile, TEMPLATE};
 pub use forward::SavedForward;
 pub use highlights::{Find, Highlight, HighlightColor, Highlights, STARTER_LISTS};
 pub use import::{Added, Asked, Column, Columns, Destination, Found, Import, Table};
+pub use layout::{Edge, LayoutsFile, Pane, Panels, SavedLayout, SavedTab, SavedWindow, Side};
 pub use logon::SavedStep;
 pub use session_settings::{
     Echo, EnterKey, Flow, KeyFrom, Mark, ParityBit, Protocol, SessionSettings, Setting,
@@ -64,6 +66,7 @@ pub struct Settings {
     pub highlights: Highlights,
     pub web: Web,
     pub files: Files,
+    pub start: Start,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -213,6 +216,25 @@ impl Default for Log {
 pub struct Files {
     /// Empty for the usual one.
     pub download_folder: String,
+}
+
+/// What happens when the app starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Start {
+    pub tabs: TabsAtStart,
+}
+
+/// What to do with the tabs that were open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabsAtStart {
+    /// Open them, and connect the ones that were connected.
+    #[default]
+    Connect,
+    /// Open them without connecting any.
+    Show,
+    None,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

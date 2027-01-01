@@ -8,7 +8,8 @@ use std::time::Duration;
 use engine::{
     Agent, DataBits, Enter, FlowControl, IdleText, JumpHost, KnownHosts, LocalEcho, LocalShell,
     LoginKey, Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh, SshAddress,
-    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, create_terminal,
+    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, Unconnected,
+    create_terminal,
 };
 
 use settings::{
@@ -329,8 +330,13 @@ impl Connection {
         }))
     }
 
-    pub fn open(&self, size: Size) -> io::Result<Session> {
-        let session = Session::open(self.transport(), size, create_terminal)?;
+    /// With `waits`, it connects to nothing until [`Connection::open_again`].
+    pub fn open(&self, size: Size, waits: bool) -> io::Result<Session> {
+        let transport = match waits {
+            true => Box::new(Unconnected),
+            false => self.transport(),
+        };
+        let session = Session::open(transport, size, create_terminal)?;
         session.set_local_echo(self.local_echo());
         Ok(session)
     }
@@ -461,6 +467,68 @@ impl Connection {
     pub fn allow_old_algorithms(&mut self) {
         if let Self::Ssh(ssh, _) = self {
             ssh.settings.old_algorithms = true;
+        }
+    }
+
+    /// What was chosen on the command line, as settings that can be kept in a file.
+    pub fn chosen(&self) -> SessionSettings {
+        let yes = |is: bool| is.then_some(true);
+        match self {
+            Self::LocalShell(_) | Self::ShellNamed(_) => SessionSettings::default(),
+            Self::Ssh(ssh, credential) => {
+                let (key, key_file) = match &ssh.settings.key {
+                    LoginKey::Agent => (None, None),
+                    LoginKey::None => (Some(KeyFrom::None), None),
+                    LoginKey::File(path) => {
+                        let path = path.to_string_lossy().into_owned();
+                        (Some(KeyFrom::File), Some(path))
+                    }
+                };
+                SessionSettings {
+                    protocol: Some(SavedProtocol::Ssh),
+                    key,
+                    key_file,
+                    old_algorithms: yes(ssh.settings.old_algorithms),
+                    files_only: yes(ssh.files_only),
+                    credential: credential.clone(),
+                    ..SessionSettings::default()
+                }
+            }
+            Self::Telnet(telnet, echo) => SessionSettings {
+                protocol: Some(SavedProtocol::Telnet),
+                local_echo: match echo {
+                    LocalEcho::Auto => None,
+                    LocalEcho::On => Some(Echo::On),
+                    LocalEcho::Off => Some(Echo::Off),
+                },
+                enter: (telnet.enter == Enter::WithLineFeed).then_some(EnterKey::Crlf),
+                ..SessionSettings::default()
+            },
+            Self::Serial(Serial { settings, .. }) => SessionSettings {
+                protocol: Some(SavedProtocol::Serial),
+                baud_rate: Some(settings.baud_rate),
+                data_bits: Some(match settings.data_bits {
+                    DataBits::Five => 5,
+                    DataBits::Six => 6,
+                    DataBits::Seven => 7,
+                    DataBits::Eight => 8,
+                }),
+                parity: Some(match settings.parity {
+                    Parity::None => ParityBit::None,
+                    Parity::Even => ParityBit::Even,
+                    Parity::Odd => ParityBit::Odd,
+                }),
+                stop_bits: Some(match settings.stop_bits {
+                    StopBits::One => 1,
+                    StopBits::Two => 2,
+                }),
+                flow_control: Some(match settings.flow_control {
+                    FlowControl::None => Flow::None,
+                    FlowControl::Hardware => Flow::Hardware,
+                    FlowControl::Software => Flow::Software,
+                }),
+                ..SessionSettings::default()
+            },
         }
     }
 
@@ -600,6 +668,22 @@ mod tests {
         let connection = telnet.connect_to("device").unwrap();
         assert_eq!(connection.address().unwrap(), "device:3083");
         assert_eq!(connection.name(), "device");
+    }
+
+    #[test]
+    fn a_command_line_can_be_kept_as_settings() {
+        for line in [
+            "ssh admin@192.0.2.1:2222 old key /keys/lab",
+            "ssh device files nokey",
+            "telnet device:3083 echo crlf",
+            "telnet device",
+            "serial COM3 115200 7E2 software",
+        ] {
+            let before = parse(line).unwrap();
+            let settings = Settings::from(&before.chosen());
+            let after = settings.connect_to(&before.address().unwrap()).unwrap();
+            assert_eq!(format!("{before:?}"), format!("{after:?}"), "{line}");
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@ use crate::preferences::Preferences;
 use crate::quick_connect::small_input;
 use crate::session_view::{SessionView, TabStatus};
 use crate::theme::{self, TEXT_SIZE};
+use crate::window_state;
 
 pub const BAR_HEIGHT: Pixels = px(26.);
 const MAX_TAB_WIDTH: Pixels = px(220.);
@@ -55,11 +56,16 @@ impl DockAreaRenderer for TabGroups {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let theme = cx.theme();
-        let color = match handle.is_active() {
+        let locked = window_state::get(cx).locked;
+        let color = match handle.is_active() && !locked {
             true => theme.ring,
             false => theme.border,
         };
-        Some(div().size_full().bg(color).into_any_element())
+        // The dock's lock doesn't stop this one. It covers what can be grabbed, which is wider than
+        // the line.
+        let lock = locked.then(|| div().absolute().inset_0().occlude().cursor_default());
+        let line = div().size_full().bg(color).children(lock);
+        Some(line.into_any_element())
     }
 }
 
