@@ -190,3 +190,15 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **The preview always shows,** because a file is picked by its name and the wrong one could change a device.
 - **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
 - **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
+
+**35. How the connect bar and auto reconnect work (2027-01-01).** Choices made while building task 2.6, beyond the M2 spec:
+
+- **Ctrl+Shift+O goes to the box in the title bar,** and Ctrl+Shift+K still opens the Quick Connect form. On macOS, they are Cmd+O and Cmd+K.
+- **An address goes before sessions that only contain it.** Otherwise Enter after `192.0.2.1` would open a session for `192.0.2.10`. A session with exactly that address still comes first.
+- **An address is offered with SSH and with Telnet,** because nothing in it says which one the device speaks. Quick Connect takes over what was typed.
+- **Whether a failure may pass is part of the reason that a connection closed.** A device that can't be reached is tried again, and a refused login never is, because that could lock an account.
+- **A try that had to ask something is the last one.** Otherwise a device nobody is watching would get a new login every minute.
+- **The waits start at 5 seconds again only after a connection has lasted a minute,** because some ports let you in and hang up at once.
+- **An SSH device that hangs up without an exit code counts as lost,** as with Telnet. Many devices end a logout and a restart in the same way, and Stop is one click.
+- **A try that starts by itself leaves the keyboard and the scroll position alone.** What you type elsewhere must not land in a password field.
+- **A device that loses power doesn't say goodbye,** so the app notices only when the system gives up on a message that wasn't confirmed. That can take a few minutes.

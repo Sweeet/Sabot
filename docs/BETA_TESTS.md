@@ -125,6 +125,10 @@ Joe tests on Windows. These fill the biggest gaps:
 | 713 | Save a few devices, from + and from Save in Quick Connect. Put them in folders, drag them around, clone one, delete a folder and restart the app | Everything is as you left it, also which folders are open | 2.2 |
 | 714 | While the app runs, change a name in `sessions.toml` in the settings folder and come back. Then make a mistake in the file | The new name shows. The mistake is reported with its line or entry, and the sessions stay as they were | 2.2 |
 | 715 | Save an old device as a session without allowing old algorithms, and connect twice | You are asked only the first time | 2.2 |
+| 717 | In the box in the title bar, type part of a session's name and press Enter. Do the same with the address of a device that isn't saved | Each opens in a new tab, and the first row was always what you meant | 2.6 |
+| 718 | ⚠ Turn on "Reconnect when the connection is lost" for a lab device, connect, and restart the device | The tab counts down, keeps trying and comes back, or stops at the password. Report how long it took to notice, also if you cut the power instead | 2.6 |
+| 719 | Connect to a device without that setting, unplug the network, and choose "Keep trying" once the tab says it closed. Plug it in again after a few minutes | The tab connects again by itself, and Stop ends it | 2.6 |
+| 720 | With the setting on, unplug a USB console cable and plug it in again | The console comes back in the same tab | 2.6 |
 | 703 | Save a password, restart both the app and the computer, and connect | Login works, and the password isn't in any settings file | 2.4 |
 | 704 | Right-click a tab and choose "Start logging". Log in to a device, by TL1 if you have one, and also mistype the password and correct it. Then read the file | Nothing is missing, and no password shows | 1.11 |
 | 712 | In the settings, turn on the session log for every connection, and use the app for a day. Edit long commands, page through output and open vim or a menu | The logs read well, with one for each connection. Full-screen programs are left out | 1.11 |
