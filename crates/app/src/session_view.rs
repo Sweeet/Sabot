@@ -12,8 +12,9 @@ use engine::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
-    div, prelude::FluentBuilder as _, px, relative,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    PathPromptOptions, Render, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 use gpui_kit::base::dock::{Panel, PanelEvent};
 use gpui_kit::component::{
@@ -27,17 +28,20 @@ use crate::connection_log;
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
 use crate::panel::{key_line, panel, small_button, strip};
-use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent};
+use crate::paste::{self, Clipboard, PasteForm, PasteFormEvent, Source};
 use crate::preferences::Preferences;
 use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
 use crate::saved::{self, Saved};
 use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
+use crate::text_file::{self, TextFile};
 use crate::theme::FONT;
 
 pub struct SessionView {
-    /// Around everything in here.
+    /// The dock's, which has the tab bar in it too. It passes the keyboard on to the terminal.
     focus: FocusHandle,
+    /// Around everything in here.
+    inside: FocusHandle,
     connection: Connection,
     idle_text: Option<IdleText>,
     /// The ID of the saved session that it was opened from.
@@ -57,6 +61,8 @@ pub struct SessionView {
     /// Chosen in the preview for this tab. Otherwise the settings have them.
     paste_delays: Option<PasteDelays>,
     pasting: Option<Arc<PasteProgress>>,
+    /// Why a text file wasn't sent.
+    file_problem: Option<String>,
     /// Each connection gets a log.
     logs: bool,
     log_status: Option<Arc<LogStatus>>,
@@ -158,8 +164,8 @@ impl SessionView {
             })
             .detach();
         }
-        let focus = cx.focus_handle();
-        cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(Used))
+        let (focus, inside) = (cx.focus_handle(), cx.focus_handle());
+        cx.on_focus_in(&inside, window, |_, _, cx| cx.emit(Used))
             .detach();
         // The dock knows only this one.
         cx.on_focus(&focus, window, Self::focus_terminal).detach();
@@ -177,6 +183,7 @@ impl SessionView {
         let opened_at = (*session.status() == Status::Open).then(Instant::now);
         Self {
             focus,
+            inside,
             idle_text: None,
             saved,
             name,
@@ -191,6 +198,7 @@ impl SessionView {
             find: None,
             pattern: Pattern::default(),
             pasting: None,
+            file_problem: None,
             connection,
             session,
             terminal,
@@ -274,11 +282,6 @@ impl SessionView {
 
     pub fn grid_now(&self) -> Size {
         self.session.screen().size
-    }
-
-    /// Whether there is anything to log.
-    pub fn can_log(&self) -> bool {
-        self.is_open()
     }
 
     /// Hangs up. The tab stays.
@@ -377,7 +380,7 @@ impl SessionView {
         self.in_use = true;
         let focused = self.focused.take();
         // A click has already put the keyboard where it belongs.
-        if !self.focus.contains_focused(window, cx) {
+        if !self.inside.contains_focused(window, cx) {
             match focused {
                 Some(focused) => focused.focus(window, cx),
                 None => {
@@ -395,7 +398,7 @@ impl SessionView {
     pub fn leave(&mut self, window: &Window, cx: &App) {
         if std::mem::take(&mut self.in_use) {
             let focused = window.focused(cx);
-            self.focused = focused.filter(|focused| self.focus.contains(focused, window));
+            self.focused = focused.filter(|focused| self.inside.contains(focused, window));
         }
     }
 
@@ -452,15 +455,73 @@ impl SessionView {
             self.send_paste(text, cx);
             return;
         }
+        self.preview(Source::Clipboard, text, window, cx);
+    }
+
+    /// Lets the user pick a text file, and shows it before it is typed.
+    pub fn choose_text_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_problem = None;
+        cx.notify();
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let file = match chosen.await {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let reading = async move { text_file::read(&path) };
+                    cx.background_executor().spawn(reading).await
+                }
+                // Some Linux desktops have none.
+                Ok(Err(_)) => Err("No file picker opened. Paste the text instead.".into()),
+                // Nothing was chosen, or the window is closing.
+                Ok(Ok(None)) | Err(_) => return,
+            };
+            // This fails when the tab has closed.
+            let _ = this.update_in(cx, |this, window, cx| match file {
+                // Its text has nowhere to go if the session closed meanwhile.
+                Ok(_) if *this.session.status() != Status::Open => {}
+                Ok(TextFile { name, text }) => {
+                    this.preview(Source::File(name), &text, window, cx);
+                }
+                Err(problem) => {
+                    this.file_problem = Some(problem);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows text that is sent when the user says so.
+    fn preview(&mut self, source: Source, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = matches!(source, Source::File(_));
         let shown = self.paste_delays(cx);
-        let form = cx.new(|cx| PasteForm::new(text, shown, window, cx));
+        let form = cx.new(|cx| PasteForm::new(source, text, shown, window, cx));
+        let focus = form.read(cx).focus_handle().clone();
+        match self.in_use {
+            true => focus.focus(window, cx),
+            // It gets the keyboard when its tab is shown.
+            false => self.focused = Some(focus),
+        }
         // It lives as long as the form.
         cx.subscribe_in(&form, window, move |this, _, event, window, cx| {
             if let PasteFormEvent::Paste { text, delays } = event {
                 if *delays != shown {
                     this.paste_delays = Some(*delays);
                 }
-                this.send_paste(text, cx);
+                if typed {
+                    this.terminal.read(cx).show_newest();
+                    // This fails only when the session has closed, and then the window says so.
+                    let _ = this.session.type_text(text, *delays);
+                } else {
+                    this.send_paste(text, cx);
+                }
             }
             this.paste_form = None;
             this.focus_terminal(window, cx);
@@ -732,27 +793,20 @@ impl SessionView {
             return None;
         };
         let session = self.session.clone();
-        let dismiss = small_button("dismiss-log", "Dismiss")
-            .tab_stop(false)
-            .on_click(move |_, _, _| session.stop_log());
-        let theme = cx.theme();
+        let dismiss =
+            small_button("dismiss-log", "Dismiss").on_click(move |_, _, _| session.stop_log());
         let text = format!("This session is not being logged. {why}");
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .max_w(px(560.))
-                .pl_3()
-                .pr_1()
-                .py_1()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.danger)
-                .text_color(theme.foreground)
-                .child(div().min_w_0().child(text))
-                .child(dismiss),
-        )
+        Some(problem_box(text, dismiss, cx))
+    }
+
+    fn file_failed(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let problem = self.file_problem.clone()?;
+        let dismiss =
+            small_button("dismiss-file", "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                this.file_problem = None;
+                cx.notify();
+            }));
+        Some(problem_box(problem, dismiss, cx))
     }
 
     fn key_changed(&self, change: &HostKeyChange, cx: &mut Context<Self>) -> impl IntoElement {
@@ -817,6 +871,31 @@ fn uses(element: Div, cx: &Context<SessionView>) -> Div {
     element.capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(Used)))
 }
 
+/// For what lies over the terminal. A press beside its buttons leaves the keyboard alone.
+fn covers(element: Div, cx: &Context<SessionView>) -> Div {
+    (uses(element, cx).occlude())
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+/// A problem that leaves the session usable.
+fn problem_box(text: String, dismiss: Button, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .max_w(px(560.))
+        .pl_3()
+        .pr_1()
+        .py_1()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.danger)
+        .text_color(theme.foreground)
+        .child(div().min_w_0().child(text))
+        .child(dismiss.tab_stop(false))
+}
+
 fn start_log(session: &Session, name: &str, cx: &App) {
     let (folder, device) = (session_log::folder(cx), name.to_owned());
     session.start_log(move || session_log::create(folder, &device));
@@ -837,7 +916,7 @@ impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = self
             .strip(cx)
-            .map(|strip| uses(div().w_full().occlude(), cx).child(strip));
+            .map(|strip| covers(div().w_full(), cx).child(strip));
         let closed = matches!(*self.status, Status::Closed(_));
         // At the top, because the newest lines are at the bottom.
         let pasting = (self.pasting.as_ref())
@@ -845,7 +924,9 @@ impl Render for SessionView {
             .map(IntoElement::into_any_element);
         let log_failed = self.log_failed(cx).map(IntoElement::into_any_element);
         let find = (self.find.clone()).map(IntoElement::into_any_element);
-        let notes: Vec<_> = find.into_iter().chain(pasting).chain(log_failed).collect();
+        let file_failed = self.file_failed(cx).map(IntoElement::into_any_element);
+        let problems = log_failed.into_iter().chain(file_failed);
+        let notes: Vec<_> = find.into_iter().chain(pasting).chain(problems).collect();
         let notes = (!notes.is_empty()).then(|| {
             div()
                 .absolute()
@@ -855,11 +936,14 @@ impl Render for SessionView {
                 .flex_col()
                 .items_end()
                 .gap_1()
-                .children(notes.into_iter().map(|note| uses(div().occlude(), cx).child(note)))
+                .children(notes.into_iter().map(|note| covers(div(), cx).child(note)))
         });
         // While connected, the strip covers the terminal instead of shrinking it, so the device
         // sees one size. Afterwards it must not hide the last lines.
+        let id = cx.entity_id();
         uses(div(), cx)
+            .track_focus(&self.inside)
+            .debug_selector(|| format!("pane {id}"))
             .size_full()
             .relative()
             .flex()

@@ -1279,7 +1279,9 @@ mod tests {
             // Ours are on top. They must be keys that devices have no use for.
             crate::workspace::init(cx);
             let ours = taken(&["Root", crate::workspace::CONTEXT, CONTEXT]);
-            assert_eq!(ours.len(), 12, "{ours:?}");
+            // One more on macOS quits.
+            let expected = if cfg!(target_os = "macos") { 25 } else { 24 };
+            assert_eq!(ours.len(), expected, "{ours:?}");
         });
     }
 }

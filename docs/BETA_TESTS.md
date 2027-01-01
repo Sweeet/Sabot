@@ -38,6 +38,7 @@ Joe tests on Windows. These fill the biggest gaps:
 | 107 | Use a device or cable that needs hardware flow control | Long output arrives complete | 1.5 |
 | 108 | ⚠ Paste a 500-line configuration into a lab device's console, then compare it with what the device saved | Nothing is lost or out of order. If lines are missing, raise the delay in the preview and try again. Report the delay that worked | 1.7 |
 | 109 | With two or more USB cables plugged in, pick a port from the list | Each port has a name you can recognize | 1.6 |
+| 110 | ⚠ Choose "Send text file…" in the "..." menu and send a full configuration file to a lab device's console, then compare it with what the device saved | The preview names the file, nothing is lost or out of order, and the last line waits for Enter only if the file doesn't end with a line break | 3.7 |
 
 ## 200: Telnet and TL1
 
@@ -134,6 +135,11 @@ Joe tests on Windows. These fill the biggest gaps:
 | 709 | Do a normal day's work with highlighting and logging on | Report anything that feels slow, and where. Task 3.11 does the measuring | 3.11 |
 | 710 | Use only this app for a week | Report each time you went back to another client, and why | 3.10 |
 | 711 | Open several busy tabs, including one with a login in it, and save the output of all tabs | You get one zip with a text file for each tab, nothing is missing, no password shows, and typing stays quick meanwhile | 2.10 |
+| 716 | Put three devices beside and below each other by dragging their tabs, and work in them for an hour. Drag the lines between them | You always see which one you are typing in, and each device uses its new size | 2.9 |
+| 717 | Disconnect from the network or VPN with several tabs open, connect again, and press the reconnect link at the bottom left | Every dropped tab comes back, and the count was right | 2.9 |
+| 718 | Go through every menu, by mouse and by arrow keys. Right-click tabs, and use "..." on a tab group | The counts are right, several tabs are only disconnected or closed after a question, and you can type in the terminal again afterwards | 2.9 |
+| 719 | Press F11, then the button at the right end of the title bar, and then F11 again. Open a second window too | Only the terminals are left, and F11 brings the title bar back | 2.9 |
+| 720 | Press Alt+1 to Alt+9 and Ctrl+F6 with your keyboard layout, and use Alt in programs on a device that need it | Tabs and groups switch. Report any program that needed Alt and a number | 2.9 |
 
 ## Before the first tester starts
 

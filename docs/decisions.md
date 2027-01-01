@@ -183,3 +183,21 @@ This adds to 19 and doesn't bring the TL1 profile back: folders cover saved devi
 - **A misspelled setting in `sessions.toml` is a mistake,** as in the settings file. The message names the session.
 - **IDs come from the standard library's source of chance.** They only have to differ within one file, so they need no other crate.
 - **An open tab keeps the name of a session that is deleted,** and can still reconnect.
+
+**34. How text files are sent (2027-01-01).** Choices made while building task 3.7, which the [M3 spec](specs/M3.md) describes:
+
+- **A file is typed, not pasted.** A shell that asks for bracketed paste would otherwise hold the whole file as one command until Enter is pressed. The cost is that an editor such as vim may indent the lines again.
+- **The preview always shows,** because a file is picked by its name and the wrong one could change a device.
+- **Text that isn't UTF-8 is read as Windows-1252,** because older editors on Windows write it. The preview shows if that guess is wrong.
+- **At most 1 MB,** which is about 25,000 lines of configuration. The preview holds the whole file and stays quick at that size.
+
+**35. How splits and menus work (2027-01-01).** Choices made while building task 2.9:
+
+- **Tab groups are in GPUI Kit's dock now** (decision 14), and we draw their tab bars ourselves. Our window keeps track of the tab in use, because the dock only knows which tab each group shows.
+- **Splitting moves a tab and doesn't copy it.** With one tab in the group there is nothing to move, so it connects to the same device again.
+- **One list of actions, `AppAction`, is behind menus, shortcuts and buttons.** It also says what each would affect, and why it can't be used. The button bar (3.2) uses the same list.
+- **Alt+1 to Alt+9 go to a tab.** Devices use Ctrl+Shift+6, and Ctrl+Alt types characters on many keyboards. The cost is that Alt with a number no longer reaches a program on the device. F11 is full screen, and Shift+F1 still sends F11 in VT mode.
+- **The menu bar is our own.** The kit's opens with Alt or F10 alone, and programs on devices use those.
+- **Hiding everything but the terminals is one switch,** not one for each bar, as [DESIGN.md](DESIGN.md#app-actions) says.
+- **"Open web page of this device" opens `https://` and its address.** Opening other programs comes with the button bar, where the user can name the program.
+- **"Always on top" is left out,** because GPUI can't do it yet.

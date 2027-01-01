@@ -71,7 +71,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 2.6 | Connect bar and auto reconnect | CONN-02, 17 | A session comes back after the device reboots | To do |
 | 2.7 | Import and export | SESS-12, 13 | A real export from another client comes in with folders intact | To do |
 | 2.8 | Colors that mark production systems | SESS-08 · UI-06 | A production tab is obvious at a glance | To do |
-| 2.9 | Splits, tab groups and their menus, "all" actions, status bar, hiding panels, full screen ([DESIGN.md](DESIGN.md#app-actions)) | UI-02, 03, 15, 17, 18 · SESS-06 | Two devices sit side by side, and every tab that dropped reconnects in one click | To do |
+| 2.9 | Splits, tab groups and their menus, "all" actions, status bar, hiding panels, full screen ([DESIGN.md](DESIGN.md#app-actions)) | UI-02, 03, 15, 17, 18 · SESS-06 | Two devices sit side by side, and every tab that dropped reconnects in one click | Built |
 | 2.10 | Log file names and timestamps, and saving the output of one or all tabs | LOG-02, 04, 10 | Each session logs to its own dated file, and all tabs save into one zip with no TL1 login password in it | To do |
 | 2.11 | Session templates, picked in Quick Connect, whose form keeps only the basics ([DESIGN.md](DESIGN.md#session-templates)). Needs 2.2 to 2.5 | SESS-03 · CONN-01 | Joe pastes the address of an unsaved device, picks a TL1 template and gets logged in, then does the same for a router with another template. The form shows only the basics | To do |
 
@@ -85,7 +85,7 @@ The riskiest questions come first, so a bad answer changes the plan before much 
 | 3.4 | TL1 profile | PROT-11 | Not needed: devices get the same settings from their folder (decision 19) | Dropped |
 | 3.5 | File browser beside the terminal | FILE-01, 02, 11 | Files drag both ways, or a Download button covers what GPUI can’t do | To do |
 | 3.6 | SCP fallback | FILE-12 | A file copies to a device that has no SFTP | To do |
-| 3.7 | Send a text file as typed input | FILE-06 | A config file loads with the session’s paste delays | To do |
+| 3.7 | Send a text file as typed input | FILE-06 | A config file loads with the session’s paste delays | Built |
 | 3.8 | Movable layout, lock and saved layouts | UI-22 · SESS-07 | The layout and tabs return after a restart | To do |
 | 3.9 | Port forwarding | SSH-20 | A device’s web page opens through a jump host | To do |
 | 3.10 | Installers, update check, outside security review | APP-08 | The public v1 release is out | To do |

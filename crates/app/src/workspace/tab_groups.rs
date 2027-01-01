@@ -3,15 +3,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::base::dock::{
     DockAreaRenderer, DragPanel, DropIndicator, TabGroupContext, TabGroupRenderer,
 };
-use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName,
     button::{Button, ButtonVariants as _},
@@ -68,12 +68,7 @@ impl TabGroupRenderer for TabGroups {
             .bg(theme::terminal_background(cx))
     }
 
-    fn render_tab_bar(
-        &self,
-        group: &TabGroupContext,
-        _: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn render_tab_bar(&self, group: &TabGroupContext, _: &mut Window, cx: &mut App) -> AnyElement {
         let bar = (self.workspace).update(cx, |workspace, cx| workspace.tab_bar(group, cx));
         bar.map_or_else(|_| div().into_any_element(), IntoElement::into_any_element)
     }
@@ -209,7 +204,13 @@ impl Workspace {
             })
             .map(|tab| {
                 if active {
-                    let line = div().absolute().top_0().left_0().w_full().h(px(1.)).bg(accent);
+                    let line = div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(accent);
                     tab.bg(theme::terminal_background(cx))
                         // Marks the tab that the user is typing in.
                         .when(in_use, |tab| tab.child(line))
@@ -391,4 +392,3 @@ fn mark_ring(color: Hsla) -> Div {
         .border_1()
         .border_color(color)
 }
-

@@ -118,6 +118,7 @@ impl Workspace {
         let accent = cx.theme().ring;
         let link = div()
             .id("reconnect-all")
+            .debug_selector(|| "reconnect-all".into())
             .text_color(accent)
             .cursor_pointer()
             .hover(|style| style.underline())

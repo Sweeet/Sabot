@@ -345,6 +345,7 @@ name = "app"
 version = "0.0.0"
 dependencies = [
  "bench",
+ "encoding_rs",
  "engine",
  "gpui",
  "gpui-kit",

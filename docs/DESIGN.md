@@ -60,8 +60,32 @@ Built in task 1.6. A mark before the name shows what the connection is doing. It
 - Names of tabs in the background are quiet, except when there is new output or a question.
 - The current tab always shows its close button. Others show it while the mouse is over them. Middle click closes too.
 - Tabs are dragged to rearrange them, and scroll sideways when they don't fit.
-- **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. On macOS, the first two are Cmd+K and Cmd+W. Plain Ctrl+K and Ctrl+W go to the device.
-- **The "..." menu** at the right end has Find and the three ways to clear, for the terminal in use.
+- **Renaming** happens in the tab itself, and only changes that open tab.
+- **Shortcuts:** Ctrl+Shift+K opens Quick Connect, Ctrl+Shift+W closes a tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs, and Alt+1 to Alt+9 go to a tab. On macOS, these use Cmd, except Ctrl+Tab. Plain Ctrl+K and Ctrl+W go to the device.
+
+## Splits
+
+Built in task 2.9. Each split is a tab group with its own tab bar.
+
+- **Making one:** drag a tab to an edge of any terminal, press the split button at the right end of the tab bar, or choose "Split down" in the "..." menu beside it. The place where a dragged tab will land is tinted with the accent.
+- **Splitting moves the tab.** When it is the only one in its group, splitting opens a second connection to the same device. The menu says "connects again". A serial port can't be opened twice, so there it is grayed out.
+- **The blue line** is only on the tab you are typing in. Tabs that other groups show have the terminal's background without the line.
+- **New tabs** open in the group in use, and a group goes away with its last tab.
+- **Ctrl+F6** goes to the next group.
+- **A login question** in a terminal you aren't typing in shows there without taking the keyboard.
+
+## Menus and hiding things
+
+- **Menus:** File, Edit, View and Session, in the title bar. On macOS they are at the top of the screen. More come when there is something to put in them.
+- **On the right of each entry** is its shortcut, how many sessions or tabs it affects, or why it can't be used.
+- **The two buttons at the right end of the title bar** hide the sidebar, and everything but the terminals. The second one also hides the icon strip and the status bar. It is forgotten when the window closes.
+- **Full screen** is F11, or Ctrl+Cmd+F on macOS. Together with "Only the terminals", the title bar goes too, and F11 brings it back.
+
+## Status bar
+
+- **Left:** "Connected 01:12:40", counting up, or what the connection is doing instead. When two or more tabs have dropped, a link beside it reconnects them all.
+- **Right:** "SSH to 192.0.2.1", whether it is being logged, the terminal name, columns and rows, and the encoding.
+- The layout lock comes with task 3.8.
 
 ## Connection messages
 
@@ -74,8 +98,8 @@ Built in task 1.12. They are in a strip along the bottom of the terminal.
 ## Copy and paste
 
 - Selected text has the accent at 30% over its background.
-- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel.
-- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when a paste takes longer than 0.3 seconds.
+- **Preview:** a strip along the bottom, like the login questions, with the text in the terminal font, the two delays, Paste and Cancel. A text file gets the same strip, with its name in the heading and Send instead of Paste.
+- **Progress:** a small box in the top right corner, away from the newest lines. It shows only when sending takes longer than 0.3 seconds. A text file that can't be sent says why in the same place, in a red outline.
 
 ## Find
 
@@ -121,7 +145,7 @@ Menus, shortcuts and buttons share one list of actions, so each is built once. W
 | "Disconnect others" and "Close others", in the same menu | Other tabs in its group | All but this tab, tabs to the left, tabs to the right |
 | "..." menu of a tab group | Tabs in that group | Split down, reconnect all disconnected, disconnect all connected, close disconnected tabs, save output of these tabs, close tab group |
 | File menu, and the ready-made "All tabs" button | Every open tab | Reconnect all disconnected, disconnect all connected, close all disconnected tabs, save output of all tabs |
-| Other menus | The terminal in use | Copy, paste, select all, select all and copy, find, clear screen, clear scrollback, clear both, reset, send break, open the file browser, open a web page or program with this device's address |
+| Other menus | The terminal in use | Copy, paste, select all, select all and copy, find, clear screen, clear scrollback, clear both, send text file, reset, send break, open the file browser, open a web page or program with this device's address |
 | Shortcuts | | Next and previous tab, tabs 1 to 9, new window, page up and down, top and bottom of the history |
 
 Quick Connect and full screen are in the menus too.

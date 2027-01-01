@@ -124,6 +124,9 @@ pub fn init(cx: &mut App) {
         theme.button_active = color(BUTTON_HOVER);
         theme.popover = color(MENU);
         theme.popover_foreground = color(TEXT);
+        theme.accent = color(BUTTON_HOVER);
+        theme.tokens.accent = color(BUTTON_HOVER).into();
+        theme.accent_foreground = color(TEXT);
         theme.title_bar = color(BARS);
         theme.title_bar_border = color(LINES);
         theme.primary = color(ACCENT);

@@ -2,10 +2,10 @@
 
 use engine::Clear;
 use gpui::{
-    App, Axis, Context, DismissEvent, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, anchored,
-    deferred, div, prelude::FluentBuilder as _, px,
+    App, Axis, Context, DismissEvent, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::component::{
@@ -28,7 +28,7 @@ use AppAction::{
     Clear as ClearWhat, CloneTab, Close, CloseDisconnected, CloseWindow, Copy, CopyAll, Disconnect,
     Find, FindSession, FullScreen, NewWindow, NextGroup, NextTab, OnlyTerminals, OpenLogFolder,
     OpenWebPage, Paste, PreviousTab, QuickConnect, Reconnect, RenameTab, Reset, ResetZoom,
-    SelectAll, SendBreak, Settings, Split, ToggleLog, ToggleSidebar, ZoomIn, ZoomOut,
+    SelectAll, SendBreak, SendTextFile, Settings, Split, ToggleLog, ToggleSidebar, ZoomIn, ZoomOut,
 };
 use Entry::{Action, Separator, Submenu};
 
@@ -87,6 +87,7 @@ const SESSION: &[Entry] = &[
     Action(ToggleLog),
     Action(OpenLogFolder),
     Separator,
+    Action(SendTextFile),
     Action(SendBreak),
     Action(Reset),
     Separator,

@@ -40,6 +40,7 @@ pub enum AppAction {
     CopyAll,
     Find,
     Clear(Clear),
+    SendTextFile,
     Reset,
     SendBreak,
     OpenWebPage,
@@ -218,6 +219,7 @@ impl AppAction {
             Self::Clear(Clear::Screen) => "Clear screen",
             Self::Clear(Clear::History) => "Clear scrollback",
             Self::Clear(Clear::Both) => "Clear both",
+            Self::SendTextFile => "Send text file…",
             Self::Reset => "Reset terminal",
             Self::SendBreak => "Send break",
             Self::OpenWebPage => "Open web page of this device",
@@ -247,6 +249,21 @@ fn count(number: usize, what: &str) -> String {
         1 => format!("1 {what}"),
         number => format!("{number} {what}s"),
     }
+}
+
+/// Whether the user has to say yes first, because several tabs lose something.
+fn asks(action: AppAction, tabs: &[Entity<SessionView>], cx: &App) -> bool {
+    match action {
+        AppAction::Disconnect(_) => tabs.len() > 1,
+        AppAction::Close(_) => tabs.len() > 1 && live(tabs, cx) > 0,
+        _ => false,
+    }
+}
+
+/// How many of these tabs have a connection.
+pub(super) fn live(tabs: &[Entity<SessionView>], cx: &App) -> usize {
+    let live = |tab: &&Entity<SessionView>| tab.read(cx).tab_status() != TabStatus::Closed;
+    tabs.iter().filter(live).count()
 }
 
 impl Workspace {
@@ -318,8 +335,12 @@ impl Workspace {
         };
         let view = from.map(|view| view.read(cx));
         if let Some(tabs) = action.tabs() {
-            let number = self.affected(action, from, cx).len();
+            let affected = self.affected(action, from, cx);
+            let number = affected.len();
             choice.enabled = number > 0;
+            if number > 0 && !asks(action, &affected, cx) {
+                choice.name = choice.name.trim_end_matches('…');
+            }
             if tabs != Tabs::This {
                 let what = match action {
                     AppAction::Reconnect(_) | AppAction::Disconnect(_) => "session",
@@ -345,7 +366,7 @@ impl Workspace {
             | AppAction::ZoomOut
             | AppAction::ResetZoom => choice.enabled = view.is_some(),
             AppAction::ToggleLog => {
-                choice.enabled = view.is_some_and(SessionView::can_log);
+                choice.enabled = view.is_some_and(SessionView::is_open);
                 if view.is_some_and(|view| view.log_path().is_some()) {
                     choice.name = "Stop logging";
                 }
@@ -358,7 +379,7 @@ impl Workspace {
                 }
             }
             AppAction::Copy => choice.enabled = view.is_some_and(SessionView::has_selection),
-            AppAction::Paste | AppAction::SendBreak => {
+            AppAction::Paste | AppAction::SendTextFile | AppAction::SendBreak => {
                 choice.enabled = view.is_some_and(SessionView::is_open);
             }
             AppAction::Clear(_) => choice.enabled = view.is_some_and(SessionView::can_clear),
@@ -400,15 +421,8 @@ impl Workspace {
             return;
         }
         let tabs = self.affected(action, from.as_ref(), cx);
-        let live = |tab: &&Entity<SessionView>| tab.read(cx).tab_status() != TabStatus::Closed;
-        let live = tabs.iter().filter(live).count();
-        let asks = match action {
-            AppAction::Disconnect(_) => tabs.len() > 1,
-            AppAction::Close(_) => tabs.len() > 1 && live > 0,
-            _ => false,
-        };
-        if asks {
-            self.ask(action, tabs, live, window, cx);
+        if asks(action, &tabs, cx) {
+            self.ask(action, tabs, window, cx);
         } else if action.tabs().is_some() {
             self.run_on(action, &tabs, window, cx);
         } else {
@@ -489,6 +503,9 @@ impl Workspace {
                 view.read(cx).copy(cx);
             }
             AppAction::Clear(what) => view.read(cx).clear(what),
+            AppAction::SendTextFile => {
+                view.update(cx, |view, cx| view.choose_text_file(window, cx));
+            }
             AppAction::Reset => view.read(cx).reset(),
             AppAction::SendBreak => view.read(cx).send_break(),
             AppAction::OpenWebPage => {

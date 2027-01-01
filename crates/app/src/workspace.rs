@@ -40,7 +40,7 @@ use crate::sidebar::{self, Section, sidebar};
 use crate::terminal_view::grid_size;
 use crate::theme::{self, TEXT_SIZE};
 use crate::window_state::{self, WindowState};
-use actions::{AppAction, Run, shortcut};
+use actions::{AppAction, Run, live, shortcut};
 use menus::{MenuBar, SystemMenus};
 use tab_groups::TabGroups;
 
@@ -427,7 +427,8 @@ impl Workspace {
         let state = window_state::get(cx);
         let room = f32::from(window.viewport_size().width - STRIP_WIDTH) - NARROWEST_TERMINALS;
         let widest = room.clamp(NARROWEST_SIDEBAR, WIDEST_SIDEBAR);
-        self.shows_sidebar(cx).then(|| px(state.sidebar_width.clamp(NARROWEST_SIDEBAR, widest)))
+        self.shows_sidebar(cx)
+            .then(|| px(state.sidebar_width.clamp(NARROWEST_SIDEBAR, widest)))
     }
 
     fn shows_sidebar(&self, cx: &App) -> bool {
@@ -499,12 +500,7 @@ impl Workspace {
     }
 
     /// The user did something in this tab, which its group shows.
-    fn use_tab(
-        &mut self,
-        view: &Entity<SessionView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn use_tab(&mut self, view: &Entity<SessionView>, window: &mut Window, cx: &mut Context<Self>) {
         // It can have been closed since.
         if !self.tabs.iter().any(|tab| tab.view == *view) {
             return;
@@ -518,12 +514,7 @@ impl Workspace {
     }
 
     /// Shows a tab and gives it the keyboard.
-    fn select(
-        &mut self,
-        view: &Entity<SessionView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn select(&mut self, view: &Entity<SessionView>, window: &mut Window, cx: &mut Context<Self>) {
         if self.current.as_ref() != Some(view) {
             self.leave_current(window, cx);
             self.current = Some(view.clone());
@@ -545,7 +536,8 @@ impl Workspace {
 
     fn next_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let groups = self.groups(cx);
-        let uses = |group: &Group| (self.current.as_ref()).is_some_and(|tab| group.tabs.contains(tab));
+        let uses =
+            |group: &Group| (self.current.as_ref()).is_some_and(|tab| group.tabs.contains(tab));
         if let Some(place) = groups.iter().position(uses) {
             let next = &groups[(place + 1) % groups.len()];
             self.select(&next.tabs[next.shown], window, cx);
@@ -553,12 +545,7 @@ impl Workspace {
     }
 
     /// The sessions end with their tabs.
-    fn close(
-        &mut self,
-        tabs: &[Entity<SessionView>],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn close(&mut self, tabs: &[Entity<SessionView>], window: &mut Window, cx: &mut Context<Self>) {
         let before = self.groups(cx);
         let home = (before.iter())
             .position(|group| (self.current.as_ref()).is_some_and(|tab| group.tabs.contains(tab)));
@@ -638,10 +625,10 @@ impl Workspace {
         &mut self,
         action: AppAction,
         tabs: Vec<Entity<SessionView>>,
-        live: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let live = live(&tabs, cx);
         let (text, button) = match action {
             AppAction::Disconnect(_) => (
                 format!("Disconnect {live} sessions? Their tabs stay open."),
@@ -652,7 +639,10 @@ impl Workspace {
                     1 => "1 session that is still connected ends".to_owned(),
                     live => format!("{live} sessions that are still connected end"),
                 };
-                (format!("Close {} tabs? {ends} with them.", tabs.len()), "Close")
+                (
+                    format!("Close {} tabs? {ends} with them.", tabs.len()),
+                    "Close",
+                )
             }
         };
         self.leave_current(window, cx);
@@ -674,7 +664,8 @@ impl Workspace {
             return;
         };
         if yes {
-            let is_open = |view: &Entity<SessionView>| self.tabs.iter().any(|tab| tab.view == *view);
+            let is_open =
+                |view: &Entity<SessionView>| self.tabs.iter().any(|tab| tab.view == *view);
             question.tabs.retain(is_open);
             self.run_on(question.action, &question.tabs, window, cx);
         }
@@ -837,7 +828,11 @@ impl Workspace {
         let color = if shown { text } else { quiet };
         let sessions = button("sessions-icon", IconName::SquareTerminal, color)
             .when(shown, |button| button.bg(gpui::white().opacity(0.07)))
-            .tooltip(with_keys("Sessions", AppAction::FindSession, " to find one"))
+            .tooltip(with_keys(
+                "Sessions",
+                AppAction::FindSession,
+                " to find one",
+            ))
             .accessibility_label("Sessions")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
         let settings = button("settings", IconName::Settings, quiet)
@@ -925,7 +920,11 @@ impl Workspace {
             .cursor(CursorStyle::PointingHand)
             .child(Icon::new(IconName::Search).xsmall())
             .child(div().flex_1().child("Connect to an address or shell"))
-            .child(div().text_size(px(10.5)).children(shortcut(AppAction::QuickConnect)))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .children(shortcut(AppAction::QuickConnect)),
+            )
             // The title bar must not take the press for moving the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_connect(window, cx)));
@@ -953,8 +952,16 @@ impl Workspace {
             .gap_1()
             .px_1()
             .occlude()
-            .child(button("toggle-sidebar", IconName::PanelLeft, AppAction::ToggleSidebar))
-            .child(button("only-terminals", IconName::Maximize, AppAction::OnlyTerminals));
+            .child(button(
+                "toggle-sidebar",
+                IconName::PanelLeft,
+                AppAction::ToggleSidebar,
+            ))
+            .child(button(
+                "only-terminals",
+                IconName::Maximize,
+                AppAction::OnlyTerminals,
+            ));
         let bar = TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
             .bg(cx.theme().background)
@@ -975,7 +982,9 @@ impl Workspace {
             .gap_2()
             .text_color(theme::text_on_terminal(cx).opacity(0.7))
             .child("Nothing is open")
-            .children(shortcut(AppAction::QuickConnect).map(|keys| format!("{keys} opens Quick Connect")))
+            .children(
+                shortcut(AppAction::QuickConnect).map(|keys| format!("{keys} opens Quick Connect")),
+            )
             .into_any_element()
     }
 }
@@ -1074,18 +1083,13 @@ impl Render for Workspace {
                     .when(!self.only_terminals, |body| body.child(self.icon_strip(cx)))
                     .children(self.sidebar(window, cx))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .bg(theme::terminal_background(cx))
-                                    .child(content),
-                            ),
+                        div().flex_1().min_w_0().flex().flex_col().child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .bg(theme::terminal_background(cx))
+                                .child(content),
+                        ),
                     )
                     .children(overlay),
             )
@@ -1132,7 +1136,14 @@ mod tests {
 
     /// Opens a tab to a device that the test plays itself.
     fn connect(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TcpStream {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        connect_to(&TcpListener::bind("127.0.0.1:0").unwrap(), workspace, cx)
+    }
+
+    fn connect_to(
+        listener: &TcpListener,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> TcpStream {
         let telnet = Settings {
             protocol: Protocol::Telnet,
             ..Settings::default()
@@ -1145,7 +1156,11 @@ mod tests {
         listener.accept().unwrap().0
     }
 
-    fn tab(workspace: &Entity<Workspace>, index: usize, cx: &VisualTestContext) -> Entity<SessionView> {
+    fn tab(
+        workspace: &Entity<Workspace>,
+        index: usize,
+        cx: &VisualTestContext,
+    ) -> Entity<SessionView> {
         workspace.read_with(cx, |workspace, _| workspace.tabs[index].view.clone())
     }
 
@@ -1171,8 +1186,288 @@ mod tests {
 
     fn select(workspace: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
         let view = tab(workspace, index, cx);
-        workspace.update_in(cx, |workspace, window, cx| workspace.select(&view, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.select(&view, window, cx)
+        });
         cx.run_until_parked();
+    }
+
+    /// The middle of something that a test can find by name.
+    #[track_caller]
+    fn middle(name: String, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let bounds = cx.debug_bounds(name.clone().leak());
+        bounds.unwrap_or_else(|| panic!("no {name}")).center()
+    }
+
+    #[track_caller]
+    fn tab_at(
+        workspace: &Entity<Workspace>,
+        index: usize,
+        cx: &mut VisualTestContext,
+    ) -> Point<Pixels> {
+        let id = tab(workspace, index, cx).entity_id();
+        middle(format!("tab {id}"), cx)
+    }
+
+    /// The middle of the terminal of a tab that is on screen.
+    #[track_caller]
+    fn pane(
+        workspace: &Entity<Workspace>,
+        index: usize,
+        cx: &mut VisualTestContext,
+    ) -> Point<Pixels> {
+        let id = tab(workspace, index, cx).entity_id();
+        middle(format!("pane {id}"), cx)
+    }
+
+    fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
+        let left = MouseButton::Left;
+        cx.simulate_mouse_down(from, left, Modifiers::none());
+        cx.simulate_mouse_move(from + point(px(5.), px(5.)), left, Modifiers::none());
+        // The places to drop it appear when the drag has begun.
+        cx.simulate_mouse_move(to, left, Modifiers::none());
+        cx.simulate_mouse_move(to, left, Modifiers::none());
+        cx.simulate_mouse_up(to, left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// The tabs of each group, by the order that they were opened in.
+    fn groups(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<Vec<usize>> {
+        workspace.read_with(cx, |workspace, cx| {
+            let place = |view: &Entity<SessionView>| {
+                workspace
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.view == *view)
+                    .unwrap()
+            };
+            let groups = workspace.groups(cx).into_iter();
+            groups
+                .map(|group| group.tabs.iter().map(place).collect())
+                .collect()
+        })
+    }
+
+    fn in_use(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<usize> {
+        workspace.read_with(cx, |workspace, _| {
+            let current = workspace.current.as_ref()?;
+            workspace.tabs.iter().position(|tab| tab.view == *current)
+        })
+    }
+
+    #[gpui::test]
+    fn two_devices_sit_side_by_side(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut devices: Vec<_> = (0..2).map(|_| connect(&workspace, cx)).collect();
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        let columns = |index: usize, cx: &mut VisualTestContext| {
+            let view = tab(&workspace, index, cx);
+            view.update_in(cx, |view, window, cx| view.grid(window, cx).columns)
+        };
+        let whole = columns(1, cx);
+
+        // Dragged to the right edge of the terminal.
+        let (from, mut edge) = (tab_at(&workspace, 0, cx), pane(&workspace, 1, cx));
+        edge.x = cx.update(|window, _| window.viewport_size().width) - px(20.);
+        drag(from, edge, cx);
+        assert_eq!(groups(&workspace, cx), [[1], [0]]);
+        assert_eq!(in_use(&workspace, cx), Some(0));
+        for index in 0..2 {
+            let half = columns(index, cx);
+            assert!(half.abs_diff(whole / 2) < 4, "{half} of {whole}");
+        }
+
+        // Both are on screen, so neither has unseen output.
+        devices[1].write_all(b"alarm").unwrap();
+        let other = tab(&workspace, 1, cx);
+        let started = Instant::now();
+        while !other.read_with(cx, |view, _| view.has_shown_output()) {
+            assert!(started.elapsed() < Duration::from_secs(20), "no output");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+
+        // Keys go to the one that was clicked, or that was switched to.
+        cx.simulate_input("a");
+        expect(&mut devices[0], "a");
+        let pane = pane(&workspace, 1, cx);
+        cx.simulate_click(pane, Modifiers::none());
+        cx.simulate_input("b");
+        expect(&mut devices[1], "b");
+        cx.simulate_keystrokes("ctrl-f6");
+        cx.simulate_input("c");
+        expect(&mut devices[0], "c");
+
+        // A new tab opens in the group in use, and closing it stays there.
+        devices.push(connect(&workspace, cx));
+        assert_eq!(groups(&workspace, cx), [vec![1], vec![0, 2]]);
+        run(AppAction::Close(Tabs::This), cx);
+        cx.simulate_input("d");
+        expect(&mut devices[0], "d");
+        // The last tab of a group takes the group with it.
+        run(AppAction::Close(Tabs::This), cx);
+        assert_eq!(groups(&workspace, cx), [[0]]);
+        cx.simulate_input("e");
+        expect(&mut devices[1], "e");
+        assert_eq!(columns(0, cx), whole);
+    }
+
+    #[gpui::test]
+    fn splitting_moves_a_tab_or_connects_again(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _first = connect_to(&listener, &workspace, cx);
+        run(AppAction::Split(Axis::Horizontal), cx);
+        let mut second = listener.accept().unwrap().0;
+        assert_eq!(groups(&workspace, cx), [[0], [1]]);
+        cx.simulate_input("b");
+        expect(&mut second, "b");
+
+        run(AppAction::CloneTab, cx);
+        let mut third = listener.accept().unwrap().0;
+        assert_eq!(groups(&workspace, cx), [vec![0], vec![1, 2]]);
+        run(AppAction::Split(Axis::Vertical), cx);
+        assert_eq!(groups(&workspace, cx), [[0], [1], [2]]);
+        cx.simulate_input("c");
+        expect(&mut third, "c");
+        // Next to the one on the left, not at the end.
+        select(&workspace, 0, cx);
+        run(AppAction::CloneTab, cx);
+        let _fourth = listener.accept().unwrap().0;
+        assert_eq!(groups(&workspace, cx), [vec![0, 3], vec![1], vec![2]]);
+    }
+
+    #[gpui::test]
+    fn every_dropped_tab_reconnects_with_one_click(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut devices: Vec<_> = (0..4)
+            .map(|_| connect_to(&listener, &workspace, cx))
+            .collect();
+        wait_for(&workspace, &[TabStatus::Connected; 4], cx);
+        run_on(&workspace, AppAction::Split(Axis::Vertical), 0, cx);
+        assert!(cx.debug_bounds("reconnect-all").is_none());
+        devices.truncate(1);
+        let mut expected = [TabStatus::Closed; 4];
+        expected[0] = TabStatus::Connected;
+        wait_for(&workspace, &expected, cx);
+
+        let link = middle("reconnect-all".into(), cx);
+        cx.simulate_click(link, Modifiers::none());
+        devices.extend((0..3).map(|_| listener.accept().unwrap().0));
+        wait_for(&workspace, &[TabStatus::Connected; 4], cx);
+        assert!(cx.debug_bounds("reconnect-all").is_none());
+        // The keyboard stays where it was.
+        cx.simulate_input("a");
+        expect(&mut devices[0], "a");
+    }
+
+    #[gpui::test]
+    fn actions_on_several_tabs_count_them_and_ask(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut devices: Vec<_> = (0..5).map(|_| connect(&workspace, cx)).collect();
+        wait_for(&workspace, &[TabStatus::Connected; 5], cx);
+        run_on(&workspace, AppAction::Split(Axis::Horizontal), 4, cx);
+        devices.truncate(4);
+        drop(devices.remove(0));
+        let (closed, open) = (TabStatus::Closed, TabStatus::Connected);
+        wait_for(&workspace, &[closed, open, open, open, closed], cx);
+
+        // Seen from the tab at place 2 of 4 in its group.
+        let hint = |action, cx: &mut VisualTestContext| {
+            let from = tab(&workspace, 2, cx);
+            let choice = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.choice(action, Some(&from), window, cx)
+            });
+            (choice.hint.unwrap_or_default(), choice.enabled)
+        };
+        for (action, expected) in [
+            (AppAction::Reconnect(Tabs::Group), "1 session"),
+            (AppAction::Reconnect(Tabs::All), "2 sessions"),
+            (AppAction::Disconnect(Tabs::Group), "3 sessions"),
+            (AppAction::Disconnect(Tabs::Others), "2 sessions"),
+            (AppAction::Disconnect(Tabs::Left), "1 session"),
+            (AppAction::Close(Tabs::Left), "2 tabs"),
+            (AppAction::Close(Tabs::Right), "1 tab"),
+            (AppAction::CloseDisconnected(Tabs::All), "2 tabs"),
+        ] {
+            assert_eq!(hint(action, cx), (expected.into(), true), "{action:?}");
+        }
+        let (reason, enabled) = hint(AppAction::Reconnect(Tabs::This), cx);
+        assert_eq!((&*reason, enabled), ("already connected", false));
+
+        // Escape leaves everything as it was, and the keyboard goes back.
+        let asks = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.question.is_some())
+        };
+        select(&workspace, 1, cx);
+        run_on(&workspace, AppAction::Disconnect(Tabs::Others), 2, cx);
+        assert!(asks(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!asks(cx));
+        cx.simulate_input("a");
+        expect(&mut devices[0], "a");
+        assert_eq!(statuses(&workspace, cx), [closed, open, open, open, closed]);
+
+        run_on(&workspace, AppAction::Disconnect(Tabs::Others), 2, cx);
+        cx.simulate_keystrokes("enter");
+        wait_for(&workspace, &[closed, closed, open, closed, closed], cx);
+        // Closing tabs without a connection loses nothing, so it doesn't ask.
+        run(AppAction::CloseDisconnected(Tabs::Group), cx);
+        assert!(!asks(cx));
+        assert_eq!(statuses(&workspace, cx), [open, closed]);
+        run(AppAction::Close(Tabs::All), cx);
+        assert!(asks(cx));
+        cx.simulate_keystrokes("enter");
+        assert!(statuses(&workspace, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn only_the_terminals_are_left(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut devices: Vec<_> = (0..3).map(|_| connect(&workspace, cx)).collect();
+        wait_for(&workspace, &[TabStatus::Connected; 3], cx);
+        let grid = |cx: &mut VisualTestContext| {
+            let view = tab(&workspace, 2, cx);
+            view.update_in(cx, |view, window, cx| view.grid(window, cx))
+        };
+        let normal = grid(cx);
+        run(AppAction::OnlyTerminals, cx);
+        let most = grid(cx);
+        assert!(most.columns > normal.columns && most.rows > normal.rows);
+        // A number goes to its tab, and keeps the keyboard there.
+        cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+            true => "cmd-1",
+            false => "alt-1",
+        });
+        cx.simulate_input("a");
+        expect(&mut devices[0], "a");
+        select(&workspace, 2, cx);
+        run(AppAction::OnlyTerminals, cx);
+        assert_eq!(grid(cx), normal);
+    }
+
+    #[gpui::test]
+    fn a_tab_takes_another_name(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut device = connect(&workspace, cx);
+        let _other = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        let name = |cx: &mut VisualTestContext| {
+            tab(&workspace, 0, cx).read_with(cx, |view, _| view.name().to_owned())
+        };
+        let before = name(cx);
+        run_on(&workspace, AppAction::RenameTab, 0, cx);
+        cx.simulate_input("wrong");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(name(cx), before);
+        run_on(&workspace, AppAction::RenameTab, 0, cx);
+        cx.simulate_input("core 1");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(name(cx), "core 1");
+        cx.simulate_input("a");
+        expect(&mut device, "a");
     }
 
     fn statuses(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<TabStatus> {
@@ -1515,24 +1810,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_same_tab_stays_on_screen_when_others_move(cx: &mut TestAppContext) {
+    fn tabs_are_dragged_and_closed(cx: &mut TestAppContext) {
         let (workspace, cx) = open_window(cx);
         let _devices: Vec<_> = (0..5).map(|_| connect(&workspace, cx)).collect();
-        select(&workspace, 2, cx);
-        let shown = tab(&workspace, 2, cx);
-        let in_use = |cx: &VisualTestContext| {
-            workspace.read_with(cx, |workspace, _| workspace.active_view().cloned())
-        };
-        for (from, to) in [(0, 4), (4, 0), (2, 3), (3, 1), (1, 1)] {
-            let (from, to) = (tab_at(&workspace, from, cx), tab_at(&workspace, to, cx));
-            drag(from, to, cx);
-            // A press on a tab shows it.
-            select(&workspace, 2, cx);
-            assert_eq!(in_use(cx).as_ref(), Some(&shown));
+        for (from, to, order) in [
+            (0, 2, [1, 2, 0, 3, 4]),
+            (4, 1, [4, 1, 2, 0, 3]),
+            (1, 1, [4, 1, 2, 0, 3]),
+        ] {
+            let (from_at, to) = (tab_at(&workspace, from, cx), tab_at(&workspace, to, cx));
+            drag(from_at, to, cx);
+            assert_eq!(groups(&workspace, cx), [order]);
+            assert_eq!(in_use(&workspace, cx), Some(from));
         }
-        for other in [0, 2] {
-            run_on(&workspace, AppAction::Close(Tabs::This), other, cx);
-            assert_eq!(in_use(cx).as_ref(), Some(&shown));
+        // Closing others leaves it there.
+        for (close, left) in [(0, 0), (1, 0)] {
+            run_on(&workspace, AppAction::Close(Tabs::This), close, cx);
+            assert_eq!(in_use(&workspace, cx), Some(left));
         }
         for left in (0..3).rev() {
             run(AppAction::Close(Tabs::This), cx);
@@ -1665,6 +1959,7 @@ mod tests {
         }
     }
 
+    #[track_caller]
     fn expect(device: &mut TcpStream, expected: &str) {
         let limit = Some(Duration::from_secs(20));
         device.set_read_timeout(limit).unwrap();
@@ -1732,6 +2027,68 @@ mod tests {
         expect(&mut device, "first\rsecond\r");
         cx.simulate_input("typed");
         expect(&mut device, "typed");
+    }
+
+    /// Sends a file like the menu does.
+    fn send_file(path: &std::path::Path, cx: &mut VisualTestContext) {
+        run(AppAction::SendTextFile, cx);
+        cx.simulate_path_prompt_response(|_| Some(vec![path.into()]));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_text_file_is_shown_and_then_typed(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        cx.update(|_, cx| preferences::change(|settings| settings.paste.line_delay_ms = 10, cx));
+        let mut device = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected], cx);
+        // The program would like to be told about pastes.
+        print(&workspace, &mut device, "\x1b[?2004h$ ", "$", cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("router.cfg");
+        let lines = 20;
+        let config: String = (0..lines).map(|i| format!("vlan {i}\r\n")).collect();
+        std::fs::write(&file, &config).unwrap();
+
+        // Cancelled, then sent.
+        send_file(&file, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+        send_file(&file, cx);
+        let started = Instant::now();
+        cx.simulate_keystrokes("enter");
+        expect(&mut device, &config.replace("\r\n", "\r"));
+        assert!(started.elapsed() >= Duration::from_millis(10 * (lines - 1)));
+
+        // One line is shown too, because the file could be the wrong one.
+        std::fs::write(&file, "reload").unwrap();
+        send_file(&file, cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("typed");
+        expect(&mut device, "typed");
+    }
+
+    #[gpui::test]
+    fn a_text_file_waits_for_its_own_tab(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_window(cx);
+        let mut first = connect(&workspace, cx);
+        let mut second = connect(&workspace, cx);
+        wait_for(&workspace, &[TabStatus::Connected; 2], cx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("router.cfg");
+        std::fs::write(&file, "vlan 1\n").unwrap();
+
+        // The other tab comes to the front while the file picker is open.
+        let view = workspace.read_with(cx, |workspace, _| workspace.tabs[1].view.clone());
+        view.update_in(cx, |view, window, cx| view.choose_text_file(window, cx));
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.simulate_path_prompt_response(|_| Some(vec![file]));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        expect(&mut first, "\r");
+        cx.simulate_keystrokes("ctrl-tab enter");
+        expect(&mut second, "vlan 1\r");
     }
 
     /// Waits for the screen of the tab in use.
