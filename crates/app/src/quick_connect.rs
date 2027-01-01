@@ -375,6 +375,11 @@ impl QuickConnect {
         self.typed(setting, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn step_rows(&self) -> Entity<StepRows> {
+        self.steps.as_ref().unwrap().0.clone()
+    }
+
     /// Shows in the empty fields what counts instead.
     fn update_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (setting, input) in &self.fields {
@@ -955,7 +960,7 @@ impl QuickConnect {
         self.setting_row("Jump host", Setting::JumpHost, button, cx)
     }
 
-    fn pick_jump_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn pick_jump_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let all = cx.global::<Saved>().sessions().clone();
         let edited = match self.edited.as_ref().map(|edited| &edited.what) {
             Some(Editing::Session { session, .. }) => [session.id.clone()].into(),
@@ -997,7 +1002,7 @@ impl QuickConnect {
             let credentials = self.credentials(cx).into_any_element();
             rows.push(self.setting_row("Credential", Setting::Credential, credentials, cx));
         }
-        let about = "What to do by itself once the device is connected. Typing stops it.";
+        let about = "They run once the device is connected. Typing stops them.";
         let about = hint(about, cx);
         rows.push(self.setting_row("Steps", Setting::LogonSteps, about, cx));
         rows.extend((self.steps.as_ref()).map(|(steps, _)| div().child(steps.clone())));
@@ -1707,7 +1712,7 @@ impl Render for QuickConnect {
             })
             .unwrap_or_else(|| div().flex_1());
         // The title and the buttons stay in view.
-        let room = window.viewport_size().height - crate::workspace::TITLE_BAR_HEIGHT - px(90.);
+        let room = window.viewport_size().height - crate::workspace::TITLE_BAR_HEIGHT - px(112.);
         let rows = div()
             .id(("rows", page.map_or(0, |page| page as usize)))
             // Room for the marks.
