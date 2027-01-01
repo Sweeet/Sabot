@@ -350,8 +350,11 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "jiff 1.1.1",
+ "keychain",
+ "russh",
  "settings",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -7523,7 +7526,6 @@ dependencies = [
 name = "settings"
 version = "0.0.0"
 dependencies = [
- "fastrand",
  "serde",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",

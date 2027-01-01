@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use engine::{Answer, PendingQuestion, Question, Session};
+use engine::{Answer, PendingQuestion, Question, Secret, Session};
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
@@ -12,22 +12,42 @@ use gpui::{
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
 };
+use settings::SecretKind;
 
+use crate::logins::Asked;
 use crate::panel::{key_line, panel, small_button};
-use crate::theme::FONT;
+use crate::theme::{FONT, TEXT_SIZE, YELLOW};
 
-/// The user allowed old algorithms, which a new connection to the same device needs too.
-pub struct OldAlgorithmsAllowed;
+pub enum QuestionFormEvent {
+    /// A new connection to the same device needs them too.
+    OldAlgorithmsAllowed,
+    /// This was sent, and should be kept until the app closes if it is right.
+    Keep(Asked, Secret),
+    /// Send the saved password after all.
+    UseSaved,
+}
 
-impl EventEmitter<OldAlgorithmsAllowed> for QuestionForm {}
+impl EventEmitter<QuestionFormEvent> for QuestionForm {}
+
+/// What the connection itself doesn't know.
+pub struct Extras {
+    /// The answer about old algorithms is kept with the saved session.
+    pub is_saved: bool,
+    /// Something about saved passwords.
+    pub note: Option<String>,
+    /// There is a saved password that wasn't sent.
+    pub offers_saved: bool,
+}
 
 pub struct QuestionForm {
     session: Session,
     asked: Arc<PendingQuestion>,
-    /// The answer about old algorithms is kept with the saved session.
-    is_saved: bool,
+    extras: Extras,
+    /// Keep what is typed until the app closes.
+    keep: bool,
     /// Holds the keyboard when there is no text to type.
     focus: FocusHandle,
     inputs: Vec<Entity<InputState>>,
@@ -38,7 +58,7 @@ impl QuestionForm {
     pub fn new(
         session: Session,
         asked: Arc<PendingQuestion>,
-        is_saved: bool,
+        extras: Extras,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -69,7 +89,8 @@ impl QuestionForm {
         Self {
             session,
             asked,
-            is_saved,
+            extras,
+            keep: false,
             focus,
             inputs,
             _enter: enter,
@@ -99,12 +120,24 @@ impl QuestionForm {
             },
             _ => Answer::Login(texts.collect()),
         };
+        if self.keep
+            && let Some(asked) = Asked::of(&self.asked.question)
+        {
+            let secret = match &answer {
+                Answer::Login(texts) => texts.first(),
+                Answer::Passphrase(passphrase) => Some(passphrase),
+                _ => None,
+            };
+            if let Some(secret) = secret {
+                cx.emit(QuestionFormEvent::Keep(asked, secret.clone()));
+            }
+        }
         self.answer(answer);
     }
 
     fn allow_old_algorithms(&mut self, cx: &mut Context<Self>) {
         self.answer(Answer::AllowOldAlgorithms);
-        cx.emit(OldAlgorithmsAllowed);
+        cx.emit(QuestionFormEvent::OldAlgorithmsAllowed);
     }
 
     fn answer(&self, answer: Answer) {
@@ -117,6 +150,38 @@ impl QuestionForm {
             self.session.close();
             cx.stop_propagation();
         }
+    }
+
+    pub fn set_keep(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.keep = keep;
+        cx.notify();
+    }
+
+    fn note(&self) -> Option<impl IntoElement + use<>> {
+        let note = self.extras.note.clone()?;
+        Some(div().text_color(YELLOW).child(note))
+    }
+
+    /// For a question that is the same the next time.
+    fn keep_box(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let asked = Asked::of(&self.asked.question)?;
+        let label = match asked.kind() {
+            SecretKind::Password => "Keep this password until Sabot closes",
+            SecretKind::Passphrase => "Keep this passphrase until Sabot closes",
+        };
+        let keep = Checkbox::new("keep")
+            .label(label)
+            .checked(self.keep)
+            .xsmall()
+            .text_size(TEXT_SIZE)
+            .on_change(cx.listener(|this, checked, _, cx| this.set_keep(*checked, cx)));
+        Some(div().flex().child(keep))
+    }
+
+    fn saved_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let button = small_button("use-saved", "Use the saved one")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(QuestionFormEvent::UseSaved)));
+        self.extras.offers_saved.then_some(button)
     }
 
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
@@ -171,7 +236,7 @@ impl Render for QuestionForm {
                             .text_color(quiet)
                             .child(names.join(", ")),
                     )
-                    .when(self.is_saved, |panel| {
+                    .when(self.extras.is_saved, |panel| {
                         panel.child("Your choice is saved with this session.")
                     })
                     .child(
@@ -197,7 +262,9 @@ impl Render for QuestionForm {
                             "The passphrase is only used here. It isn't sent to the device.",
                         ),
                     )
+                    .children(self.note())
                     .children((self.inputs.iter()).map(|input| field("Passphrase".into(), input)))
+                    .children(self.keep_box(cx))
                     .child(
                         buttons
                             .child(
@@ -205,6 +272,7 @@ impl Render for QuestionForm {
                                     .primary()
                                     .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                             )
+                            .children(self.saved_button(cx))
                             .child(self.cancel_button(cx)),
                     )
             }
@@ -215,6 +283,7 @@ impl Render for QuestionForm {
                         (login.notice.clone())
                             .map(|notice| div().text_color(cx.theme().danger).child(notice)),
                     )
+                    .children(self.note())
                     .when(!login.instructions.is_empty(), |panel| {
                         let lines = login.instructions.lines().map(str::to_owned);
                         panel.child(
@@ -226,6 +295,7 @@ impl Render for QuestionForm {
                     .children(fields.map(|(prompt, input)| {
                         field(prompt.text.trim_end_matches(':').to_owned(), input)
                     }))
+                    .children(self.keep_box(cx))
                     .child(
                         buttons
                             .child(
@@ -233,6 +303,7 @@ impl Render for QuestionForm {
                                     .primary()
                                     .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                             )
+                            .children(self.saved_button(cx))
                             .child(self.cancel_button(cx)),
                     )
             }

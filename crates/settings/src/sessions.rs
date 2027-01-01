@@ -104,6 +104,9 @@ pub struct SessionSettings {
         deserialize_with = "idle_minutes"
     )]
     pub idle_minutes: Option<u32>,
+    /// The ID of a saved credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +246,13 @@ impl Sessions {
             folder.is_some_and(|folder| folders.contains(folder))
         };
         self.sessions.iter().filter(inside).count()
+    }
+
+    /// How many sessions log in with a credential.
+    pub fn count_using(&self, credential: &str) -> usize {
+        let uses =
+            |session: &&SavedSession| session.settings.credential.as_deref() == Some(credential);
+        self.sessions.iter().filter(uses).count()
     }
 
     /// The names from the top down to a folder.

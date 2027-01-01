@@ -4,8 +4,10 @@
 mod boxes;
 mod connection;
 mod connection_log;
+mod credentials_panel;
 mod find;
 mod keys;
+mod logins;
 mod panel;
 mod paste;
 mod preferences;
@@ -22,6 +24,10 @@ mod sidebar;
 mod smoke;
 #[cfg(test)]
 mod speed;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../engine/tests/common/ssh_server.rs"]
+mod ssh_server;
 mod terminal_view;
 mod theme;
 mod tree;
@@ -73,6 +79,7 @@ fn main() -> ExitCode {
                 preferences::load(cx).await;
                 window_state::load(cx).await;
                 saved::load(cx).await;
+                logins::load(cx).await;
                 cx.update(|cx| open_main_window(connection, smoke_test, cx));
             })
             .detach();

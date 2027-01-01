@@ -29,7 +29,8 @@ pub const USAGE: &str = "usage: app [--smoke-test] [program [argument...]]
 pub enum Connection {
     LocalShell(LocalShell),
     ShellNamed(ShellNamed),
-    Ssh(Ssh),
+    /// With the ID of a saved credential.
+    Ssh(Ssh, Option<String>),
     Telnet(Telnet, LocalEcho),
     Serial(Serial),
 }
@@ -56,6 +57,8 @@ pub struct Settings {
     pub enter: Enter,
     pub serial: SerialSettings,
     pub idle_text: Option<IdleText>,
+    /// The ID of a saved credential. Only SSH asks for a login that it can answer.
+    pub credential: Option<String>,
 }
 
 impl Settings {
@@ -76,13 +79,14 @@ impl Settings {
                     address.port = self.port.unwrap_or(address.port);
                 }
                 address.user = address.user.or_else(|| self.user.clone());
-                Ok(Connection::Ssh(Ssh {
+                let ssh = Ssh {
                     address,
                     known_hosts: known_hosts()?,
                     settings: self.ssh.clone(),
                     agents: Agent::on_this_computer(),
                     terminal: TerminalName::default(),
-                }))
+                };
+                Ok(Connection::Ssh(ssh, self.credential.clone()))
             }
             Protocol::Telnet => {
                 let mut address: TelnetAddress = address.parse().map_err(|_| wrong(address))?;
@@ -199,6 +203,7 @@ impl From<&SessionSettings> for Settings {
                     after: Duration::from_secs(u64::from(after) * 60),
                     text: text.clone().into_bytes(),
                 }),
+            credential: saved.credential.clone(),
         }
     }
 }
@@ -224,6 +229,7 @@ impl Settings {
             Protocol::Ssh => {
                 saved.port = self.port.filter(|port| *port != SshAddress::PORT);
                 saved.user = self.user.clone();
+                saved.credential = self.credential.clone();
                 saved.old_algorithms = self.ssh.old_algorithms.then_some(true);
                 (saved.key, saved.key_file) = match &self.ssh.key {
                     LoginKey::Agent => (None, None),
@@ -256,7 +262,7 @@ impl Settings {
     /// returns the rest.
     pub fn take_from_address(&mut self, address: &str) -> Result<String, String> {
         match self.connect_to(address)? {
-            Connection::Ssh(ssh) => {
+            Connection::Ssh(ssh, _) => {
                 self.port = Some(ssh.address.port);
                 self.user = ssh.address.user;
                 Ok(ssh.address.host)
@@ -336,7 +342,7 @@ impl Connection {
         match self.clone() {
             Self::LocalShell(shell) => Box::new(shell),
             Self::ShellNamed(shell) => Box::new(shell),
-            Self::Ssh(ssh) => Box::new(ssh),
+            Self::Ssh(ssh, _) => Box::new(ssh),
             Self::Telnet(telnet, _) => Box::new(telnet),
             Self::Serial(serial) => Box::new(serial),
         }
@@ -346,7 +352,7 @@ impl Connection {
     /// really is, and a serial port can't tell anyone.
     pub fn set_terminal_name(&mut self, name: &str) {
         match self {
-            Self::Ssh(Ssh { terminal, .. }) | Self::Telnet(Telnet { terminal, .. }, _) => {
+            Self::Ssh(Ssh { terminal, .. }, _) | Self::Telnet(Telnet { terminal, .. }, _) => {
                 *terminal = TerminalName(name.into());
             }
             _ => {}
@@ -370,7 +376,7 @@ impl Connection {
                 return name.map_or("Shell".into(), |name| name.to_string_lossy().into());
             }
             Self::ShellNamed(ShellNamed(name)) => name,
-            Self::Ssh(ssh) => &ssh.address.host,
+            Self::Ssh(ssh, _) => &ssh.address.host,
             Self::Telnet(telnet, _) => &telnet.address.host,
             Self::Serial(serial) if serial.port.is_empty() => "Serial",
             Self::Serial(serial) => &serial.port,
@@ -378,9 +384,24 @@ impl Connection {
         name.into()
     }
 
+    /// The ID of the saved credential to log in with.
+    pub fn credential(&self) -> Option<&str> {
+        match self {
+            Self::Ssh(_, credential) => credential.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// For the next time it is opened. Only SSH sends the name by itself.
+    pub fn set_user(&mut self, user: &str) {
+        if let Self::Ssh(ssh, _) = self {
+            ssh.address.user = Some(user.into());
+        }
+    }
+
     /// For the next time it is opened.
     pub fn allow_old_algorithms(&mut self) {
-        if let Self::Ssh(ssh) = self {
+        if let Self::Ssh(ssh, _) = self {
             ssh.settings.old_algorithms = true;
         }
     }
@@ -389,7 +410,7 @@ impl Connection {
     pub fn address(&self) -> Option<String> {
         match self {
             Self::LocalShell(_) | Self::ShellNamed(_) => None,
-            Self::Ssh(ssh) => Some(ssh.address.to_string()),
+            Self::Ssh(ssh, _) => Some(ssh.address.to_string()),
             Self::Telnet(telnet, _) => Some(telnet.address.to_string()),
             // Without a port, the session only lists the ones there are.
             Self::Serial(serial) => Some(serial.port.clone()).filter(|port| !port.is_empty()),
@@ -415,13 +436,14 @@ fn ssh_from_args(mut args: impl Iterator<Item = String>) -> Result<Connection, S
             _ => return Err(USAGE.into()),
         }
     }
-    Ok(Connection::Ssh(Ssh {
+    let ssh = Ssh {
         address,
         known_hosts: known_hosts()?,
         settings,
         agents: Agent::on_this_computer(),
         terminal: TerminalName::default(),
-    }))
+    };
+    Ok(Connection::Ssh(ssh, None))
 }
 
 /// A path as people type or copy it: with `~` for the home folder, or in the quotes that Windows
@@ -521,6 +543,7 @@ mod tests {
                 ..SshSettings::default()
             },
             idle_text,
+            credential: Some("a1b2".into()),
             ..Settings::default()
         };
         let telnet = Settings {
@@ -576,7 +599,7 @@ mod tests {
             ("ssh admin@device", false),
             ("ssh admin@device:22 old", true),
         ] {
-            let Ok(Connection::Ssh(ssh)) = parse(line) else {
+            let Ok(Connection::Ssh(ssh, _)) = parse(line) else {
                 panic!("{line} was not understood");
             };
             assert_eq!(ssh.settings.old_algorithms, old, "{line}");
@@ -593,7 +616,7 @@ mod tests {
             ("ssh device nokey", LoginKey::None),
             ("ssh device key a.ppk old", LoginKey::File("a.ppk".into())),
         ] {
-            let Ok(Connection::Ssh(ssh)) = parse(line) else {
+            let Ok(Connection::Ssh(ssh, _)) = parse(line) else {
                 panic!("{line} was not understood");
             };
             assert_eq!(ssh.settings.key, key, "{line}");

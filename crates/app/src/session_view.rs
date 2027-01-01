@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine::{
-    Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress, Pattern,
-    Session, Size, Status,
+    Answer, Clear, CloseReason, HostKeyChange, IdleText, LogStatus, PasteDelays, PasteProgress,
+    Pattern, PendingQuestion, Secret, Session, Size, Status,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
@@ -18,16 +18,17 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
-use settings::SavedSession;
+use settings::{SavedSession, SecretKind};
 
 use crate::connection::Connection;
 use crate::connection_log;
 use crate::find::{FindBar, FindClosed};
 use crate::keys;
+use crate::logins::{self, Asked, Logins};
 use crate::panel::{key_line, panel, small_button, strip};
 use crate::paste::{self, PasteForm, PasteFormEvent};
 use crate::preferences::Preferences;
-use crate::question_form::{OldAlgorithmsAllowed, QuestionForm};
+use crate::question_form::{Extras, QuestionForm, QuestionFormEvent};
 use crate::saved::{self, Saved};
 use crate::session_log;
 use crate::terminal_view::{PasteRequested, TerminalView};
@@ -43,6 +44,7 @@ pub struct SessionView {
     status: Arc<Status>,
     log: Arc<Vec<Arc<str>>>,
     form: Option<Entity<QuestionForm>>,
+    login: Login,
     paste_form: Option<Entity<PasteForm>>,
     find: Option<Entity<FindBar>>,
     /// What was looked for last.
@@ -78,6 +80,32 @@ pub enum TabStatus {
     Closed,
 }
 
+/// Answers questions with saved and kept passwords, for one connection.
+#[derive(Default)]
+struct Login {
+    /// The last question that was looked at.
+    asked: u64,
+    /// It is being answered, so the user doesn't need to see it.
+    hidden: bool,
+    _reading: Option<Task<()>>,
+    /// Each password is sent once. If it is wrong, sending it again could lock an account.
+    used: Vec<(Asked, Source)>,
+    /// What to tell the user with the question.
+    note: Option<String>,
+    /// The saved password didn't work before, so it is only sent if the user says so.
+    offers_saved: bool,
+    /// What the user typed and wants to keep, if it turns out to be right.
+    typed: Vec<(Asked, Secret)>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Source {
+    /// Typed earlier, and kept until the app closes.
+    Kept,
+    /// The credential's ID.
+    Saved(String),
+}
+
 /// What became of the old key after "Forget the old key".
 enum Forgetting {
     NotAsked,
@@ -97,6 +125,7 @@ impl SessionView {
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
         connection.set_terminal_name(&cx.global::<Preferences>().terminal().name);
+        use_credential(&mut connection, cx);
         let session = connection.open(size)?;
         session.set_idle_text(idle_text);
         Ok(cx.new(|cx| Self::new(connection, session, saved, size, window, cx)))
@@ -152,6 +181,7 @@ impl SessionView {
             session,
             terminal,
             form: None,
+            login: Login::default(),
             active: true,
             seen: 0,
             focused: None,
@@ -349,7 +379,7 @@ impl SessionView {
     fn current_tab_status(&self) -> TabStatus {
         match *self.status {
             Status::Closed(_) => TabStatus::Closed,
-            _ if self.session.question().is_some() => TabStatus::NeedsAnswer,
+            _ if self.session.question().is_some() && !self.login.hidden => TabStatus::NeedsAnswer,
             Status::Connecting => TabStatus::Connecting,
             Status::Open if self.session.received() != self.seen => TabStatus::NewOutput,
             Status::Open => TabStatus::Connected,
@@ -398,6 +428,13 @@ impl SessionView {
         if self.active {
             self.seen = self.session.received();
         }
+        let asked = self.session.question();
+        match &asked {
+            Some(asked) if asked.id != self.login.asked => self.find_password(asked, window, cx),
+            Some(_) => {}
+            None => self.login.hidden = false,
+        }
+        self.login_ended(cx);
         let tab_status = self.current_tab_status();
         let screen = self.session.screen();
         if (tab_status, &screen.title) != (self.tab_status, &self.title) {
@@ -410,26 +447,32 @@ impl SessionView {
             return;
         }
 
-        let asked = self.session.question();
+        let asked = asked.filter(|_| !self.login.hidden);
         let shown = self.form.as_ref().map(|form| form.read(cx).id());
         if asked.as_ref().map(|asked| asked.id) == shown {
             return;
         }
         self.form = asked.map(|asked| {
             let session = self.session.clone();
-            let is_saved = self.saved_session(cx).is_some();
-            let form = cx.new(|cx| QuestionForm::new(session, asked, is_saved, window, cx));
+            let extras = Extras {
+                is_saved: self.saved_session(cx).is_some(),
+                note: self.login.note.clone(),
+                offers_saved: self.login.offers_saved,
+            };
+            let form = cx.new(|cx| QuestionForm::new(session, asked, extras, window, cx));
             // It lives as long as the form.
-            cx.subscribe(&form, |this, _, _: &OldAlgorithmsAllowed, cx| {
-                this.connection.allow_old_algorithms();
-                if let Some(id) = this.saved.clone() {
-                    let allow = move |all: &mut settings::Sessions| {
-                        if let Some(mut session) = all.session(&id).cloned() {
-                            session.settings.old_algorithms = Some(true);
-                            all.put_session(session);
-                        }
-                    };
-                    saved::change(allow, cx);
+            cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
+                QuestionFormEvent::OldAlgorithmsAllowed => this.allow_old_algorithms(cx),
+                QuestionFormEvent::Keep(asked, secret) => {
+                    this.login.typed.push((asked.clone(), secret.clone()));
+                }
+                QuestionFormEvent::UseSaved => {
+                    if let Some(pending) = this.session.question()
+                        && let Some(asked) = Asked::of(&pending.question)
+                    {
+                        this.read_password(pending.id, asked, window, cx);
+                        this.update(window, cx);
+                    }
                 }
             })
             .detach();
@@ -439,6 +482,141 @@ impl SessionView {
             self.focus_terminal(window, cx);
         }
         cx.notify();
+    }
+
+    fn allow_old_algorithms(&mut self, cx: &mut App) {
+        self.connection.allow_old_algorithms();
+        if let Some(id) = self.saved.clone() {
+            let allow = move |all: &mut settings::Sessions| {
+                if let Some(mut session) = all.session(&id).cloned() {
+                    session.settings.old_algorithms = Some(true);
+                    all.put_session(session);
+                }
+            };
+            saved::change(allow, cx);
+        }
+    }
+
+    /// Answers a new question with a password that we have, or finds out what to tell the user.
+    fn find_password(
+        &mut self,
+        pending: &PendingQuestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let login = &mut self.login;
+        login.asked = pending.id;
+        login.hidden = false;
+        login._reading = None;
+        login.note = None;
+        login.offers_saved = false;
+        let Some(asked) = Asked::of(&pending.question) else {
+            return;
+        };
+        // It is asked again, so what was typed was wrong.
+        login.typed.retain(|(typed, _)| *typed != asked);
+        let name = |id: &str, cx: &App| {
+            let credentials = cx.global::<Logins>().credentials();
+            (credentials.get(id)).map(|credential| credential.name.clone())
+        };
+        if let Some((_, from)) = login.used.iter().find(|(used, _)| *used == asked) {
+            let what = what(asked.kind());
+            login.note = Some(match from {
+                Source::Kept => format!("The {what} you typed before didn't work."),
+                Source::Saved(id) => {
+                    let name = name(id, cx).unwrap_or_default();
+                    format!("The saved {what} \"{name}\" didn't work.")
+                }
+            });
+            let from = from.clone();
+            did_not_work(asked, from, cx);
+            return;
+        }
+        if let Some(kept) = cx.global::<Logins>().kept(&asked).cloned() {
+            login.used.push((asked.clone(), Source::Kept));
+            login.hidden = true;
+            // It fails if the connection ended meanwhile, and then the window says so.
+            let _ = (self.session).answer(pending.id, answer(&asked, kept));
+            return;
+        }
+        let Some(id) = self.connection.credential() else {
+            return;
+        };
+        let Some(credential) = cx.global::<Logins>().credentials().get(id) else {
+            login.note = Some("The credential of this session was deleted.".into());
+            return;
+        };
+        if credential.kind != asked.kind() {
+            return;
+        }
+        if cx.global::<Logins>().was_refused(id, &asked) {
+            let (what, name) = (what(asked.kind()), &credential.name);
+            login.note = Some(format!(
+                "The saved {what} \"{name}\" didn't work last time, so it wasn't sent again."
+            ));
+            login.offers_saved = true;
+            return;
+        }
+        self.read_password(pending.id, asked, window, cx);
+    }
+
+    /// Answers a question from the keychain. Only this tab waits if the system wants it unlocked.
+    fn read_password(
+        &mut self,
+        question: u64,
+        asked: Asked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.connection.credential().map(str::to_owned) else {
+            return;
+        };
+        let reading = cx.global::<Logins>().keychain().read(&id);
+        self.login.hidden = true;
+        self.login._reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            // This fails when the tab has closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                let note = match read {
+                    Ok(Some(secret)) => {
+                        this.login.used.push((asked.clone(), Source::Saved(id)));
+                        let _ = (this.session).answer(question, answer(&asked, secret.into()));
+                        return;
+                    }
+                    Ok(None) => format!(
+                        "This computer's keychain doesn't have the {}. You can type it again \
+                         under Credentials.",
+                        what(asked.kind())
+                    ),
+                    Err(problem) => problem.to_string(),
+                };
+                this.login.note = Some(note);
+                this.login.hidden = false;
+                this.update(window, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Draws the conclusions once the device has let us in or has hung up.
+    fn login_ended(&mut self, cx: &mut App) {
+        match *self.status {
+            Status::Connecting => return,
+            Status::Open => {
+                if !self.login.typed.is_empty() {
+                    logins::keep(std::mem::take(&mut self.login.typed), cx);
+                }
+            }
+            // Some devices hang up after one wrong password instead of asking again.
+            Status::Closed(CloseReason::Failed(_)) => {
+                for (asked, from) in std::mem::take(&mut self.login.used) {
+                    did_not_work(asked, from, cx);
+                }
+            }
+            Status::Closed(_) => {}
+        }
+        self.login.used.clear();
+        self.login.typed.clear();
     }
 
     pub fn connect_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -454,6 +632,9 @@ impl SessionView {
             start_log(&self.session, &self.name, cx);
         }
         self.show_log = false;
+        self.login.used.clear();
+        self.login.typed.clear();
+        use_credential(&mut self.connection, cx);
         let name = &cx.global::<Preferences>().terminal().name;
         self.connection.set_terminal_name(name);
         Self::choose_keys(&self.connection, &self.terminal, cx);
@@ -463,7 +644,7 @@ impl SessionView {
     }
 
     fn forget_old_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Connection::Ssh(ssh) = self.connection.clone() else {
+        let Connection::Ssh(ssh, _) = self.connection.clone() else {
             return;
         };
         self.forgetting = Forgetting::Running;
@@ -557,7 +738,10 @@ impl SessionView {
     /// Nothing for a local shell, which is there at once.
     fn connecting(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let address = self.connection.address()?;
-        let step = self.log.last().map(|step| step.to_string());
+        let step = match self.login.hidden {
+            true => Some("Waiting for the keychain".into()),
+            false => self.log.last().map(|step| step.to_string()),
+        };
         let session = self.session.clone();
         let cancel = small_button("cancel", "Cancel").on_click(move |_, _, _| session.close());
         let quiet = cx.theme().muted_foreground;
@@ -667,6 +851,37 @@ impl SessionView {
     }
 }
 
+/// The user name of its credential, if that has one.
+fn use_credential(connection: &mut Connection, cx: &App) {
+    let credentials = cx.global::<Logins>().credentials();
+    let credential = (connection.credential()).and_then(|id| credentials.get(id));
+    if let Some(user) = credential.and_then(|credential| credential.user.clone()) {
+        connection.set_user(&user);
+    }
+}
+
+fn what(kind: SecretKind) -> &'static str {
+    match kind {
+        SecretKind::Password => "password",
+        SecretKind::Passphrase => "passphrase",
+    }
+}
+
+fn answer(asked: &Asked, secret: Secret) -> Answer {
+    match asked {
+        Asked::Password { .. } => Answer::Login(vec![secret]),
+        Asked::Passphrase { .. } => Answer::Passphrase(secret),
+    }
+}
+
+/// So that it isn't sent there again by itself.
+fn did_not_work(asked: Asked, from: Source, cx: &mut App) {
+    match from {
+        Source::Kept => logins::forget(&asked, cx),
+        Source::Saved(id) => logins::refuse(id, asked, cx),
+    }
+}
+
 fn start_log(session: &Session, name: &str, cx: &App) {
     let (folder, device) = (session_log::folder(cx), name.to_owned());
     session.start_log(move || session_log::create(folder, &device));
@@ -723,5 +938,247 @@ impl Render for SessionView {
                     strip.absolute().bottom_0()
                 }
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use engine::Question;
+    use gpui::{TestAppContext, VisualTestContext};
+    use keychain::{Fake, Problem, Store as _};
+    use settings::{Credential, SessionSettings};
+
+    use super::*;
+    use crate::ssh_server::{Device, PASSWORD, Running, USER};
+
+    struct Tab(Entity<SessionView>);
+
+    impl Render for Tab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// A session with a device that takes a password, and a credential to log in with.
+    struct Login {
+        view: Entity<SessionView>,
+        device: Running,
+        keychain: Fake,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    fn open<'a>(
+        password: Option<&str>,
+        problem: Option<Problem>,
+        cx: &'a mut TestAppContext,
+    ) -> (Login, &'a mut VisualTestContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let device = runtime.block_on(Device::default().start());
+        let credential = Credential {
+            id: "lab".into(),
+            name: "Lab".into(),
+            user: Some(USER.into()),
+            kind: SecretKind::Password,
+        };
+        let saved = SavedSession {
+            address: "127.0.0.1".into(),
+            settings: SessionSettings {
+                port: Some(device.address.port()),
+                user: Some("somebody".into()),
+                credential: Some(credential.id.clone()),
+                ..SessionSettings::default()
+            },
+            ..SavedSession::default()
+        };
+        let keychain = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Preferences::default());
+            cx.set_global(Saved::default());
+            crate::theme::init(cx);
+            crate::terminal_view::init(cx);
+            let mut keychain = logins::set_fake(None, cx);
+            if let Some(password) = password {
+                let password = keychain::Secret::new(password.into());
+                keychain.write("lab", &password).unwrap();
+            }
+            logins::save(credential, None, cx).detach();
+            keychain
+        });
+        keychain.set_problem(problem);
+        cx.run_until_parked();
+        let (tab, cx) = cx.add_window_view(|window, cx| {
+            let (connection, _) = Connection::from_saved(&saved).unwrap();
+            let size = Size {
+                columns: 80,
+                rows: 24,
+            };
+            Tab(SessionView::open(connection, None, None, size, window, cx).unwrap())
+        });
+        let login = Login {
+            view: tab.read_with(cx, |tab, _| tab.0.clone()),
+            device,
+            keychain,
+            _runtime: runtime,
+        };
+        (login, cx)
+    }
+
+    impl Login {
+        fn wait(&self, cx: &mut VisualTestContext, until: impl Fn(&SessionView) -> bool) {
+            let started = Instant::now();
+            loop {
+                cx.run_until_parked();
+                let done = self.view.read_with(cx, |view, _| {
+                    // The devices' keys are all new.
+                    if let Some(asked) = view.session.question()
+                        && matches!(asked.question, Question::NewHostKey { .. })
+                    {
+                        let trust = Answer::TrustKey { save: false };
+                        let _ = view.session.answer(asked.id, trust);
+                    }
+                    until(view)
+                });
+                if done {
+                    return;
+                }
+                let state = self.view.read_with(cx, |view, _| {
+                    format!("{:?}, {:?}", view.status, view.session.question())
+                });
+                assert!(started.elapsed() < Duration::from_secs(20), "{state}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn wait_for(&self, status: TabStatus, cx: &mut VisualTestContext) {
+            let connected = [TabStatus::Connected, TabStatus::NewOutput];
+            self.wait(cx, |view| {
+                view.tab_status == status
+                    || connected.contains(&status) && connected.contains(&view.tab_status)
+            });
+        }
+
+        /// Waits for the password question, and returns what we say about the saved password.
+        fn wait_for_form(&self, cx: &mut VisualTestContext) -> String {
+            self.wait(cx, |view| {
+                view.form.is_some()
+                    && (view.session.question())
+                        .is_some_and(|asked| Asked::of(&asked.question).is_some())
+            });
+            (self.view).read_with(cx, |view, _| view.login.note.clone().unwrap_or_default())
+        }
+
+        /// How many passwords the device got, all for the credential's user.
+        fn passwords(&self) -> usize {
+            let seen = self.device.seen.borrow();
+            let passwords = seen
+                .logins
+                .iter()
+                .filter(|login| login.contains("password"));
+            passwords
+                .inspect(|login| assert_eq!(**login, format!("password {USER}")))
+                .count()
+        }
+
+        fn reconnect(&self, cx: &mut VisualTestContext) {
+            self.view.read_with(cx, |view, _| view.session.close());
+            self.wait_for(TabStatus::Closed, cx);
+            (self.view).update_in(cx, |view, window, cx| view.connect_again(window, cx));
+        }
+    }
+
+    #[gpui::test]
+    fn a_saved_password_logs_in(cx: &mut TestAppContext) {
+        let (login, cx) = open(Some(PASSWORD), None, cx);
+        login.wait_for(TabStatus::Connected, cx);
+        login.reconnect(cx);
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!((login.passwords(), login.keychain.reads()), (2, 2));
+    }
+
+    #[gpui::test]
+    fn a_wrong_saved_password_is_sent_once(cx: &mut TestAppContext) {
+        let (login, cx) = open(Some("wrong"), None, cx);
+        let note = login.wait_for_form(cx);
+        assert_eq!(note, "The saved password \"Lab\" didn't work.");
+        assert_eq!(login.passwords(), 1);
+
+        // Reconnecting doesn't send it again either, unless the user wants that.
+        login.reconnect(cx);
+        let note = login.wait_for_form(cx);
+        assert!(note.contains("wasn't sent again"), "{note}");
+        assert_eq!(login.passwords(), 1);
+        let form = login.view.read_with(cx, |view, _| view.form.clone());
+        form.unwrap()
+            .update(cx, |_, cx| cx.emit(QuestionFormEvent::UseSaved));
+        login.wait(cx, |_| login.passwords() == 2);
+        login.wait_for_form(cx);
+
+        // A password that is typed can be kept, and then goes first.
+        cx.simulate_input(PASSWORD);
+        let form = login.view.read_with(cx, |view, _| view.form.clone());
+        form.unwrap().update(cx, |form, cx| form.set_keep(true, cx));
+        cx.simulate_keystrokes("enter");
+        login.wait_for(TabStatus::Connected, cx);
+        login.reconnect(cx);
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!(login.passwords(), 4);
+
+        // A new password in the keychain is used again.
+        let changed = cx.update(|_, cx| {
+            let lab = cx.global::<Logins>().credentials().get("lab").cloned();
+            let secret = keychain::Secret::new(PASSWORD.into());
+            logins::save(lab.unwrap(), Some(secret), cx)
+        });
+        changed.detach();
+        let asked = Asked::Password {
+            device: format!("{USER}@{}", login.device.address),
+        };
+        login.wait(cx, |_| login.keychain.secret("lab").unwrap() == PASSWORD);
+        cx.update(|_, cx| {
+            logins::forget(&asked, cx);
+            assert!(!cx.global::<Logins>().was_refused("lab", &asked));
+        });
+        let reads = login.keychain.reads();
+        login.reconnect(cx);
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!((login.passwords(), login.keychain.reads()), (5, reads + 1));
+    }
+
+    #[gpui::test]
+    fn what_is_typed_is_only_kept_when_asked_and_right(cx: &mut TestAppContext) {
+        let (login, cx) = open(None, None, cx);
+        let note = login.wait_for_form(cx);
+        assert!(note.contains("doesn't have the password"), "{note}");
+        let asked = Asked::Password {
+            device: format!("{USER}@{}", login.device.address),
+        };
+        let kept = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Logins>().kept(&asked).is_some())
+        };
+        let form = login.view.read_with(cx, |view, _| view.form.clone());
+        form.unwrap().update(cx, |form, cx| form.set_keep(true, cx));
+        cx.simulate_input("wrong");
+        cx.simulate_keystrokes("enter");
+        login.wait(cx, |_| login.passwords() == 1);
+        login.wait_for_form(cx);
+        // The box starts off each time.
+        cx.simulate_input(PASSWORD);
+        cx.simulate_keystrokes("enter");
+        login.wait_for(TabStatus::Connected, cx);
+        assert!(!kept(cx));
+    }
+
+    #[gpui::test]
+    fn without_a_keychain_the_user_is_asked(cx: &mut TestAppContext) {
+        let missing = Problem::Missing("There is no keychain.".into());
+        let (login, cx) = open(Some(PASSWORD), Some(missing), cx);
+        assert_eq!(login.wait_for_form(cx), "There is no keychain.");
+        cx.simulate_input(PASSWORD);
+        cx.simulate_keystrokes("enter");
+        login.wait_for(TabStatus::Connected, cx);
+        assert_eq!(login.passwords(), 1);
     }
 }

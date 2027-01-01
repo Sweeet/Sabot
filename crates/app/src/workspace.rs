@@ -19,6 +19,8 @@ use gpui_kit::component::{
 use settings::SavedSession;
 
 use crate::connection::Connection;
+use crate::credentials_panel::CredentialsPanel;
+use crate::logins::{self, Logins};
 use crate::panel::{small_button, strip};
 use crate::preferences::{self, Preferences};
 use crate::quick_connect::{QuickConnect, QuickConnectEvent};
@@ -49,6 +51,7 @@ actions!(
     [
         OpenQuickConnect,
         OpenSettings,
+        OpenCredentials,
         FindSession,
         ToggleSidebar,
         CloseTab,
@@ -154,13 +157,20 @@ struct Tab {
     _changes: Subscription,
 }
 
+/// What the icons at the bottom of the strip open.
+#[derive(Clone)]
+enum Panel {
+    Settings(Entity<SettingsPanel>),
+    Credentials(Entity<CredentialsPanel>),
+}
+
 pub struct Workspace {
     tabs: Vec<Tab>,
     /// Always one of the tabs, if there are any.
     active: usize,
     quick_connect: Option<(Entity<QuickConnect>, Subscription)>,
     /// Never open together with Quick Connect.
-    settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    settings: Option<(Panel, Subscription)>,
     sessions: Entity<SessionTree>,
     /// The tab whose menu was opened last, until the mouse comes back to it. Its tooltip would cover
     /// the menu.
@@ -208,6 +218,7 @@ impl Workspace {
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<Saved>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Logins>(|_, cx| cx.notify()).detach();
         cx.observe_global::<WindowState>(|_, cx| cx.notify())
             .detach();
         // The user may come back from changing a file in an editor.
@@ -215,6 +226,7 @@ impl Workspace {
             if window.is_window_active() {
                 preferences::reload(cx);
                 saved::reload(cx);
+                logins::reload(cx);
             }
         })
         .detach();
@@ -466,18 +478,38 @@ impl Workspace {
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        if matches!(self.settings, Some((Panel::Settings(_), _))) {
             self.close_settings(window, cx);
             return;
         }
-        self.quick_connect = None;
-        self.hide_active(window, cx);
+        self.make_room_for_panel(window, cx);
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
         let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
             this.close_settings(window, cx);
         });
-        self.settings = Some((panel, dismissed));
+        self.settings = Some((Panel::Settings(panel), dismissed));
         cx.notify();
+    }
+
+    fn toggle_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.settings, Some((Panel::Credentials(_), _))) {
+            self.close_settings(window, cx);
+            return;
+        }
+        self.make_room_for_panel(window, cx);
+        let panel = cx.new(|cx| CredentialsPanel::new(window, cx));
+        let dismissed = cx.subscribe_in(&panel, window, |this, _, _: &Dismiss, window, cx| {
+            this.close_settings(window, cx);
+        });
+        self.settings = Some((Panel::Credentials(panel), dismissed));
+        cx.notify();
+    }
+
+    fn make_room_for_panel(&mut self, window: &Window, cx: &mut App) {
+        // What is open already has hidden the terminal.
+        if self.quick_connect.take().is_none() && self.settings.is_none() {
+            self.hide_active(window, cx);
+        }
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -530,7 +562,7 @@ impl Workspace {
             })
     }
 
-    /// Something is wrong with the settings or the saved sessions.
+    /// Something is wrong with one of the files.
     fn problems(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let mut strips = vec![];
         if let Some(problem) = cx.global::<Preferences>().problem().cloned() {
@@ -547,6 +579,13 @@ impl Workspace {
                 .on_click(|_, _, cx| saved::dismiss_problem(cx));
             strips.push(problem_strip(problem, open, dismiss, cx));
         }
+        if let Some(problem) = cx.global::<Logins>().problem().cloned() {
+            let open = small_button("open-credentials-file", "Open credentials file")
+                .on_click(|_, _, cx| preferences::open_credentials_file(cx));
+            let dismiss = small_button("dismiss-credentials", "Dismiss")
+                .on_click(|_, _, cx| logins::dismiss_problem(cx));
+            strips.push(problem_strip(problem, open, dismiss, cx));
+        }
         strips
     }
 
@@ -555,7 +594,7 @@ impl Workspace {
         let shown = window_state::get(cx).sidebar;
         let theme = cx.theme();
         let (quiet, text) = (theme.muted_foreground, theme.foreground);
-        let button = |id, icon, color| {
+        let button = |id, icon: gpui_kit::assets::IconName, color| {
             Button::new(id)
                 .icon(Icon::new(icon).size(px(16.)).text_color(color))
                 .ghost()
@@ -563,12 +602,16 @@ impl Workspace {
                 .tab_stop(false)
         };
         let color = if shown { text } else { quiet };
-        let sessions = button("sessions-icon", IconName::SquareTerminal, color)
+        let sessions = button("sessions-icon", IconName::SquareTerminal.into(), color)
             .when(shown, |button| button.bg(gpui::white().opacity(0.07)))
             .tooltip(format!("Sessions ({FIND_SESSION_LABEL} to find one)"))
             .accessibility_label("Sessions")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        let settings = button("settings", IconName::Settings, quiet)
+        let credentials = button("credentials", gpui_kit::assets::IconName::KeyRound, quiet)
+            .tooltip("Credentials")
+            .accessibility_label("Credentials")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_credentials(window, cx)));
+        let settings = button("settings", IconName::Settings.into(), quiet)
             .tooltip(format!("Settings ({SETTINGS_LABEL})"))
             .accessibility_label("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
@@ -585,7 +628,14 @@ impl Workspace {
             .border_r_1()
             .border_color(theme.border)
             .child(sessions)
-            .child(settings)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(credentials)
+                    .child(settings),
+            )
     }
 
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -914,7 +964,10 @@ impl Render for Workspace {
             None => self.nothing_open(cx),
         };
         let form = (self.quick_connect.as_ref()).map(|(form, _)| form.clone().into_any_element());
-        let panel = (self.settings.as_ref()).map(|(panel, _)| panel.clone().into_any_element());
+        let panel = (self.settings.as_ref()).map(|(panel, _)| match panel.clone() {
+            Panel::Settings(panel) => panel.into_any_element(),
+            Panel::Credentials(panel) => panel.into_any_element(),
+        });
         let overlay = form.or(panel).map(|overlay| {
             div()
                 .absolute()
@@ -939,6 +992,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.toggle_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenCredentials, window, cx| {
+                this.toggle_credentials(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindSession, window, cx| {
                 this.find_session(window, cx);
@@ -1019,6 +1075,7 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_global(Preferences::default());
             cx.set_global(Saved::default());
+            logins::set_fake(None, cx);
             cx.set_global(WindowState::default());
             theme::init(cx);
             crate::terminal_view::init(cx);

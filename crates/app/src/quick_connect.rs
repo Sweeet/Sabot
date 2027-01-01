@@ -20,9 +20,10 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use settings::{SavedSession, new_id};
+use settings::{Credential, SavedSession, new_id};
 
 use crate::connection::{Connection, IDLE_MINUTES, Protocol, Settings, typed_path};
+use crate::logins::Logins;
 use crate::panel::small_button;
 use crate::saved::Saved;
 use crate::theme::TEXT_SIZE;
@@ -461,17 +462,66 @@ impl QuickConnect {
                 cx,
             )),
         };
+        let about_user = match self.credential(cx).and_then(|credential| credential.user) {
+            Some(user) => format!("The credential logs in as \"{user}\" instead."),
+            None => "If empty, you are asked. Some devices accept any name.".into(),
+        };
         vec![
             row("Port", cx).child(small_input(&self.port, "Port").w(px(80.))),
             row("User name", cx).child(small_input(&self.user, "User name")),
-            row("", cx).child(hint(
-                "If empty, you are asked. Some devices accept any name.",
-                cx,
-            )),
+            row("", cx).child(hint(about_user, cx)),
+            row("Credential", cx).child(self.credentials(cx)),
             row("Key", cx).child(keys),
             key_detail,
             row("", cx).child(old_algorithms),
         ]
+    }
+
+    fn credential(&self, cx: &App) -> Option<Credential> {
+        let credentials = cx.global::<Logins>().credentials();
+        credentials
+            .get(self.settings.credential.as_deref()?)
+            .cloned()
+    }
+
+    /// A menu with the saved credentials.
+    fn credentials(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = match (&self.settings.credential, self.credential(cx)) {
+            (None, _) => "None".into(),
+            (Some(_), Some(credential)) => credential.name,
+            (Some(_), None) => "Deleted".into(),
+        };
+        let this = cx.weak_entity();
+        Button::new("credential")
+            .label(label)
+            .dropdown_caret(true)
+            .xsmall()
+            .h(px(22.))
+            .px_2()
+            .dropdown_menu(move |menu, _, cx| {
+                let credentials = cx.global::<Logins>().credentials().clone();
+                let mut all: Vec<_> = credentials.all.iter().collect();
+                all.sort_by_cached_key(|credential| sort_key(&credential.name));
+                let item = |label: String, credential: Option<String>| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        // This fails when the form has closed.
+                        let _ = this.update(cx, |this, cx| {
+                            this.settings.credential = credential.clone();
+                            cx.notify();
+                        });
+                    })
+                };
+                let menu = menu.scrollable(true).max_h(px(320.));
+                let menu = menu.item(item("None".into(), None));
+                if all.is_empty() {
+                    let add = PopupMenuItem::new("Add one with the key button on the left");
+                    return menu.item(add.disabled(true));
+                }
+                all.into_iter().fold(menu, |menu, credential| {
+                    menu.item(item(credential.name.clone(), Some(credential.id.clone())))
+                })
+            })
     }
 
     fn telnet_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {

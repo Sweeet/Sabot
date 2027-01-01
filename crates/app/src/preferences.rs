@@ -5,7 +5,7 @@ use std::path::Path;
 use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString};
 use settings::{Keys, Log, Paste, Settings, SettingsFile, Terminal};
 
-use crate::saved;
+use crate::{logins, saved};
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -190,6 +190,12 @@ pub fn open_file(cx: &App) {
 
 pub fn open_sessions_file(cx: &mut App) {
     if let Some(path) = saved::path(cx) {
+        open_in_editor(&path, cx);
+    }
+}
+
+pub fn open_credentials_file(cx: &mut App) {
+    if let Some(path) = logins::path(cx) {
         open_in_editor(&path, cx);
     }
 }

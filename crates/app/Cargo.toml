@@ -11,9 +11,12 @@ gpui.workspace = true
 gpui-kit.workspace = true
 gpui_platform.workspace = true
 jiff.workspace = true
+keychain.workspace = true
 settings.workspace = true
 
 [dev-dependencies]
 bench.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+russh.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }
 tempfile.workspace = true

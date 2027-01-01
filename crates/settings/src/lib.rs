@@ -3,6 +3,7 @@
 //! Everything here can wait for the disk, so never call it on the UI thread.
 
 mod color;
+mod credentials;
 mod file;
 mod sessions;
 mod state;
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use color::{Color, Colors};
+pub use credentials::{Credential, Credentials, CredentialsFile, SecretKind};
 pub use file::{SettingsFile, TEMPLATE};
 pub use sessions::{
     Echo, EnterKey, Flow, Folder, KeyFrom, ParityBit, Protocol, SavedSession, SessionSettings,
