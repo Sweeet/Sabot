@@ -1002,7 +1002,7 @@ impl QuickConnect {
             let credentials = self.credentials(cx).into_any_element();
             rows.push(self.setting_row("Credential", Setting::Credential, credentials, cx));
         }
-        let about = "They run once the device is connected. Typing stops them.";
+        let about = "They run after connecting. Typing stops them.";
         let about = hint(about, cx);
         rows.push(self.setting_row("Steps", Setting::LogonSteps, about, cx));
         rows.extend((self.steps.as_ref()).map(|(steps, _)| div().child(steps.clone())));
