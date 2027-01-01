@@ -144,6 +144,8 @@ pub enum TabStatus {
 struct Login {
     /// The last question that was looked at.
     asked: u64,
+    /// The logon step that asked it. The steps can be further on once an answer is noted here.
+    step: usize,
     /// It is being answered, so the user doesn't need to see it.
     hidden: bool,
     _reading: Option<Task<()>>,
@@ -207,10 +209,9 @@ impl SessionView {
         let settings = cx.global::<Preferences>().for_session(own);
         connection.set_terminal_name(&settings.terminal.name);
         use_credential(connection, cx);
-        let session = connection.open(size)?;
-        session.set_idle_text(opening.idle_text.clone());
         let id = opening.saved.as_ref().map(|saved| &*saved.id);
-        session.set_logon(logon_steps(connection, id, own, cx));
+        let session = connection.open(size, logon_steps(connection, id, own, cx))?;
+        session.set_idle_text(opening.idle_text.clone());
         if let Connection::Ssh(..) = connection {
             let forwards = own.forwards.iter().flatten();
             for forward in forwards.filter_map(forwards::from_saved) {
@@ -975,6 +976,14 @@ impl SessionView {
         self.form.as_ref().map(|_| self.login.note.clone())
     }
 
+    /// For a test that waits in vain.
+    #[cfg(test)]
+    pub fn connection_state(&self) -> String {
+        let (status, log) = (self.session.status(), self.session.connection_log());
+        let (question, logon) = (self.session.question(), self.session.logon());
+        format!("{status:?}, {question:?}, {logon:?}, {log:?}")
+    }
+
     fn jump_host(&self, id: &str) -> Option<JumpHost> {
         let mut found = None;
         self.connection.clone().each_jump_host(|jump| {
@@ -1034,8 +1043,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let step = self.session.logon().map_or(0, |logon| logon.step);
         let login = &mut self.login;
-        login.asked = pending.id;
+        (login.asked, login.step) = (pending.id, step);
         login.hidden = false;
         login._reading = None;
         login.note = None;
@@ -1113,9 +1123,8 @@ impl SessionView {
     }
 
     fn sent_to_logon(&mut self, asked: Asked, from: SecretFrom, keep: Option<Secret>) {
-        let step = self.session.logon().map_or(0, |logon| logon.step);
         self.login.logon.push(LogonSecret {
-            step,
+            step: self.login.step,
             asked,
             from,
             keep,
@@ -1936,9 +1945,11 @@ mod tests {
         /// Waits for the password question, and returns what we say about the saved password.
         fn wait_for_form(&self, cx: &mut VisualTestContext) -> String {
             self.wait(cx, |view| {
+                // The form can still be the one of the question before.
                 view.form.is_some()
-                    && (view.session.question())
-                        .is_some_and(|asked| Asked::of(&asked.question).is_some())
+                    && (view.session.question()).is_some_and(|asked| {
+                        asked.id == view.login.asked && Asked::of(&asked.question).is_some()
+                    })
             });
             (self.view).read_with(cx, |view, _| view.login.note.clone().unwrap_or_default())
         }
@@ -1962,9 +1973,10 @@ mod tests {
         }
     }
 
+    /// As far as the tab knows, because it also has to learn that the password was right.
     fn logged_on(login: &Login, cx: &mut VisualTestContext) {
         login.wait(cx, |view| {
-            let logon = view.session.logon();
+            let logon = view.logon.clone();
             logon.is_some_and(|logon| match &logon.state {
                 LogonState::Stopped(why) => panic!("step {}: {why}", logon.step),
                 state => *state == LogonState::Done,
@@ -2055,7 +2067,7 @@ mod tests {
     fn a_wrong_logon_password_is_sent_once(cx: &mut TestAppContext) {
         let (login, cx) = open_tl1("wrong", cx);
         let denied = |view: &SessionView| {
-            let logon = view.session.logon();
+            let logon = view.logon.clone();
             logon.is_some_and(|l| matches!(l.state, LogonState::Stopped(LogonStop::Denied(_))))
         };
         login.wait(cx, denied);
@@ -2070,7 +2082,7 @@ mod tests {
         // Refusing to answer stops the steps, and the terminal stays open.
         cx.simulate_keystrokes("escape");
         login.wait(cx, |view| {
-            let logon = view.session.logon();
+            let logon = view.logon.clone();
             logon.is_some_and(|l| l.state == LogonState::Stopped(LogonStop::ByUser))
         });
         login.wait(cx, |view| view.form.is_none());

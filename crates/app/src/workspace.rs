@@ -2405,7 +2405,8 @@ pub mod tests {
             if let Some(question) = view.read_with(cx, |view, cx| view.question(cx)) {
                 return question;
             }
-            assert!(started.elapsed() < Duration::from_secs(20));
+            let state = view.read_with(cx, |view, _| view.connection_state());
+            assert!(started.elapsed() < Duration::from_secs(20), "{state}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }

@@ -182,7 +182,19 @@ impl Session {
         size: Size,
         create_terminal: impl FnOnce(Size) -> Box<dyn Terminal> + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start(Box::new(transport), size, create_terminal, vec![])
+        Self::start(Box::new(transport), size, create_terminal, vec![], vec![])
+    }
+
+    /// Like [`Session::open`], with the steps of [`Session::set_logon`]. Setting them afterwards is
+    /// too late for a device that is ready at once.
+    pub fn open_with_logon(
+        transport: impl Transport,
+        size: Size,
+        create_terminal: impl FnOnce(Size) -> Box<dyn Terminal> + Send + 'static,
+        steps: Vec<LogonStep>,
+    ) -> io::Result<Self> {
+        let first = vec![Command::SetLogon(steps)];
+        Self::start(Box::new(transport), size, create_terminal, vec![], first)
     }
 
     /// Like [`Session::open`], with a subscription that includes the very first output.
@@ -192,7 +204,14 @@ impl Session {
         create_terminal: impl FnOnce(Size) -> Box<dyn Terminal> + Send + 'static,
     ) -> io::Result<(Self, Output)> {
         let (subscriber, output) = output_channel();
-        let session = Self::start(Box::new(transport), size, create_terminal, vec![subscriber])?;
+        let subscribers = vec![subscriber];
+        let session = Self::start(
+            Box::new(transport),
+            size,
+            create_terminal,
+            subscribers,
+            vec![],
+        )?;
         Ok((session, output))
     }
 
@@ -201,9 +220,14 @@ impl Session {
         size: Size,
         create_terminal: impl FnOnce(Size) -> Box<dyn Terminal> + Send + 'static,
         subscribers: Vec<mpsc::Sender<Heard>>,
+        first: Vec<Command>,
     ) -> io::Result<Self> {
         let size = usable(size);
         let (commands, worker_commands) = mpsc::unbounded_channel();
+        // The worker takes commands before anything that the connection says.
+        for command in first {
+            let _ = commands.send(command);
+        }
         let (input, link_input) = mpsc::unbounded_channel();
         let (changed, changes) = watch::channel(());
         let view = Arc::new(View {

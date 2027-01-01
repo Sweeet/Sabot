@@ -257,3 +257,14 @@ async fn a_connection_that_ends_stops_the_steps() {
     let end = wait_for_end(&session).await;
     assert_eq!(end.state, LogonState::Stopped(LogonStop::Closed));
 }
+
+#[tokio::test]
+async fn a_device_that_is_ready_at_once_gets_the_steps() {
+    let (device, link) = fake_device();
+    let steps = vec![step(WaitFor::Quiet, vec![text("go\r")])];
+    let session = Session::open_with_logon(device, SIZE, create_terminal, steps).unwrap();
+    let mut link = link.await.unwrap();
+    link.events.send(Event::Opened).await.unwrap();
+    assert_eq!(typed(&mut link).await, "go\r");
+    assert_eq!(wait_for_end(&session).await.state, LogonState::Done);
+}

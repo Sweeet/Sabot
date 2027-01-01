@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use engine::{
     Agent, DataBits, Enter, FlowControl, IdleText, JumpHost, KnownHosts, LocalEcho, LocalShell,
-    LoginKey, Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh, SshAddress,
-    SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport, create_terminal,
+    LoginKey, LogonStep, Parity, Serial, SerialSettings, Session, ShellNamed, Size, Ssh,
+    SshAddress, SshSettings, StopBits, Telnet, TelnetAddress, TerminalName, Transport,
+    create_terminal,
 };
 
 use settings::{
@@ -329,8 +330,8 @@ impl Connection {
         }))
     }
 
-    pub fn open(&self, size: Size) -> io::Result<Session> {
-        let session = Session::open(self.transport(), size, create_terminal)?;
+    pub fn open(&self, size: Size, logon: Vec<LogonStep>) -> io::Result<Session> {
+        let session = Session::open_with_logon(self.transport(), size, create_terminal, logon)?;
         session.set_local_echo(self.local_echo());
         Ok(session)
     }
